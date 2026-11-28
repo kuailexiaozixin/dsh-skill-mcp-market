@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.195 — trusttools 两条「谎报完整性」通路收口（m41100 家族第五、六条）
+
+- 通路五（sort=name 超卖＝幽灵空页尾巴）：name 排序上游不给排序，本地只取回 60 个上游页 × 10 ≈ 600 行再排。旧写法把上游自报的目录总数（实测 579,074）当交付上限报出去，`hasMore = p*size < known` 于是为第 26 到第 24,127 页每页 0 行都标「还有更多」——面板按它算出两万多页幽灵尾巴。真机 skTT.log 实锤：`[sort name p26] total=579074 hasMore=true items=0`。修复＝交付上限按本地真实可排行数收口（`deliverable = min(known, rows.length)`），越界页 hasMore=false，并给白话「本次只取回了 600 条，只能排到这一部分；按安装量排序可以浏览完整目录」。门用真截断判定（上游自报集合 > 本地行数）：小分类整批取回时不说截断话。
+- 通路六（无 total 时谎报到底）：上游不回 `pagination.total` 且从某页起回重复行时，旧写法 `hasMore = items.length >= size` 把「本窗口不够一页」读成「目录到底」——第一页 10 行就敢说没有更多，其余 4,990 条再也看不见。修复＝取证位分家：只有上游回过**空页**才算到底证据（`emptyPageSeen`），重复页不算（`repeatPageSeen`，可能只是上游忽略翻页）；没到底证据而取回过行 ⇒ hasMore=true + 白话「没有给出总数，这次只取回了 N 条；后面还有没有，这次确认不了」。畸形响应（没有 data 数组）也不算到底证据。
+- 白话顺手修：skillsmp 进度文案 `已顺游标取到` ⇒ `已按顺序取到`（cursor 直译残留，测试扫描 T6 零工程词口径统一）。
+- 新套件 `test/test-trusttools-hint.mjs`（6 组 16 判据）登记 test:chain（84⇒85）；Test 4/5 成对锁「重复页不许谎报到底 / 空页允许报到底」，防止日后为消灭幽灵页把另一头写死。夹具坑记录：`postJson` 真实调用形状是 `(url, body, opts)`，page 在第二个参数——写成 `postJson(body)` 会让夹具恒取第 1 页造成假象。
+- 真机 sk39（改后复跑同一形状）逐字：`[sort name p1 104.6s] total=600 hasMore=true items=24`；`[sort name p26 0.0s] total=600 hasMore=false items=0 hint=…只能排到这一部分…`；`[installCount p1 4.5s] total=579074 hasMore=true`（服务端全盘排序支不误伤）；`VERDICT 不超卖=true 幽灵空页已堵=true 截断有白话=true 服务端排序不受管=true`。
+- 姊妹件全绿：trusttools-category-vocab 84/0、total-pages 38/0、ux-honesty 62/0、harvest 205/0、panel-harvest 81/0、panel-tail 99/0（单独串行）、search-fanout-latency 211/0、dead-exports 69/0、unjudged-exports 118/0、suite-inventory 12/0、skillsmp-search 150/0、skillsmp-pump 35/0、clawhub-hint 26/0、clawhub-quality 86/0、clawhub-category-vocab 62/0、catalog-pump 40/0、warm-budget 17/0、modelscope-category-vocab 181/0(2 skip)、lobehub-category-vocab 126/0（落盘取尾）、sort-server 45/0(3 skip)、full-sort 43/0、nocache 14/0、sort-honesty 12/0、sort-options 36/0、index-runtime 26/0、warmup 12/0。
+- 仍未收口（照实记）：审计缺陷二/四（`sources.js` tail 收口对 tailExhaustive 源撞 200 页护栏时静默「取全」、caliber 措辞「上游窗口之外」在游标链时代属误归因）需要连 client.js 的 tailNote 与 panel-tail 变异 needle X6 一起动，另列一批；trusttools 无本地目录累积器、无泵（600 行窗口是 name 支的物理上限，取全走 installCount 支已可用）；modelscope「时间预算/补拉」两条轻度工程词留白话批次。
 ## 0.5.194 — 第四条「谎称取完」通路：clawhub 深页撞单轮上界不再停摆分页器
 
 - 用户令 m41100：「技能的完整性是核心、关键问题，必须确保所有技能被完整取回。」0.5.189 堵了三条谎报通路（死游标、catchingUp 跨调用、中毒终态），本批堵住第四条，性质不同：前三条在目录链内部，这一条在出口处的 `hasMore`。

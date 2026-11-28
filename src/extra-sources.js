@@ -902,6 +902,9 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
   const rows = [];
   const seen = new Set();
   let total = 0;
+  // 0.5.195 诚实性取证位：空页＝到底证据；重复页≠到底证据（可能只是上游忽略翻页）。
+  let emptyPageSeen = false;
+  let repeatPageSeen = false;
   // facetTotal：带 tags 请求的 pagination.total；refTotal：同一 query 不带 tags 的参照值。
   // 两者的差就是「上游真按 tags 过滤」的证据（实测 579,074 → security 4,372）。
   let facetTotal = 0;
@@ -927,7 +930,11 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
       rows.push(raw);
       added += 1;
     }
-    if (batch.length === 0 || added === 0) break; // catalogue exhausted or the page repeats
+    // 0.5.195：只有「上游回了空页」才是目录到底的证据；「回重复页」不是——它可能只是上游
+    // 忽略了翻页，据此断言「没有更多」会让第一页 10 行谎称整个 5,000 条目录已经到底。
+    // 畸形响应（没有 data 数组）也不算到底证据，别把坏数据读成「目录就这么多」。
+    if (batch.length === 0) { if (Array.isArray(data && data.data)) emptyPageSeen = true; break; }
+    if (added === 0) { repeatPageSeen = true; break; }
   }
   // 切页前排序：否则每页各自有序、跨页错乱
   // installCount 由服务端全盘排序，不再本地重排（本地重排会打乱服务端的全量序）
@@ -988,16 +995,39 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
   });
   // 分类页的 total 必须是该分类的集合大小（facetTotal），不是无分类参照值。
   const known = facetTotal || refTotal || total || 0;
+  // ── 0.5.195 取全诚实性（m41100 家族第五、六条通路）──
+  // 通路五（name 排序超卖）：name 只能排到本次取回的那批行（最多 60 个上游页 × 10 ≈ 600 行）。
+  // 旧写法把上游目录总数（实测 579,074）当交付上限 ⇒ 面板算出两万多页，第 26 页起每页 0 行
+  // 都标「还有更多」＝幽灵空页尾巴。交付上限必须按本地真实可排行数收口：越界即到底。
+  const sortModeCap = sortMode ? rows.length : 0;
+  // 真截断＝上游自报的集合比本地排得到的行多。等号成立时（小分类全取回）不能说截断话。
+  const sortTruncated = sortModeCap > 0 && known > sortModeCap;
+  const deliverable = sortModeCap > 0 ? (known ? Math.min(known, sortModeCap) : sortModeCap) : known;
+  // 通路六（无 total 谎报到底）：known===0 说明上游没给目录计数。此时「窗口行数不够一页」
+  // 不等于「目录到底」——只有上游回过空页（batch.length===0，真到底证据）才许说没有更多。
+  const sawEmptyPage = emptyPageSeen;
   return {
     source: "trusttools",
     items,
-    total: known,
+    total: deliverable,
     // serverFacet 只有在「数据自证过滤成立」时才真：上游忽略参数或编码猜错都不谎报。
     serverFacet: facetAnswered,
     ...(facetRefused ? { hint: `trusttools 没有「${facet}」这个分类，已按全部分类显示这一页` } : {}),
     // 只在「真取回了行且自证失败」时说这句话：空页里没有任何行，任何归因都是假陈述。
     ...(facetUsed && rows.length > 0 && !facetAnswered ? { hint: `trusttools 这个分类没有筛出不同的结果（总数与全部分类相同），已退回按普通列表显示这一页` } : {}),
-    hasMore: known ? p * size < known : items.length >= size,
+    // name 排序截断白话：排得到的就这些，后面的排不到（不装还能翻）。
+    // 门用 sortTruncated（上游自报集合 > 本地排得到的行数）：小分类整批取回时这句是假陈述。
+    ...(sortTruncated && p * size >= sortModeCap
+      ? { hint: `trusttools 按 name 排序本次只取回了 ${sortModeCap} 条，只能排到这一部分；更后面的排不到，按安装量排序可以浏览完整目录` } : {}),
+    // 无计数且无到底证据：不许静默谎报到底，要说确认不了。
+    ...(known === 0 && rows.length > 0 && !sawEmptyPage
+      ? { hint: `trusttools 没有给出总数，这次只取回了 ${rows.length} 条；后面还有没有，这次确认不了` } : {}),
+    hasMore: sortModeCap > 0
+      ? p * size < sortModeCap
+      : known
+        ? p * size < known
+        // 有到底证据 ⇒ 只按本地取回的行数算还有没有下一页；没证据而取回过行 ⇒ 不许谎报到底。
+        : sawEmptyPage ? p * size < rows.length : rows.length > 0,
   };
 }
 
@@ -1594,8 +1624,8 @@ function skillsMpProgressHint(all, taken, done, pumpedAt, now = Date.now) {
     // 上游没自报 totalAll（实测 language=zh 与纯浏览态不给该字段）：没有「共多少」可报，
     // 只能报已取到的条数；泵推过与否同样决定后半句。
     return pumpedAt && at - Number(pumpedAt) <= SKILLSMP_PUMP_FRESH_MS
-      ? `skillsmp 已顺游标取到 ${taken} 条，后台正在继续补取`
-      : `skillsmp 已顺游标取到 ${taken} 条，接着翻页会继续往后取`;
+      ? `skillsmp 这个分类已按顺序取到 ${taken} 条，后台正在继续补取`
+      : `skillsmp 这个分类已按顺序取到 ${taken} 条，接着翻页会继续往后取`;
   }
   if (done && taken >= all) return `skillsmp 这个分类已全部取回 ${all} 条`;
   if (done) return `skillsmp 这一面上游没有更多了（到这就没有后继了），已取到 ${taken} 条，该分类自报共 ${all} 条`;
