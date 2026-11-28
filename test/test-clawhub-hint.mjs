@@ -141,5 +141,24 @@ console.log('Test 7: 源码锁 —— 文案走一个函数，判定读落盘戳
 }
 
 console.log('');
+console.log('Test 8: 本地目录攒到单轮上限（40 跳 × 50 ＝ 2000 行）而链未 done ⇒ 绝不许报 hasMore=false');
+{
+  // 这是 m41100 家族的第四条「谎称取完」通路：翻页请求要的深度（size×page）超过单轮链能攒的
+  // 上限时，循环是撞 rounds 上界退出的，state.done 仍是 false（上游明明还有后继）。
+  // 旧写法 `p*size<rows.length || (!state.done && rows.length>=p*size)` 在这一格两个分支同时为假
+  // ⇒ hasMore=false，面板分页器就地停摆、第 2000 条之后再也翻不动，而后台泵其实还在补。
+  // skillsmp 侧同一处写的是 `hasMore: done ? … : true`（未 done 一律 true），两源必须同口径。
+  const store = mkStore();
+  const up = mkUpstream();          // 每屏 50 行 + 永远给新 cursor（不收敛的上游）
+  const r = await es.searchClawHub({ query: '', page: 84, pageSize: 24, cache: store, category: 'security', fetchJson: up.fetchJson });
+  const st = store.raw.get(CAT_KEY).value;
+  console.log('   实测: calls=' + up.urls.length + ' rows=' + st.rows.length + ' done=' + st.done + ' items=' + r.items.length + ' hasMore=' + String(r.hasMore));
+  check('链确实撞上轮次上界而非取完（rows=2000、done=false）', st.rows.length === 2000 && st.done === false, 'rows=' + st.rows.length + ' done=' + st.done);
+  check('未取完绝不报 hasMore=false（分页器不许停摆）', r.hasMore === true, 'hasMore=' + String(r.hasMore));
+  check('总数仍报未知（不拿 2000 冒充目录上限）', r.total === undefined, 'total=' + JSON.stringify(r.total));
+  check('文案不说已全部取回', !/已全部取回/.test(String(r.hint || '')), String(r.hint));
+}
+
+console.log('');
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

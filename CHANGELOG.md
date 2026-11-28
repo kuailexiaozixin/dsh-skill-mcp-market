@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.194 — 第四条「谎称取完」通路：clawhub 深页撞单轮上界不再停摆分页器
+
+- 用户令 m41100：「技能的完整性是核心、关键问题，必须确保所有技能被完整取回。」0.5.189 堵了三条谎报通路（死游标、catchingUp 跨调用、中毒终态），本批堵住第四条，性质不同：前三条在目录链内部，这一条在出口处的 `hasMore`。
+- 缺陷逐字（`src/extra-sources.js` searchClawHub 浏览支旧写法）：`out.hasMore = p * size < rows.length || (!state.done && rows.length >= p * size);` —— 链撞单轮上界（`CLAWHUB_MAX_ROUNDS=40` 跳 × 50 行＝2000 行、`state.done` 仍为 `false`）时两个分支同时为假 ⇒ `hasMore=false`：面板分页器就地停摆，第 2000 条之后用户再也翻不动，而后台泵明明还在补这一面。skillsmp 侧同一处早就是 `hasMore: done ? … : true`（未 done 一律 true），两源不对称。
+- 修复与 skillsmp 对齐：`out.hasMore = state.done ? p * size < rows.length : true;`。只有链真取完（上游不再给后继）才允许说「本地没有下一页」；撞轮次上界时诚实报「还有」，`total` 仍报 `undefined`（不拿 2000 冒充目录上限，「无界流必须诚实说未知」注释保留）。
+- 锁面：`test/test-clawhub-hint.mjs` 新增 Test 8（夹具＝每屏 50 行且永远给新 cursor 的不收敛上游，`page:84` 把 `need` 顶到 `Math.min(2000, …)` 上界）。RED 逐字 `实测: calls=40 rows=2000 done=false items=8 hasMore=false`（25/1）；GREEN 同形改 `hasMore=true` ⇒ **26 passed, 0 failed**。四条判据：链确实撞上轮次上界而非取完（`rows===2000 && done===false`）、未取完绝不报 `hasMore=false`、总数仍报未知、文案不说「已全部取回」。
+- 相邻锁面复核未破：`test-clawhub-category-vocab:380` 的 `r.total===undefined && r.hasMore===true`（`cache:null` 未翻完态）与新口径一致；search 支的 capped 逻辑另写未动。
+- 真机（走生产 `searchClawHub` / `pumpClawHubCatalog`）：第一版探针 `skprobe38.mjs`（sk38cache）选的 `security` 面上游总共只有 154 条，链自然 `done=true` ⇒ 该面 `hasMore=false` 是**诚实的取完**、不是停摆——探针选面失准，判据不改；改用 `skprobe38b.mjs`（sk38bcache）在**全部分类**面（28k+ 条）复现上界形状：深页 p83 把 `need` 顶到 `Math.min(2000,…)` ⇒ `[deep-all p83 60.3s] items=23 total=undefined hasMore=true rows=1991 done=false`（撞上界：1991 行、done 仍 false、分页器不停摆、total 不冒充）＋对照面 `[small-done p20] rows=154 done=true hasMore=false`（真取完必须报 false，不许反过来谎称还有）⇒ `VERDICT 未取完不停摆=true 总数不冒充=true 真取完报false=true`，逐字见 `sk38.log` / `sk38b.log`。
+- 全量回归：22 套全绿（clawhub-hint 26/0、clawhub-quality 86/0、clawhub-category-vocab 62/0、warm-budget 17/0、catalog-pump 40/0、total-pages 38/0、nocache 14/0、ux-honesty 62/0、harvest 205/0、panel-harvest 81/0、panel-tail 99/0、skillsmp-search 150/0、skillsmp-pump 35/0、search-fanout-latency 211/0、dead-exports 69/0、unjudged-exports 118/0、suite-inventory 12/0、sort-server 45/0(3 skip)、full-sort 43/0、skillsmp-category-vocab 71/0、modelscope-category-vocab 181/0(2 skip)、trusttools-category-vocab 84/0、lobehub-category-vocab 126/0、sort-honesty 12/0、sort-options 36/0、index-runtime 26/0、warmup 12/0）。
+- 仍未收口（照实记）：`searchClawHub` 分类面的 `need` 仍封顶 `Math.min(2000, size*p)`——那是**单次翻页调用**的取数上界（防一次请求打 40 跳以上），不是目录总量上界；泵走 `need=Infinity` 不受它管，跨调用累积由 7 天进度 TTL 承接。取满本身仍要求宿主持续在线。trusttools / lobehub 尚无本地目录累积器，故无泵与三态文案（另列一批）。
+
 ## 0.5.193 — clawhub 接上取全进度三态文案（m41100 镜像铺到第二个源）
 
 - 0.5.192 只把「取满 / 后台在推 / 上游截断」的口径给了 skillsmp，clawhub 挂了泵（0.5.191）之后**一条进度文案都没有**：用户看到的是「没有总数、也不知道会不会补齐」。诚实性属于完整性的一部分，本批补齐。

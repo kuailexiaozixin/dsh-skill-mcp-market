@@ -459,7 +459,11 @@ export async function searchClawHub({ query = "", page = 1, pageSize = 24, cache
       out.total = undefined;
       out.totalPages = undefined;
     }
-  out.hasMore = p * size < rows.length || (!state.done && rows.length >= p * size);
+  // hasMore 与 skillsmp 侧同口径（m41100 第四条谎报通路的修复）：只有真取完（done=true）
+  // 才允许说「本地没有下一页」；链撞轮次上界（rows=2000、done=false）时上游明明还有后继、
+  // 后台泵还在补 —— 这里报 false 会让分页器就地停摆，用户永远翻不到第 2000 条之后。
+  // 未 done 一律 true；done 时本地行够不够才是下一页的真实答案。
+  out.hasMore = state.done ? p * size < rows.length : true;
   // 0.5.193：取全进度三态文案。空目录那条「没有返回条目」与分类被拒的说明各有专有条款，
   // 都不被这条盖过（所以它排在 facetRefused 之前、且要求 rows 非空）。
   if (rows.length && !facetRefused) out.hint = clawhubProgressHint(rows.length, state.done, state.pumpedAt);
