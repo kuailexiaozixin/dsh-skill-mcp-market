@@ -260,6 +260,22 @@ const CLAWHUB_PROGRESS_TTL = 7 * 24 * 3600 * 1000;
 const CLAWHUB_MAX_ROUNDS = 40;
 const CLAWHUB_PUMP_ROUNDS = 12;
 const CLAWHUB_PUMP_GAP_MS = 30000;
+// 0.5.193：文案说「后台正在继续补取」的唯一凭据是进度里那个落盘的 pumpedAt 戳，
+// 新鲜窗口取两轮泵间隔（泵每 30s 推一面，超过 60s 没动＝泵没在跑，不能谎称在跑）。
+const CLAWHUB_PUMP_FRESH_MS = 2 * CLAWHUB_PUMP_GAP_MS;
+
+/**
+ * 目录取全进度的白话文案（0.5.192 给 skillsmp 定的三态口径铺到 clawhub）。
+ * 三种状态必须各说各话：取满（done）⇒ 说「已全部取回」；后台在推（戳新鲜）⇒ 说「后台正在继续补取」；
+ * 谁都没推 ⇒ 只能说「接着翻页会继续往后取」，绝不出现「后台」。谎报在跑与谎报取完同样有害。
+ */
+function clawhubProgressHint(taken, done, pumpedAt, now = Date.now) {
+  if (done) return `clawhub 这一面已全部取回 ${taken} 条`;
+  const at = now();
+  if (pumpedAt && at - Number(pumpedAt) <= CLAWHUB_PUMP_FRESH_MS)
+    return `clawhub 后台正在继续补取，已取到 ${taken} 条`;
+  return `clawhub 已取到 ${taken} 条，接着翻页会继续往后取`;
+}
 
 // 浏览端点每屏 50 条并带 nextCursor（JSON 字符串），顺着它累积成本地目录再按页切片：
 // 这样第 2 页、第 20 页拿到的都是真正的新条目，而不是上游的第一屏。
@@ -444,6 +460,9 @@ export async function searchClawHub({ query = "", page = 1, pageSize = 24, cache
       out.totalPages = undefined;
     }
   out.hasMore = p * size < rows.length || (!state.done && rows.length >= p * size);
+  // 0.5.193：取全进度三态文案。空目录那条「没有返回条目」与分类被拒的说明各有专有条款，
+  // 都不被这条盖过（所以它排在 facetRefused 之前、且要求 rows 非空）。
+  if (rows.length && !facetRefused) out.hint = clawhubProgressHint(rows.length, state.done, state.pumpedAt);
   out.serverFacet = facetUsed !== "";
   if (facetRefused) out.hint = `clawhub 不接受分类「${facet}」（上游回 400），已按全部分类返回这一页`;
   if (cache && out.items && out.items.length) await cache.put(cKey, out);
@@ -537,7 +556,12 @@ export async function pumpClawHubCatalog(store, options = {}) {
   const flight = (async () => {
     // 落盘发生在链内部（extendClawHubCatalog 每轮 cache.put），泵不再自己写第二份状态。
     await extendClawHubCatalog(store, Infinity, sortBy, category, fetchJson, rounds);
-    return store ? (await store.get(key, CLAWHUB_PROGRESS_TTL)) || { rows: [], done: false } : { rows: [], done: false };
+    if (!store) return { rows: [], done: false };
+    const st = (await store.get(key, CLAWHUB_PROGRESS_TTL)) || { rows: [], done: false };
+    // 0.5.193：活动戳随进度落盘。文案只有看到这个戳才允许说「后台正在继续补取」，
+    // 否则就是凭空谎称后台在跑（与 0.5.192 的 skillsmp 腿同口径）。
+    if (store.put) { st.pumpedAt = Date.now(); await store.put(key, st); }
+    return st;
   })();
   CLAWHUB_PUMP_FLIGHTS.set(key, flight);
   try {

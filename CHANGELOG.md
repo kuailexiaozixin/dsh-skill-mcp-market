@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.193 — clawhub 接上取全进度三态文案（m41100 镜像铺到第二个源）
+
+- 0.5.192 只把「取满 / 后台在推 / 上游截断」的口径给了 skillsmp，clawhub 挂了泵（0.5.191）之后**一条进度文案都没有**：用户看到的是「没有总数、也不知道会不会补齐」。诚实性属于完整性的一部分，本批补齐。
+- **改动只有两处生产码 + 一个新套件**：`pumpClawHubCatalog` 每轮成功后给落盘状态打 `pumpedAt = Date.now()`（与 skillsmp 腿同形，链内部 `cache.put` 负责落盘，泵只补这个戳）；`searchClawHub` 浏览支在 `hasMore` 之后加一行 `if (rows.length && !facetRefused) out.hint = clawhubProgressHint(rows.length, state.done, state.pumpedAt)`。
+- **三态各说各话**（`clawhubProgressHint`，新鲜窗口 `CLAWHUB_PUMP_FRESH_MS = 2×CLAWHUB_PUMP_GAP_MS`）：`done` ⇒ 「clawhub 这一面已全部取回 N 条」；泵在 60s 内推过 ⇒ 「clawhub 后台正在继续补取，已取到 N 条」；谁都没推 ⇒ 「clawhub 已取到 N 条，接着翻页会继续往后取」。**没有落盘 `pumpedAt` 戳就绝不允许出现「后台」二字**——谎报后台在跑与谎报取完同样有害。
+- **既有语义一字未破**：`done` 才报 `total/totalPages`、未 done 报 `undefined`（「无界流必须诚实说未知」那段注释仍在原位）；空目录仍说「当前没有返回条目」；分类被 400 拒时仍以拒收说明为准（进度文案排在它之前、被它覆盖）。
+- TDD：新建 `test/test-clawhub-hint.mjs` 7 组 22 判据（Test 1 戳落盘 / Test 2 泵后改口 / Test 3 无泵不谎称 + 零工程词 / Test 4 done 说已全部取回且 total 报实数 / Test 5 400 拒分类优先 / Test 6 空态不套进度口径 / Test 7 源码锁：常量在场、`searchClawHub` 体内调用文案函数、读落盘 `pumpedAt` 而非模块内变量、旧注释未丢），已登记进 `test:chain`（83⇒**84 段**）。RED 12/10 → GREEN **22 passed, 0 failed**。踩坑：该套件在 CRLF 源文件上取函数体必须先 ``CRLF 源文件先归一成 LF``，否则 `indexOf('
+}
+')` 永不命中、锁面假绿。
+- 锁面复核逐字：clawhub-quality **86/0**、clawhub-category-vocab **62/0**（Test 9 分类页 `calls<=3`、Test 10 `calls3<=60` 均未受扰动——`cache:null` 时读不到 `pumpedAt` 自然静默）、warm-budget **17/0**（`warmClawHubCatalog` 五条文本锁未动）、catalog-pump 40/0、skillsmp-pump 35/0、skillsmp-search 150/0、warmup 12/0、nocache 14/0、dead-exports 69/0、unjudged-exports 118/0、suite-inventory 12/0、sort-server 45/0(3 skip)、ux-honesty 62/0、harvest 205/0、panel-harvest 81/0、full-sort 43/0、search-fanout-latency 211/0、skillsmp-category-vocab 71/0、modelscope-category-vocab 181/0(2 skip)、trusttools-category-vocab 84/0、sort-honesty 12/0、sort-options 36/0、index-runtime 26/0。
+- **真机 sk37**（走生产 `searchClawHub` + `pumpClawHubCatalog`，新缓存 sk37cache，逐字）：`[no-pump p1 7.9s] items=24 total=undefined hasMore=true` hint=`clawhub 已取到 42 条，接着翻页会继续往后取`（`CLAIM 后台=false`）；`[pump 2 rounds 3.5s] rows=58 done=false joined=false`、`STATE rows=58 done=false pumpedAt=1795897953154`；换未缓存深页 `[after-pump p3 1.9s]` hint=`clawhub 后台正在继续补取，已取到 75 条`；`VERDICT 无泵不谎称=true 泵后改口=true 戳落盘=true`。同坑同记：页载荷 5 分钟页缓存，同页重取拿旧文案，必须换页深看。
+- 仍未收口（照实记）：`searchClawHub` 分类面的 `need` 仍封顶 `Math.min(2000, …)`（翻页通路口径，泵走 `need=Infinity` 不受它管，但用户翻到 2000 行之外会停在封顶处）；`modelscope` 的 `MS_MAX_PAGES=30` 是依赖边界（实测第 31 页起上游 HTTP 500），其长 hint 残留工程词属目标会话独占侧；`browse.sh` 仍是 CLI 单次窗口；trusttools/lobehub 未接三态。取满本身仍要求宿主持续在线。
+
 ## 0.5.192 — 取全进度的文案诚实性：取满 / 后台在推 / 上游截断 三种情形各说各话（m41100 镜像）
 
 - 0.5.190/191 把泵装上之后，`skillsmp` 那条 hint 反而开始说谎——它是在「只能靠用户翻页取全」的年代写的。用户令 m41100 要求完整性，而完整性包含**如实报告完整性**：谎报已取满与谎报未完成同样是错。本批只改文案与它需要的状态位，不动链。
