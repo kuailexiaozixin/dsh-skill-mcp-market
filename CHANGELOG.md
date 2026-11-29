@@ -70,10 +70,12 @@ full-sort 41/0(1skip)、sort-honesty 12/0、sort-options 35/0(1skip)、dead-expo
 nocache 13/0(1skip)、catalog-pump 40/0、warm-budget 17/0、tdz-order 6/0、rpc-surface 6/0。
 
 ### 仍未收口
-- 「重启应用与 Host」后的 0.5.199/0.5.200 画面凭据仍缺（装机已 0.5.199；重启须用户点菜单，不得杀宿主）。
+- 「重启应用与 Host」后的画面凭据仍缺（装机已 0.5.200；重启须用户点菜单，不得杀宿主）。
 - magpie m25083 的验收。
 - GitHub Release 不建（用户已明令）。
 
+- 版本 0.5.199⇒0.5.200（commit **3e1fb7e** / tag v0.5.200 peel **3e1fb7e8194128530f9607402d9bf4e61aea4399** / master 与 tag 各**第 1 次直连即推通** `d708613..3e1fb7e`、`ls-remote` 两处同 sha / registry try=1 仍 0.5.199、**try=2 ⇒ LATEST=0.5.200、shasum bc69b0a2acd57f1c3c379526f338c84db92cb60f** / 装机 `- 0.5.199 / + 0.5.200`、Done in 32.6s、✓ Lockfile passes supply-chain policies (298 entries) / `node test/test-profile-sync.mjs` ⇒ **7 passed, 0 failed**（✓ no stale copies、✓ mirrors report 0.5.200） / 全量链 `chain200.ps1`（**SEG_COUNT=86**）⇒ **CHAIN_SEGOK=86 CHAIN_FAILS=0**（装机+sync 之后起飞） / live-verify --port 58006 ⇒ **RESULT: PASS、rows=14、LIVE-FAIL=0、NOT-TESTED=0、GAP=2、NOT-WARM=0**（判据① fp=new、hint 逐字「ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，其余暂时取不到）；本类实测 574 条」；GAP 两条＝「监控」0 条无中断措辞 + 服务端旧通路 __cat_other 信息项，与前批同形不构成回归））。
+- CI run **46274947455**（name=publish、event=push、headBranch=v0.5.200、headSha 3e1fb7e8…）**一次 success 7m57s**（✓ Run tests (gates the publish) → ✓ Publish package (trusted publishing)；attempt=1）。
 ## 0.5.199 — ModelScope 接上分区续取泵：目录不再「播报取不到就停手」（m43649 实质合规令）
 
 - 承 m43649 逐字令「不能在未取全的情形下，以『未取全』的提示语代替持续取全方案……绝对不能存在提示『未取全』后就暂停继续取全的情形！」。ModelScope 是这条令点到的最后一个源：上游硬窗口 `PageNumber×PageSize ≤ 30,000`（超 ⇒ HTTP 500 `Code 10023401100 list_skill_failed`，sk41/sk42 实测），而目录共 **89,211** 条；0.5.198 之前的行为＝只取窗口内 30,000 行，然后播报「该源目录共 89,211 条，其余暂时取不到」**然后停手**——正是被禁止的那一类。
