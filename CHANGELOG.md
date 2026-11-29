@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.5.200 — browse.sh 的 CLI 兜底腿：一条从写下那天起就没跑通过的死路
+
+### 用户指令（2026-11-29，逐字）
+「一切『提示后停手』的通路都要接上自动续取……绝对不能提示后就暂停」。0.5.196 接上 tail 分类、
+0.5.199 接上 modelscope 分区之后，本批清查剩余两处：browse.sh 的官方 CLI 兜底腿、trusttools 的
+name 排序支。
+
+### browse.sh CLI 支：取证推翻三处断言，并挖出真正的根因
+- **根因（比所有表面缺陷都深）**：`execFile` 自 0.5.74 写下这条兜底腿起**从未 import 进 src/sources.js**
+  （`git log -S "execFile"` 指向 commit 52a97a8；该 commit 只加了调用行）。于是每次兜底都抛
+  `ReferenceError: execFile is not defined`，被 catch 吞成一句「CLI 没取回结果」——
+  **这条腿在 Windows 与 POSIX 上从未跑通过**，面板里 browse.sh 的「Web API 与官方 CLI 均无结果」
+  其实是这个 ReferenceError 的伪装。
+- **假陈述一（sk67 实测）**：旧话术「CLI 单次最多返回 N 条，窗口之外取不到也不计数」。
+  `GET https://browse.sh/api/skills` 一次返回整份目录 479 行、无任何分页参数生效
+  （limit/offset/page/pageSize 五形全给同一批）；CLI `--limit` 对 `--json` 输出**完全无效**
+  （`find pdf --limit 25` 与 `--limit 1000` 都是 23 行），只有 table 模式裁。既然返回的是整份，
+  就根本不存在「窗口之外」。
+- **假陈述二（sk70/sk71 实测）**：Windows 调用形把每个参数 `JSON.stringify` 后拼进
+  `cmd.exe /d /s /c` 行，oclif 收到带字面引号的 argv，报 `"browse "skills"" is not a browse command`。
+  可用形＝整条命令外层包引号 + `windowsVerbatimArguments: true`（sk72 E/F 形，含空格查询也正确成一个 argv）。
+- **缺陷三**：`cliItems` 没有 `installs` 字段（上游 `installCount` 未映射）⇒ 走兜底的行按安装量排序全 0；
+  CLI 集合也没走排序（sk74 D 腿实测 `[23,42,43,44,49,30,7]`）；CLI 结果还被 `cache.put("browse_sh_api", …)`
+  写进 Web API 的缓存键（30 分钟污染）；`matched.hint = "…"` 写在数组上＝死代码，双通道皆空时静默 0 条。
+
+### 修复（src/sources.js）
+1. 头部补 `import { execFile } from "node:child_process";`（注释记 sk74 根因）。
+2. CLI 调用形改 windowsVerbatimArguments 外层包引号形，去掉无效的 `--limit`。
+3. `cliItems` 补 `installs: Number(raw.installCount) || 0` 与 `updated`；排序抽成
+   `applyBrowseSort(list)`，Web API 集合与 CLI 集合共用同一口径。
+4. CLI 结果**不再回写** `browse_sh_api` 缓存键；返回如实给 `total: cliItems.length, hasMore: false`。
+5. 双通道皆空改为**真返回带话术**（并带上 CLI 的错误原文，不再静默、不再谎称「均无结果」）。
+6. 话术去掉全部假陈述：「browse.sh Web API 这次没有命中，结果来自官方 CLI（同一条整份目录，命中集合与 API 一致）」。
+
+### trusttools name 排序支（sk68 实测）：确认为依赖边界，不改
+`GET /api/skills?sort_by=` 只有 `install_count` 与 `stars` 两个值被接受，
+name/title/slug/downloads/updated/created **全部 HTTP 422**；`pageSize` 被忽略恒 10 行/页；
+`POST /api/skills/search` 的 sort 字段被忽略。全量 579,074 条 ÷ 10 行/页＝57,907 次请求才能本地
+排出 name 序——这不是自我设限，是上游给不了。现码的 60 页窗口 + 截断话术如实描述了这个边界，保留。
+
+### TDD（test/test-total-pages.mjs Test 13 整段重写为十条行为级判据）
+旧的两条源码锁（`!…includes('total: cliItems.length')`、`/CLI 单次最多返回 /`）**锁的就是那句假陈述**，
+随修复一并撤掉，换成真跑函数的行为判据：13.0 execFile 已 import、13.1 windowsVerbatimArguments 在位
+且命令行无逐参引号、13.2 不再有 `--limit`、13.3 CLI 行带 installs、13.4 total 如实给且 hasMore=false、
+13.5 话术零「窗口之外|单次最多返回|取不到」、13.6 不得回写 browse_sh_api、13.7 双通道皆空必须带 hint、
+13.8 API 有命中时不调 CLI、13.9 CLI 集合也按 installCount 降序。
+- 夹具接缝：`searchBrowseSh` 是模块私有函数（test-dead-exports 锁不得导出）⇒ 自写 `extractFnBody`
+  切函数体（注意圆括号须从 1 起算扫过形参表，否则被解构参数的 `}` 打断）+ `new Function` 注入
+  fetchText/execFile/pageSlice/childEnv 桩真跑，不碰网络。
+- RED `46 passed, 8 failed`（逐字红形含旧命令行 `npx -y browse "skills" "find" "pdf" "--json" "--limit" "24"`）
+  ⇒ GREEN **48 passed, 0 failed**。
+- 变异测试：删 `applyBrowseSort(cliItems);` ⇒ 13.9 红形 `[23,499,42]`（47/1），还原 ⇒ 48/0。
+
+### 真机（sk74b，走生产 searchSkills + 真上游 + 真 npx，P74B_EXIT=0）
+- A 腿（API 空命中 ⇒ 走 CLI）115.8s：`items=7 total=7 hasMore=false`、installs 7/7 有值、
+  首行 `book-class installs=23 category=fitness`。
+- B 腿（双通道皆空）90.9s：`total=0` 且带话术，不再静默。
+- C 腿（API 命中）：23 行、22/23 installs 有值、0.0s（走缓存）。
+- hint 逐字：「browse.sh Web API 这次没有命中，结果来自官方 CLI（同一条整份目录，命中集合与 API 一致）」。
+
+### 姊妹件（browse.sh 改动后复跑，29 套全绿）
+total-pages 48/0、harvest 230/0、panel-tail 101/0、panel-harvest 81/0、modelscope-category-vocab
+181/0(2skip)、modelscope-partition 39/0、lobehub-category-vocab 126/0、clawhub-hint 26/0、
+clawhub-quality 86/0、clawhub-category-vocab 62/0、skillsmp-search 150/0、skillsmp-category-vocab 71/0、
+skillsmp-pump 35/0、trusttools-hint 16/0、live-verify 单测 105/0、unjudged-exports 118/0、
+search-fanout-latency 211/0、ux-honesty 62/0、suite-inventory 12/0、category-info-declaration 30/0、
+full-sort 41/0(1skip)、sort-honesty 12/0、sort-options 35/0(1skip)、dead-exports 69/0、
+nocache 13/0(1skip)、catalog-pump 40/0、warm-budget 17/0、tdz-order 6/0、rpc-surface 6/0。
+
+### 仍未收口
+- 「重启应用与 Host」后的 0.5.199/0.5.200 画面凭据仍缺（装机已 0.5.199；重启须用户点菜单，不得杀宿主）。
+- magpie m25083 的验收。
+- GitHub Release 不建（用户已明令）。
+
 ## 0.5.199 — ModelScope 接上分区续取泵：目录不再「播报取不到就停手」（m43649 实质合规令）
 
 - 承 m43649 逐字令「不能在未取全的情形下，以『未取全』的提示语代替持续取全方案……绝对不能存在提示『未取全』后就暂停继续取全的情形！」。ModelScope 是这条令点到的最后一个源：上游硬窗口 `PageNumber×PageSize ≤ 30,000`（超 ⇒ HTTP 500 `Code 10023401100 list_skill_failed`，sk41/sk42 实测），而目录共 **89,211** 条；0.5.198 之前的行为＝只取窗口内 30,000 行，然后播报「该源目录共 89,211 条，其余暂时取不到」**然后停手**——正是被禁止的那一类。

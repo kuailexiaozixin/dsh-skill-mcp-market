@@ -16,6 +16,34 @@ const check = (name, cond, detail = '') => {
   else { failed++; console.log('  \u2717 ' + name + (detail ? '  ' + detail : '')); }
 };
 const skip = (n, d = '') => { skipped++; console.log('  SKIP ' + n + (d ? '  [' + String(d).slice(0, 70) + ']' : '')); };
+// extractFnBody：取函数**体**（含外层大括号）。不能用 test-batch-select.mjs:21 那种从 header 起
+// 计深度的形状 —— 本函数签名带解构默认值参数 `{ query = "", ... }`，参数里的 `}` 会把深度打回 0，
+// 于是只切到签名尾（len=87）。正解＝先扫过形参表（圆括号深度 0 处的那个 `)`），再取其后第一个 `{`。
+function extractFnBody(source, header) {
+  const start = source.indexOf(header);
+  if (start < 0) return null;
+  let quote = 0, paren = 1; // header 已含开括号 ⇒ 从 1 起算，否则会被函数体内第一个 `(` 误判收尾
+  let i = start + header.length;
+  for (; i < source.length; i++) {
+    const ch = source.charCodeAt(i);
+    if (quote !== 0) { if (ch === 92) i++; else if (ch === quote) quote = 0; continue; }
+    if (ch === 39 || ch === 34 || ch === 96) { quote = ch; continue; }
+    if (ch === 40) paren++;
+    else if (ch === 41) { paren--; if (paren === 0) break; }
+  }
+  const brace = source.indexOf('{', i + 1);
+  if (brace < 0) return null;
+  let depth = 0;
+  for (let j = brace; j < source.length; j++) {
+    const c = source.charCodeAt(j);
+    if (quote !== 0) { if (c === 92) j++; else if (c === quote) quote = 0; continue; }
+    if (c === 39 || c === 34 || c === 96) { quote = c; continue; }
+    if (c === 47 && source.charCodeAt(j + 1) === 47) { const nl = source.indexOf('\n', j); j = nl < 0 ? source.length : nl; continue; }
+    if (c === 123) depth++;
+    else if (c === 125) { depth--; if (depth === 0) return source.slice(start, j + 1); }
+  }
+  return null;
+}
 
 const W = path.resolve(import.meta.dirname, '..');
 const dir = path.join(safeTempDir(), 'dsh-tp-' + Date.now());
@@ -171,12 +199,99 @@ console.log('Test 12: SkillHub 钳制后的请求页宽必须用于分页判据�
 }
 
 console.log('');
-console.log('Test 13: browse.sh CLI 兜底窗口不得当总数（D6）');
+console.log('Test 13: browse.sh CLI 兜底腿（0.5.200 取证重写）');
 {
+  // 取证凭据（sk67/sk70–sk73，逐字见台账 CHANGELOG）：
+  //  · Web API 一次给整份目录 479 行，分页参数全被忽略 ⇒ 根本没有「窗口」可言；
+  //  · 生产旧调用形把每个参数 JSON.stringify 后塞进 cmd /s 行 ⇒ oclif 收到带字面引号的
+  //    argv，实测报 `"browse "skills"" is not a browse command` ⇒ 这条兜底腿在 Windows
+  //    从来没跑通过（面板把「API 无命中」误报成「Web API 与官方 CLI 均无结果或不可达」）；
+  //  · `--limit` 对 --json 输出无效（实测 find pdf --limit 25 与 --limit 1000 都是 23 行、
+  //    find e = 479 行整份）⇒「CLI 单次最多返回 N 条」这句断语无据；
+  //  · CLI 命中集合 = API 本地过滤集合（pdf 23/23、search 218/218、整份 479/479 互覆盖）
+  //    ⇒ CLI 回来的就是完整命中集合，所以 total 可以如实给（旧判据锁的反面）。
   const SR = fs.readFileSync(path.resolve(W, 'src/sources.js'), 'utf8');
-  const cli = SR.slice(SR.indexOf('if (cliRows.length) {'));
-  check('CLI 分支不再把窗口条数当总数', !cli.slice(0, 1200).includes('total: cliItems.length'), 'total 仍是 cliItems.length');
-  check('CLI 分支披露单次上限与总数未知', /CLI 单次最多返回 /.test(cli.slice(0, 1600)), 'hint 没写窗口上限');
+  // 13.0 真机 sk74 炸出的最深根因：`execFile` 自 0.5.74 引入这条兜底腿起**就没被 import 进
+  // sources.js**（`git show HEAD:src/sources.js` 只有调用、没有 import）⇒ 每次走兜底都抛
+  // ReferenceError: execFile is not defined，被 catch 吞成「CLI 没取回结果」。
+  // 这条腿在 Windows 与 POSIX 上**从未跑通过**，比下面的引号缺陷更早就死了。
+  check('13.0 sources.js 必须 import execFile（否则 CLI 腿恒抛 ReferenceError）',
+    /import \{[^}]*\bexecFile\b[^}]*\} from "node:child_process"/.test(SR.slice(0, 2000)),
+    'sources.js 头部没有 child_process 的 execFile import');
+  const fnSrc = extractFnBody(SR, 'async function searchBrowseSh(');
+  check('searchBrowseSh 函数体可切片', Boolean(fnSrc) && fnSrc.length > 800, fnSrc ? 'len=' + fnSrc.length : '未找到');
+  let evaluable = false;
+  if (fnSrc) {
+    try { new Function('fetchText', 'execFile', 'pageSlice', 'childEnv', 'process', 'return ' + fnSrc); evaluable = true; }
+    catch (e) { check('searchBrowseSh 可求值', false, String(e.message).slice(0, 90)); }
+  }
+  const mkSlice = (rows, p, size) => rows.slice((p - 1) * size, (p - 1) * size + size);
+  const winProcess = { platform: 'win32', env: { ComSpec: 'cmd.exe' } };
+  const CLI_ROWS = [{ slug: 'acme/pdf-tool', name: 'pdf-tool', title: 'PDF Tool', description: 'read pdf', category: 'docs', tags: ['pdf'], hostname: 'acme.example', installCount: 7, updated: '2026-05-19' }];
+  const build = ({ cliErr = null, stdout = '', apiRows }) => {
+    const calls = []; const puts = [];
+    const fakeProcess = winProcess;
+    const fakeExecFile = (c0, rest, opts, cb) => {
+      calls.push({ c0, rest, opts });
+      setImmediate(() => cb(cliErr, cliErr ? '' : stdout, cliErr ? 'boom' : ''));
+    };
+    const fakeFetchText = async () => JSON.stringify({ skills: apiRows });
+    const fakeCache = { get: async () => null, put: async (k, v) => { puts.push(k); } };
+    const fn = new Function('fetchText', 'execFile', 'pageSlice', 'childEnv', 'process',
+      'return ' + fnSrc)(fakeFetchText, fakeExecFile, mkSlice, () => ({}), fakeProcess);
+    return { fn, calls, puts, fakeCache };
+  };
+  if (evaluable) {
+    // 腿一：Web API 无命中 ⇒ 走 CLI 兜底
+    const a = build({ stdout: JSON.stringify({ skills: CLI_ROWS }), apiRows: [] });
+    const r = await a.fn({ query: 'pdf', page: 1, pageSize: 24, cache: a.fakeCache, sort: '' });
+    const cstr = a.calls.length ? String(a.calls[0].rest[a.calls[0].rest.length - 1]) : '';
+    const opts = a.calls.length ? a.calls[0].opts : {};
+    check('13.1 Windows 形用 windowsVerbatimArguments（sk72 E/F 实测唯一打得通的形状）',
+      opts.windowsVerbatimArguments === true, JSON.stringify(opts).slice(0, 90));
+    check('13.1 命令行不再逐参数加引号（旧形 produce `"skills"` ⇒ oclif 认不出子命令）',
+      !/""/.test(cstr) && !/"skills"/.test(cstr) && /\bbrowse skills find\b/.test(cstr), cstr.slice(0, 140));
+    check('13.2 不再传无效 flag --limit（--json 下根本不裁行）', !/--limit/.test(cstr), cstr.slice(0, 140));
+    check('13.3 CLI 行带上 installs（上游 installCount，否则按安装量排序全 0）',
+      Array.isArray(r.items) && r.items.length === 1 && Number(r.items[0].installs) === 7,
+      JSON.stringify(r.items && r.items[0] && r.items[0].installs));
+    check('13.4 CLI 回来的是完整命中集合 ⇒ total 如实给、hasMore 假',
+      r.total === 1 && r.hasMore === false, 'total=' + String(r.total) + ' hasMore=' + String(r.hasMore));
+    check('13.5 话术不再谎称窗口上限/未取全，只说明结果来自官方 CLI',
+      /CLI/.test(String(r.hint || '')) && !/窗口之外|单次最多返回|取不到/.test(String(r.hint || '')),
+      String(r.hint || '').slice(0, 120));
+    check('13.6 CLI 结果不得回写 Web API 缓存键（30min TTL 会把备用通道行冒充成目录）',
+      a.puts.length === 0, JSON.stringify(a.puts));
+    // 腿二：两条通道都没有 ⇒ 必须把话说到，不得静默交空
+    const b = build({ cliErr: Object.assign(new Error('x'), { message: 'browse CLI 失败：not found' }), apiRows: [] });
+    const r2 = await b.fn({ query: 'pdf', page: 1, pageSize: 24, cache: b.fakeCache, sort: '' });
+    check('13.7 两通道都空时返回带 hint（旧形把 hint 写在数组上＝死代码，界面静默空表）',
+      Array.isArray(r2.items) && r2.items.length === 0 && typeof r2.hint === 'string' && r2.hint.length > 0,
+      JSON.stringify({ n: r2.items && r2.items.length, hint: String(r2.hint || '').slice(0, 90) }));
+    // 腿三：Web API 有命中 ⇒ 绝不该碰 CLI
+    const c = build({ stdout: JSON.stringify({ skills: CLI_ROWS }), apiRows: [{ slug: 'z/pdf', name: 'pdf', title: 'Pdf', description: 'x', category: 'docs', tags: [], hostname: 'z', installCount: 3 }] });
+    const r3 = await c.fn({ query: 'pdf', page: 1, pageSize: 24, cache: c.fakeCache, sort: '' });
+    check('13.8 Web API 有命中时不调用 CLI', c.calls.length === 0 && r3.items.length === 1 && Number(r3.items[0].installs) === 3,
+      'cliCalls=' + c.calls.length + ' installs=' + String(r3.items[0] && r3.items[0].installs));
+    // 腿四：CLI 兜底集合也必须按用户点的排序口径排（sk74 D 腿实测旧形返回乱序）
+    const d = build({
+      apiRows: [],
+      stdout: JSON.stringify({
+        skills: [
+          { slug: 'a/x1', name: 'x1', title: 'X1', description: 'pdf', category: 'docs', tags: [], hostname: 'a', installCount: 23 },
+          { slug: 'a/x2', name: 'x2', title: 'X2', description: 'pdf', category: 'docs', tags: [], hostname: 'a', installCount: 499 },
+          { slug: 'a/x3', name: 'x3', title: 'X3', description: 'pdf', category: 'docs', tags: [], hostname: 'a', installCount: 42 },
+        ],
+      }),
+    });
+    const r4 = await d.fn({ query: 'pdf', page: 1, pageSize: 24, cache: d.fakeCache, sort: 'installCount' });
+    const iv = (r4.items || []).map((x) => Number(x.installs) || 0);
+    check('13.9 CLI 兜底集合也按 installCount 降序（Web API 与 CLI 共用同一排序口径）',
+      iv.length === 3 && iv.every((v, i) => i === 0 || iv[i - 1] >= v) && iv[0] === 499 && iv[2] === 23,
+      JSON.stringify(iv));
+  } else {
+    skip('Test 13 其余判据（函数体不可求值）');
+  }
 }
 console.log('\n' + passed + ' passed, ' + failed + ' failed, ' + skipped + ' skipped');
 process.exit(failed ? 1 : 0);

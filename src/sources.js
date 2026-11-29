@@ -1,6 +1,10 @@
 // Live online sources only. No bundled catalog: every list comes from an upstream
 // that is reachable right now, and every install resolves its content live.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+// 0.5.200（sk74 真机）：browse.sh 的 CLI 兜底腿从 0.5.74 起就在调 execFile，但这个符号
+// 从来没被 import 过 ⇒ 每次兜底都抛 `ReferenceError: execFile is not defined`、被 catch
+// 吞成「CLI 没取回结果」。这条腿此前在 Windows 与 POSIX 上都从未真正执行过。
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
@@ -419,28 +423,41 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
       note: "通过官方 browse CLI 安装（npx browse skills add）",
     });
   }
-  // browse.sh 一次返回整份目录（约 480 条），本地切片即可真正翻页。
   // 排序在完整 matched 集合上做（不是窗口）：这就是真实全盘排序。
   // 479 条一次全给 → 本地排 = 真实全盘排（不是窗口近似）。
   // 上游原生字段：installCount、updated（实测 2026-05-19 等）。
-  if (sort === "installCount") {
-    matched.sort((a, b) => (Number(b.installs) || 0) - (Number(a.installs) || 0));
-  } else if (sort === "updated") {
-    matched.sort((a, b) => (Date.parse(b.updated || "") || 0) - (Date.parse(a.updated || "") || 0));
-  } else if (sort === "name") {
-    matched.sort((a, b) => String(a.name || a.slug || "").localeCompare(String(b.name || b.slug || "")));
-  }
+  // 0.5.200（sk74 D 腿实测）：排序口径抽成一个函数，Web API 集合与 CLI 兜底集合共用同一份。
+  // 旧写法只排 matched ⇒ 走 CLI 那条形回 7 行按上游相关度序，面板选「按安装量」时
+  // browse.sh 交出来的却是 [23,42,43,44,49,30,7] —— 排序条件是用户点的，谎报顺序就是错。
+  const applyBrowseSort = (list) => {
+    if (sort === "installCount") {
+      list.sort((a, b) => (Number(b.installs) || 0) - (Number(a.installs) || 0));
+    } else if (sort === "updated") {
+      list.sort((a, b) => (Date.parse(b.updated || "") || 0) - (Date.parse(a.updated || "") || 0));
+    } else if (sort === "name") {
+      list.sort((a, b) => String(a.name || a.slug || "").localeCompare(String(b.name || b.slug || "")));
+    }
+    return list;
+  };
+  applyBrowseSort(matched);
   const items = pageSlice(matched, p, size);
   // Web API 无结果且带查询词 → 用官方 browse CLI（真 JSON）复核；仅 API 故障/无结果时启用。
   if (items.length === 0 && q) {
+    let cliErrText = "";
     try {
       const isWin = process.platform === "win32";
-      const cliPkg = "browse", cliArgs = ["skills", "find", q, "--json", "--limit", String(size)];
+      // 0.5.200（sk70/sk71/sk72 实测）：旧形把每个参数 JSON.stringify 后拼进 cmd /s 行，
+      // oclif 收到的是带字面引号的 argv ⇒ `"browse "skills"" is not a browse command`，
+      // 这条兜底腿在 Windows 从未跑通过。唯一打得通的形状＝整条命令外层包引号 +
+      // windowsVerbatimArguments（Node 26 直 spawn .cmd 还会 EINVAL，故必须走 cmd.exe）。
+      // --limit 一并去掉：实测它对 --json 输出无效（find pdf --limit 25 与 --limit 1000
+      // 都是 23 行，find e 给整份 479 行），留着只会让人以为裁过。
+      const cliPkg = "browse";
       const cmd = isWin
-        ? [process.env.ComSpec || "cmd.exe", "/d", "/s", "/c", "npx -y " + cliPkg + " " + cliArgs.map((a) => JSON.stringify(a)).join(" ")]
-        : ["npx", "-y", cliPkg, ...cliArgs];
+        ? [process.env.ComSpec || "cmd.exe", "/d", "/s", "/c", '"npx -y ' + cliPkg + " skills find " + JSON.stringify(q) + ' --json"']
+        : ["npx", "-y", cliPkg, "skills", "find", q, "--json"];
       const text = await new Promise((resolve, reject) => {
-        execFile(cmd[0], cmd.slice(1), { timeout: 120000, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: childEnv() }, (err, stdout, stderr) => {
+        execFile(cmd[0], cmd.slice(1), { timeout: 120000, windowsHide: true, windowsVerbatimArguments: isWin === true, maxBuffer: 8 * 1024 * 1024, env: childEnv() }, (err, stdout, stderr) => {
           if (err) reject(new Error("browse CLI 失败：" + String((stderr || err.message || "")).slice(0, 160)));
           else resolve(String(stdout || ""));
         });
@@ -462,16 +479,29 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
           upstreamUrl: "",
           skillDir: "",
           reference: raw.slug,
+          // 上游同名字段 installCount（sk73 实测 list --json 459/479 有值）：不映射的话
+          // 走这条腿的行按安装量排序全是 0。
+          installs: Number(raw.installCount) || 0,
+          updated: raw.updated || "",
           installable: true,
           note: "通过官方 browse CLI 安装（npx browse skills add）；本次结果来自 CLI 备用通道",
         }));
-        if (cache) await cache.put("browse_sh_api", items.length ? rows : cliRows);
-        // 0.5.144（D6）：CLI 只 --limit size，窗口条数不是目录总数；取满即如实说「还有取不到的」。
-        return { source: "browse.sh", items: cliItems, total: undefined, hasMore: cliItems.length >= size, hint: "browse.sh Web API 无结果，结果来自官方 CLI；CLI 单次最多返回 " + size + " 条，窗口之外取不到也不计数" };
+        applyBrowseSort(cliItems);
+        // 0.5.200：CLI 结果**不回写** browse_sh_api —— 那是 Web API 整份目录的缓存键，
+        // 用备用通道的行去填它，30 分钟内后续搜索会把「一次查询的命中」当成整份目录。
+        // CLI 给的也是完整命中集合（sk71/sk73 实测与 API 本地过滤逐词同数、479/479 互覆盖），
+        // 所以 total 如实给、不再谎称「单次上限 / 窗口之外取不到」（sk67：Web API 本就整份返回）。
+        return { source: "browse.sh", items: cliItems, total: cliItems.length, hasMore: false, hint: "browse.sh Web API 这次没有命中，结果来自官方 CLI（同一条整份目录，命中集合与 API 一致）" };
       }
-    } catch (cliErr) {
-      matched.hint = "browse.sh Web API 与官方 CLI 均无结果或不可达";
+    } catch (e) {
+      cliErrText = String((e && e.message) || e || "").slice(0, 120);
     }
+    // 0.5.200：旧形把 hint 赋在 matched（数组）上＝死代码，界面对空表与失败给同一个「无结果」，
+    // 用户分不清「这条目录里没有」和「两条通道都没打通」。这里如实带出话与 CLI 错误。
+    return {
+      source: "browse.sh", items: [], total: 0, hasMore: false,
+      hint: "browse.sh 的 Web API 没有命中，官方 CLI 这次也没取回结果" + (cliErrText ? "（CLI：" + cliErrText + "）" : "（该查询词在整份目录里没有匹配项）"),
+    };
   }
     return { source: "browse.sh", items, total: matched.length, hasMore: p * size < matched.length };
 }
