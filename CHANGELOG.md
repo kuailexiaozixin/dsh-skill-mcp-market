@@ -34,6 +34,8 @@
 - 教训记档：`test-panel-tail.mjs` 跑时会临时改写 client.js（B2 逐字节还原腿），跑完还原——
   审计 `git diff` 不要与它并行，否则会看到 `tail: null,` 之类的假改动。
 
+- 版本 0.5.201⇒0.5.202（commit e809e56 / tag v0.5.202 peel e809e56c7bad7bdc04032a3f6f814ffdf75f4427 / push master+tag 各 try=1 直连通、ls-remote 两处同 sha）；registry try=6 到 0.5.202 shasum c76d06705f5085d132d99e942642e43173d4efb8；装机 `- 0.5.201 / + 0.5.202` Done 3.7s（298 entries 供应链过）；profile-sync 7 passed 0 failed；全量链 chain202.ps1 **86/86**（SEG_COUNT=86、CHAIN_FAILS=0）；live-verify --port 58006 **RESULT: PASS** rows=14 LIVE-FAIL=0 NOT-TESTED=0 GAP=2 NOT-WARM=0。装机只换盘上包，宿主进程仍需用户点『重启应用与 Host』才跑 0.5.201 的三档话术（本轮判据① hint 仍是旧形，属画面凭据非代码缺陷）。
+- CI run **46293588983**（workflow publish、event=push、headBranch v0.5.202、headSha e809e56c7bad7bdc04032a3f6f814ffdf75f4427、attempt=1）**一次 success**（✓ Run tests (gates the publish) → ✓ Publish package (trusted publishing)；startedAt 2026-11-29T18:09:17Z；gh run watch --exit-status WATCH_EXIT=0）。
 ## 0.5.201 — modelscope 话术的最后一种谎：行都在手里了，还说「其余暂时取不到」
 
 ### 缺陷（0.5.200 的 live-verify 当场抓到，hint 逐字）
