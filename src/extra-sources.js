@@ -2393,6 +2393,11 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   // true 时话术只能说「还在继续取」，绝不许可「其余暂时取不到」这类终点断语
   // （m43649：提示后停手＝违规）。取尽后该断语才可以出现。
   const msBgRunning = Boolean(msHasBg && !msBgDone);
+  // 0.5.201：**行集是否已到全量与词表是否取尽是两件事**。本次交付的行数已经不少于上游声明的
+  // 目录总数 ⇒ 根本不存在「其余」，此时既不能说「其余暂时取不到」（假话），也不能说
+  // 「剩下的还在后台继续取」（无的可取）。live-verify 抓到的正是这一形：
+  // 「…在已取回的 973 行里筛出（该源目录共 973 条，其余暂时取不到）」——行数==总数还说有其余。
+  const msRowsFull = Number(total) > 0 && rows.length >= Number(total);
   const usableRows = rows.filter((raw) => raw && raw.Name);
   // 分类过滤在已取回的行集内做；换分类不重拉行集（fullKey 仍只按 query，整份行集只拉一次）。
   let categoryRows = usableRows;
@@ -2415,12 +2420,13 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   if (sortMode && total > rows.length) {
     msDepthHint = msInterrupt
       ? 'ModelScope 排序取数中断（' + msInterrupt + '），本次只在已取回的 ' + rows.length.toLocaleString() + ' 行内排序（目录共 ' + total.toLocaleString() + ' 条），不是全量覆盖；' + msResumeNote
-      : (msBgRunning
-        // 后台分区泵还在取 ⇒ 绝不能下「暂时取不到」的终点断语（m43649：提示后不许停手）。
+      : (msBgRunning && !msRowsFull
+        // 后台分区泵还在取、且行集也没到全量 ⇒ 绝不能下「暂时取不到」的终点断语（m43649：提示后不许停手）。
         ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果'
-        // 同上：目录已取齐时行数已达全量，「其余暂时取不到」是假话，改说已取齐。
-        : (msBgDone && rows.length >= total
-          ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取齐）'
+        // 行集已到全量（窗口 + 补取目录 = 目录总数）⇒ 没有「其余」可说，「暂时取不到」与
+        // 「还在后台继续取」都是假话（0.5.201：live-verify 抓到 973/973 仍说有其余）。
+        : (msRowsFull
+          ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）'
           : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`));
   }
   // 分类态/表外拒发的如实提示：过滤在本地做，行数与 total 都是已取回行内的实测值，跨页
@@ -2433,14 +2439,14 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   if (catActive) {
     msCatHint = msInterrupt
       ? 'ModelScope 分类取数中断（' + msInterrupt + '）：这次只取回 ' + rows.length.toLocaleString() + ' 行（该源目录共 ' + total.toLocaleString() + ' 条），本类在这些行里命中 ' + catTotal.toLocaleString() + ' 条；这不是「该分类没有匹配」，是取数失败，' + msResumeNote
-      : (msBgRunning
-        // 后台还在补取 ⇒ 中断措辞（取数中断）不给，终点断语（其余暂时取不到）也不给，
+      : (msBgRunning && !msRowsFull
+        // 后台还在补取、且行集也没到全量 ⇒ 中断措辞（取数中断）不给，终点断语（其余暂时取不到）也不给，
         // 只说这一步的实测值与「还在继续取」。「分类在已取回的」字样保留 ⇒ live-verify 版本指纹不退化。
         ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果；本类实测 ' + catTotal.toLocaleString() + ' 条'
-        // 目录已取尽且行数已到全量 ⇒ 「其余暂时取不到」就成了假话（行都在手里了）。
-        // 取齐态照实说已取齐；只有确实没有后台在取、行集也没到全量，才允许终点断语。
-        : (msBgDone && rows.length >= total
-          ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+        // 行集已到全量 ⇒ 「其余暂时取不到」是假话（根本没有其余），「还在后台继续取」同样是假话
+        // （没东西可取）——0.5.201 修的就是这一形。
+        : (msRowsFull
+          ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
           : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条'));
   } else if (catRefused) {
     msCatHint = 'ModelScope 没有「' + catRefused + '」这个分类（不是「这个分类下没有东西」），已按全部分类显示这一页';

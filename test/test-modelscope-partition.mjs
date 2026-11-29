@@ -228,7 +228,40 @@ function makeTransport(corpus, opts = {}) {
   const missing = all.slice(20).map((r) => r.Name).filter((n) => slugs.indexOf(n) < 0);
   check('P7 窗口外的分类行经目录进入交付', slugs.length >= 40 && missing.length === 0, 'got=' + slugs.length + ' missing=' + missing.slice(0, 6).join(','));
   check('P7 取尽后不播报「其余暂时取不到」', !/暂时取不到|取不到/.test(String(res.hint || '')), JSON.stringify(res.hint));
-  check('P7 total 是实测行数不是上游窗口内的假数', Number(res.total) >= 40, res.total);
+  check('P7 total 是实测行数不是上游词表内的假数', Number(res.total) >= 40, res.total);
+}
+
+// ── P7b 0.5.201 行集已到全量时不许再下「其余取不到」的终点断语 ──────────
+// live-verify 抓到的现状（逐字）：
+//   ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，其余暂时取不到）；本类实测 574 条
+// 行数已经等于上游声明的目录总数（窗口 + 补取目录 = 全量），却说「其余暂时取不到」＝假话：
+// 根本没有「其余」。旧形只在 msBgDone && rows>=total 时改说已取齐，而「行够」这件事本身与
+// 词表取没取尽无关（补取目录已把整份交付时，泵哪怕还剩词，也没有「其余」可取）。
+{
+  console.log('\n── P7b 行集到全量 ⇒ 不许终点断语 ──');
+  const cache = mkCache('p7b');
+  // 分类必须取词表内（表外走 catRefused 话术，测不到断语那一层）
+  const all = Array.from({ length: 40 }, (_, i) => mkRow('t' + i, 'tb' + i, '监控', i));
+  const other = Array.from({ length: 60 }, (_, i) => mkRow('u' + i, 'ub' + i, '市场推广', i));
+  const windowed = all.slice(0, 20);
+  // 两个词都普查过；本轮只允许推进 1 页 ⇒ 首词整份落进目录（每页 1,000 行档）而后收轮，
+  // 于是「目录行已够全量」与「词表尚未取尽」同时成立——这正是 live-verify 抓到的那一幕。
+  await soft('warmModelScopePartition')(cache, { transport: makeTransport({ ab: all, zz: other }), words: ['ab', 'zz'] });
+  await soft('pumpModelScopeCatalog')(cache, { transport: makeTransport({ ab: all, zz: other }), pagesPerWord: 1, maxPagesPerRound: 1 });
+  const stb = await soft('modelScopeCatalogStats')(cache);
+  // ① 词表还没取尽，但行集已到全量 ⇒ 只能如实说已到齐
+  const r1 = await mod.searchModelScope({ query: '', page: 1, pageSize: 50, cache, sort: 'downloadCount', category: '监控', transport: makeTransport({ '': windowed }, { totals: { '': 40 } }) });
+  check('P7b 夹具自证：词表未完（有 pending 词）而交付行集已到全量',
+    Number(stb.pendingWords) > 0 && (r1.items || []).length >= 40 && Number(r1.total) <= 40,
+    'stb=' + JSON.stringify(stb) + ' items=' + (r1.items || []).length + ' total=' + r1.total);
+  check('P7b 行够而词表未完 ⇒ 不说取不到、也不谎称还在后台补取，只说已到齐',
+    !/取不到/.test(String(r1.hint || '')) && !/还在后台|接着取|继续取/.test(String(r1.hint || '')) && /已到齐|已取齐/.test(String(r1.hint || '')),
+    JSON.stringify(r1.hint));
+  // ② 回归护栏：没有后台分区通路可指望（无缓存）且行集确实没到全量 ⇒ 「取不到」必须照旧出现
+  const r2 = await mod.searchModelScope({ query: '', page: 1, pageSize: 24, cache: undefined, sort: '', category: '市场推广', transport: makeTransport({ '': windowed }, { totals: { '': 40 } }) });
+  check('P7b 无后台且确实还有其余 ⇒ 终点断语照旧（0.5.165 的诚实声明不得被放宽成空话）',
+    /取不到/.test(String(r2.hint || '')) && /已取回的/.test(String(r2.hint || '')),
+    JSON.stringify(r2.hint));
 }
 
 // ── P8 源码级红线：不许留「提示后停手」的通路 ──────────────────────────

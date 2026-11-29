@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.5.201 — modelscope 话术的最后一种谎：行都在手里了，还说「其余暂时取不到」
+
+### 缺陷（0.5.200 的 live-verify 当场抓到，hint 逐字）
+`ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，其余暂时取不到）；本类实测 574 条`
+——**行数已经等于上游声明的目录总数**（窗口 30,000 之内的行 + 0.5.199 分区补取的目录行 = 全量），
+却仍然下「其余暂时取不到」的终点断语。根本没有「其余」，这句话把已经取齐的东西说成取不到，
+同时把已经不需要再取的东西说成还差着——与 m43649 禁令同族的谎，只是方向反过来。
+
+### 根因（0.5.199 自己留下的）
+`src/extra-sources.js` 的未完态判定只有两档：`msBgRunning`（词表普查过且没取尽）与
+`msBgDone`（每个词都翻到底）。而**「词表取没取尽」与「这一类的行集到没到全量」是两件事**：
+补取目录已经把本次要交付的行集凑满时，泵哪怕还剩别的词没翻完，对本次结果也不存在任何
+「还能补到的其余」。旧形用 `msBgDone && rows.length >= total` 作「已取齐」条件，于是
+`rows.length == total` 而 `msBgDone == false` 的组合直接落进终点断语那一支。
+
+### 修复（src/extra-sources.js）
+新增第三档 `const msRowsFull = Number(total) > 0 && rows.length >= Number(total);`，
+`msDepthHint` 与 `msCatHint` 的分支改为三形：
+1. `msBgRunning && !msRowsFull` ⇒ 说「剩下的还在后台继续取，取到会自动并进结果」（0.5.199 形，不变）；
+2. `msRowsFull` ⇒ 说「该源目录共 N 条，目录已到齐」——**既不说「取不到」，也不谎称「还在后台取」**；
+3. 其余（确实没有后台可指望、行集也没到全量）⇒ 保留 0.5.165 那句「其余暂时取不到」的诚实断语。
+「分类在已取回的」字样在 1、2 两形都保留 ⇒ live-verify 的 NEW_MARKS 版本指纹不退化。
+
+### TDD（test/test-modelscope-partition.mjs 新增 P7b 三条，共 42 条）
+夹具刻意造出「词表未完 + 行集已到全量」：两词都普查、泵限一轮一页（`pagesPerWord:1,
+maxPagesPerRound:1`）使首词整份落进目录而后收轮，再拿 `totals: {'': 40}` 的上游问「监控」类。
+- `P7b 夹具自证：词表未完（有 pending 词）而交付行集已到全量`（防判据退化成空锁）；
+- `P7b 行够而词表未完 ⇒ 不说取不到、也不谎称还在后台补取，只说已到齐`；
+- `P7b 无后台且确实还有其余 ⇒ 终点断语照旧`（守 0.5.165 的诚实声明不被放宽成空话，
+  同时护住 test-modelscope-category-vocab:187 那条 `cache: undefined` 腿的字面锁）。
+- RED `41 passed, 1 failed`，红形逐字：`ModelScope 分类在已取回的 40 行里筛出（该源目录共 40 条），
+  剩下的还在后台继续取，取到会自动并进结果；本类实测 40 条`（旧形在这里谎称还有后台可取）
+  ⇒ GREEN **42 passed, 0 failed**。
+- 变异测试：`msRowsFull` 置 `false` ⇒ P7b 第二条转红（红形同上），还原 ⇒ 42/0。
+
+### 姊妹件（复跑 28 套全绿）
+modelscope-category-vocab 181/0(2skip)、harvest 230/0、ux-honesty 62/0、live-verify 单测 105/0、
+full-sort 40/0(2skip)、sort-server 45/0(3skip)、category-info-declaration 30/0、panel-tail 101/0、
+total-pages 48/0、panel-harvest 81/0、dead-exports 69/0、unjudged-exports 118/0、suite-inventory 12/0、
+catalog-pump 40/0、warm-budget 17/0、search-fanout-latency 211/0、nocache 13/0(1skip)、tdz-order 6/0、
+rpc-surface 6/0、trusttools-hint 16/0、clawhub-hint 26/0、clawhub-quality 86/0、
+clawhub-category-vocab 62/0、skillsmp-search 150/0、skillsmp-category-vocab 71/0、skillsmp-pump 35/0、
+lobehub-category-vocab 126/0、shipped 80/0(1skip)。
+
+### 仍未收口
+- 「重启应用与 Host」后的画面凭据仍缺（装机 0.5.200；重启须用户点菜单，不得杀宿主）。
+- magpie m25083 的验收（等用户重启后的画面）。
+- GitHub Release 不建（用户已明令）。
+
 ## 0.5.200 — browse.sh 的 CLI 兜底腿：一条从写下那天起就没跑通过的死路
 
 ### 用户指令（2026-11-29，逐字）
