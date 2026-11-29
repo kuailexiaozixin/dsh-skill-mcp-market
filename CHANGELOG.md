@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.203 — clawhub 撞顶支接目录并集（0.5.202 同形，第二条「有通路不走」）
+
+- **缺陷**：`clawhub` 搜索撞上游 100 条硬窗后，话术唯一给的出路是「换关键词继续找」——但同文件
+  `browse` 目录（游标流）里名字/简介带该词的窗口外命中有 37~586 条没接上（与 0.5.202 skills.sh 同形：
+  有现成通路不走）。
+- **取证（sk79，2026-11-30 真上游）**：`/api/v1/search` 对 `page/offset/cursor/pageToken/after/limit=500`
+  六种候选分页参数全部忽略，恒回同一批 100 行（新行=0）——上游只有这一扇窗；目录是游标流
+  （232s 才 3,037 行、`done=false` 永不封口）。
+- **修复**：撞顶支改为并集——窗口 100 行在前（前 10 页切片逐字不变），已取回目录里
+  `owner/slug + displayName + summary` 含关键词的行按 `clawhubIdOf` 去重后接在后面；目录未就绪时
+  只唤起后台泵不干等。`total`/`totalPages` 保持未知（目录无界，不冒充精确总数）。
+- **话术四形**（全含「100」、零「换关键词」、零「取完」）：补进 N 条 / 目录核过零命中 / 后台累积中 /
+  无缓存（目录攒不下，如实说）。
+- **TDD**：`test-clawhub-quality` Test 13 十条（RED 90/7 → GREEN **97/0**）＋夹具两处自身错修正
+  （`makeCache(safeTempDir())` 多实例共享同一磁盘目录 ⇒ Test 13 各腿改 `mkdtempSync` 独立目录；
+  翻页循环改 1..14 全页）。
+- **真上游复验（sk80/sk81）**：pdf 翻 12 屏 114 行、review 24 屏 234 行（均越过 100 硬窗），
+  按身份键零重复（sk80 的 dup=6/10 是裸 slug 撞名、owner 不同的两个真不同技能＝探针口径误判，
+  sk81 归因）、第二趟等长（确定性）、末屏话术零「换关键词」。
+- **姊妹件**：clawhub-hint 26/0、clawhub-category-vocab 62/0、catalog-pump 40/0、warm-budget 17/0、
+  ux-honesty 62/0、total-pages 48/0、harvest 230/0、paging-deterministic 43/0、
+  search-fanout-latency 211/0、sort-server 45/0(3skip)、category-info-declaration 30/0、shipped 80/0(1skip)、
+  nocache 13/0(1skip)、tdz-order 6/0、rpc-surface 6/0、dead-exports 69/0、unjudged-exports 118/0、
+  suite-inventory 12/0 —— 全绿。
+
 ## 0.5.202 — skills.sh 撞硬顶不再停手，并把每页换 limit 的重排缺陷一并修掉
 
 - **两个真缺陷（都来自真上游取证，不是推测）**：

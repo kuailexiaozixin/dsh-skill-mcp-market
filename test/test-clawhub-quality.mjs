@@ -21,6 +21,8 @@
 // ③ clawhub search 取数口径（src/extra-sources.js:195-253）：上游 search 端点不认 page、
 //    不报总数、limit 硬上限 100。Test 10 锁住「total 与页码无关」与「撞上限保持未知」。
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { makeCache, searchSkills } from '../src/sources.js';
 import { searchClawHub } from '../src/extra-sources.js';
 import { safeTempDir } from '../src/home.js';
@@ -404,6 +406,61 @@ console.log('Test 12: clawhub 条目身份是 ownerHandle/slug 对，不是上�
     const body = bodyOf(fn);
     check(fn + ' 去重键改用 clawhubIdOf（不再 raw.id/raw.slug）', body.indexOf('clawhubIdOf(raw)') >= 0 && body.indexOf('raw.id ?? raw.slug') < 0, '');
   }
+}
+console.log('Test 13: clawhub 搜索撞 100 上限时，已取回的目录把更多命中接在后面（0.5.203）');
+{
+  // sk79 实测（2026-11-30 真上游）：/api/v1/search 的 page/offset/cursor/pageToken/limit=500/
+  // after 全部被忽略，六种参数恒回与基线同批的 100 行、新行=0 —— 上游只有这一扇 100 行的窗。
+  // 但同文件 browse 目录（游标流，sk79 warm 232s 才 3037 行、done=false 永不封口）按名字或
+  // 简介带词能补出窗口外命中（pdf/review/test/code/agent/skill 六词 37–586 条窗口外）。
+  // 所以撞顶支的正确形状 = skills.sh 0.5.202 的并集：上游窗口在前，目录命中接在后面；
+  // 目录无界 ⇒ total 仍未知；话术不得再给「换关键词」这条唯一出路，也不得说「取完了」。
+  const esSrc = fs.readFileSync(new URL('../src/extra-sources.js', import.meta.url), 'utf8');
+  const keyHit = /const CLAWHUB_CATALOG_KEY = "([^"]+)"/.exec(esSrc);
+  check('目录缓存键常量在场', !!keyHit);
+  const CAT_KEY = keyHit ? keyHit[1] : 'clawhub-catalog-test';
+  const rows = (n, tag) => Array.from({ length: n }, (unused, i) => ({
+    slug: tag + '-' + i, displayName: tag + '-' + i, ownerHandle: 'o',
+    summary: '一行简介', stats: { downloads: 10, installs: 2 },
+  }));
+  const handler = async () => ({ results: rows(100, 'win') });
+  // makeCache(safeTempDir()) 的多实例共享同一磁盘目录（实测跨实例可读），
+  // 四条腿各自 mkdtemp 隔离，否则「目录没就绪」腿会读到上一腿预置的目录。
+  const freshCache = () => makeCache(fs.mkdtempSync(path.join(os.tmpdir(), 'clawq13-')));
+  const c13 = freshCache();
+  // 目录预置：30 行 pdf 命中（都在 100 行窗口之外）+ 100 行无关行。
+  await c13.put(CAT_KEY, { rows: rows(30, 'pdf-extra').concat(rows(100, 'other')), cursor: 'c', done: false });
+  const pages = [];
+  let calls = 0;
+  const counted = async () => { calls += 1; return handler(); };
+  for (let p = 1; p <= 14; p += 1) {
+    const r = await searchClawHub({ query: 'pdf', page: p, pageSize: 10, cache: c13, fetchJson: counted });
+    pages.push({ p, items: r.items.map((x) => x.slug), n: r.items.length, total: r.total, hasMore: r.hasMore, hint: r.hint || '' });
+  }
+  const at = (n) => pages[n - 1];
+  check('第 11 页开始出现目录补进来的行（旧形这里已经是空页）', at(11).n === 10 && at(11).items.every((s) => s.startsWith('pdf-extra-')), JSON.stringify(at(11).items));
+  check('第 13 页是最后一屏（30 条目录命中全部接上）', at(13).n === 10 && at(13).items.every((s) => s.startsWith('pdf-extra-')) && at(14).n === 0 && at(14).hasMore === false, JSON.stringify([at(13).n, at(13).items[0], at(14).n, at(14).hasMore]));
+  const seen = new Set();
+  let dup = 0;
+  for (const pg of pages) for (const s of pg.items) { if (seen.has(s)) dup += 1; seen.add(s); }
+  check('撞顶翻页零重复且 1..13 页共 130 行（100 窗口 + 30 目录）', seen.size === 130 && dup === 0, 'unique=' + seen.size + ' dup=' + dup);
+  check('目录不封口 ⇒ total 仍未知（不冒充 130）', pages.every((x) => x.total === undefined), pages.map((x) => String(x.total)).join(','));
+  check('话术仍在但「换关键词」这条唯一出路退场', at(11).hint.includes('100') && !at(11).hint.includes('换关键词') && at(11).hint.includes('目录'), at(11).hint);
+  check('话术说明补进了多少条', /另外 30 条/.test(at(11).hint), at(11).hint);
+  check('每页仍只发一次上游请求（目录命中全走缓存）', calls === pages.length, 'calls=' + calls + ' pages=' + pages.length);
+  // 目录没就绪：唤起后台链（不干等），话术说「正在后台累积」。
+  const c14 = freshCache();
+  const r14 = await searchClawHub({ query: 'pdf', page: 1, pageSize: 10, cache: c14, fetchJson: handler });
+  check('目录没就绪 ⇒ 第 1 页照常取窗口，话术说后台在累积', r14.items.length === 10 && r14.hasMore === true && /后台/.test(String(r14.hint)) && /累积/.test(String(r14.hint)), String(r14.hint));
+  // 目录就绪但该词零命中：如实说核过、不冒充「都取完了」。
+  const c15 = freshCache();
+  await c15.put(CAT_KEY, { rows: rows(50, 'other'), cursor: 'c', done: false });
+  const r15 = await searchClawHub({ query: 'pdf', page: 1, pageSize: 10, cache: c15, fetchJson: handler });
+  check('目录就绪但零命中 ⇒ 不接行、话术不冒充「都取完了」', r15.items.length === 10 && r15.hasMore === true && /已取回的目录/.test(String(r15.hint)) && !/已全部|都取完/.test(String(r15.hint)), String(r15.hint));
+  // 守卫：没撞顶（窗口 37 行）时目录不参与 —— 精确总数形态不变。
+  const c16 = freshCache();
+  const r16 = await searchClawHub({ query: 'pdf', page: 4, pageSize: 10, cache: c16, fetchJson: async () => ({ results: rows(37, 'win') }) });
+  check('未撞顶时不读目录（37 行仍是精确总数）', r16.total === 37 && r16.hasMore === false && r16.items.length === 7, JSON.stringify([r16.total, r16.hasMore, r16.items.length]));
 }
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

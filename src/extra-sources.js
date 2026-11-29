@@ -396,14 +396,59 @@ export async function searchClawHub({ query = "", page = 1, pageSize = 24, cache
   // search 端点的 URL 不接受 sort（实测只认 q/page/limit），所以只能在已取回的窗口内本地排。
   // getter 必须逐键有真实字段支撑，无支撑的键一律不给 getter → sortRawRows 原样返回上游序。
   sortRawRows(merged, sort, CLAWHUB_SEARCH_SORT_GETTERS);
-  const slicedRows = merged.slice((p - 1) * size, p * size);
+    // 0.5.203：撞上游硬顶时把已取回的浏览目录里的名字命中接在窗口后面继续给（m43649：
+    // 不许「报不出来」就停手）。sk79 实测（2026-11-30 真上游）：search 端点对
+    // page/offset/cursor/pageToken/after 全忽略（六种参数都回同一批 100 行、新行=0），
+    // 而 browse 目录是游标流（232s 才 3037 行、done=false）：六词目录里另有窗口外命中
+    // 37~586 条。两条路互有独有行 ⇒ 并集不是替换；目录命中接在窗口之后，
+    // 于是撞顶前那些页的切片逐字不变（Test 11 盯的单次请求/翻页确定性不受影响）。
+    // 目录无界（done=false）⇒ total 保持未知，话术永远不说「取完了」。
+    const capped = merged.length >= WINDOW_CAP;
+    let catExtra = [];
+    let catChecked = false;
+    let catWaiting = false;
+    if (capped && cache) {
+      const catState = await cache.get(CLAWHUB_CATALOG_KEY, CLAWHUB_PROGRESS_TTL);
+      if (catState && Array.isArray(catState.rows) && catState.rows.length) {
+        catChecked = true;
+        const inWindow = new Set();
+        for (const raw of merged) {
+          const k = clawhubIdOf(raw);
+          if (k) inWindow.add(k);
+        }
+        const needle = q.toLowerCase();
+        const picked = new Set();
+        for (const raw of catState.rows) {
+          const key = clawhubIdOf(raw);
+          if (!key || inWindow.has(key) || picked.has(key)) continue;
+          const hay = `${clawhubOwnerOf(raw)}/${raw.slug || ""} ${raw.displayName || ""} ${raw.summary || ""}`.toLowerCase();
+          if (!hay.includes(needle)) continue;
+          picked.add(key);
+          catExtra.push(raw);
+        }
+        sortRawRows(catExtra, sort, CLAWHUB_SEARCH_SORT_GETTERS);
+      } else {
+        // 目录还没攒下：只登记需求让后台泵接着补这一面，不在这里干等（首抓是一分钟级）。
+        catWaiting = true;
+        noteClawHubDemand(facetUsed);
+      }
+    }
+    const deliver = catExtra.length ? merged.concat(catExtra) : merged;
+    const slicedRows = deliver.slice((p - 1) * size, p * size);
     const out = mapClawHubRows(slicedRows, q, "search", slicedRows.length);
     // wanted 现在只服务 CLI 降级（Web 端点不再分页）。
-    const capped = merged.length >= WINDOW_CAP;
     out.total = capped ? undefined : merged.length;
-    out.hasMore = capped ? p * size < WINDOW_CAP : p * size < merged.length;
+    out.hasMore = capped ? p * size < deliver.length : p * size < merged.length;
     out.totalPages = capped ? undefined : Math.max(1, Math.ceil(merged.length / size));
-    if (capped) out.hint = `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数，再往后的结果需要换关键词继续找`;
+    if (capped) {
+      out.hint = catExtra.length
+        ? `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；已把取回的目录里名字命中的另外 ${catExtra.length} 条接在窗口后面，目录还在后台累积`
+        : catChecked
+          ? `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；已取回的目录里名字命中的条目都已接上，目录还在后台累积，之后同样的词能再接出新的命中`
+          : catWaiting
+            ? `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；全量目录正在后台累积，累积完成后同样的词能多接一些名字命中的结果`
+            : `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；这次没带缓存，目录攒不下，窗口之外暂时无从接起`;
+    }
     out.serverFacet = facetUsed !== "";
     if (facetRefused) out.hint = `clawhub 没有「${facet}」这个分类，已按全部分类显示这一页`;
     if (cache && out.items && out.items.length) await cache.put(cKey, out);
