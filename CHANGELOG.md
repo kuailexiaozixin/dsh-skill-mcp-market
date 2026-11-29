@@ -49,6 +49,8 @@ lobehub-category-vocab 126/0、shipped 80/0(1skip)。
 - magpie m25083 的验收（等用户重启后的画面）。
 - GitHub Release 不建（用户已明令）。
 
+- 版本 0.5.200⇒0.5.201（commit **abf26a2** / tag v0.5.201 peel **abf26a2593f5f77143ae261af5165c48ae76bc09** / master 与 tag 各**第 1 次直连即推通**、`ls-remote` 两处同 sha abf26a25… / registry try1–7 仍 0.5.200、**try=8 ⇒ LATEST=0.5.201、shasum daa7f701c11bc3af2646e98aa778aa347bb81f59** / 装机 `- 0.5.200 / + 0.5.201`、Done in 8.9s、✓ Lockfile passes supply-chain policies (298 entries) / `node test/test-profile-sync.mjs` ⇒ **7 passed, 0 failed**（✓ no stale copies、✓ mirrors report 0.5.201） / 全量链 `chain201.ps1`（**SEG_COUNT=86**）⇒ **CHAIN_SEGOK=86 CHAIN_FAILS=0**（装机+sync 之后起飞） / live-verify --port 58006 ⇒ **RESULT: PASS、rows=14、LIVE-FAIL=0、NOT-TESTED=0、GAP=2、NOT-WARM=0**（GAP 两条＝「监控」0 条无中断措辞 + 服务端旧通路 __cat_other 信息项，与前批同形不构成回归；GUI 宿主进程仍在跑 0.5.200 旧码，判据①的 hint 还是旧形「973/973 其余暂时取不到」，重启后 0.5.201 的「目录已到齐」三形才上屏））。
+- CI run **46282750054**（name=publish、event=push、headBranch=v0.5.201、headSha abf26a25…）**一次 success**（✓ Run tests (gates the publish) → ✓ Publish package (trusted publishing)；startedAt 2026-11-29T16:13:08Z）。
 ## 0.5.200 — browse.sh 的 CLI 兜底腿：一条从写下那天起就没跑通过的死路
 
 ### 用户指令（2026-11-29，逐字）
