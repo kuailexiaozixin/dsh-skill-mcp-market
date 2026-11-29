@@ -25,6 +25,9 @@
   nocache 13/0(1skip)、tdz-order 6/0、rpc-surface 6/0、dead-exports 69/0、unjudged-exports 118/0、
   suite-inventory 12/0 —— 全绿。
 
+- 版本 0.5.202⇒0.5.203（commit 4992fe9 + 夹具合规修复 4b03f33 / tag v0.5.203 peel 4b03f33a380d8f0da1a5e94765339bc1c9d4b3fb / push master try=3 直连 `4992fe9..4b03f33`、tag 强移 try=1 直连 `af72479...4062136 (forced update)`、ls-remote 两处同 sha）；registry try=1 到 0.5.203 shasum c38bc04b5a628903bb4d45b248d5efeb0aefc308；装机 `- 0.5.202 / + 0.5.203` Done 3.8s（298 entries 供应链过）；profile-sync 7 passed 0 failed；全量链 chain203.ps1 **86/86**（SEG_COUNT=86、CHAIN_FAILS=0）；live-verify --port 58006 **RESULT: PASS** rows=14 LIVE-FAIL=0 NOT-TESTED=0 **GAP=1** NOT-WARM=0。**本轮判据① hint 首次上屏新形**「ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，目录已到齐）；本类实测 574 条」＝0.5.201 的三档话术在进程内生效（宿主已换新码），且「监控」类从 0 条变为 1 条 ⇒ GAP 由 2 降到 1（仅剩服务端旧通路 __cat_other 信息项）。
+- CI run **46310521802**（workflow publish、event=push、headBranch v0.5.203、headSha 4b03f33a380d8f0da1a5e94765339bc1c9d4b3fb、attempt=1）**一次 success**（✓ Run tests (gates the publish) → ✓ Publish package (trusted publishing)；gh run watch --exit-status WATCH_EXIT=0）。首趟 CI run **46305707596** failure＝`test-temp-hygiene.mjs` 门拦下 0.5.203 夹具（裸 os.tmpdir() + mkdtemp 父目录不合规，红形逐字 `FAIL 无裸 tmpdir() 调用 [test-clawhub-quality.mjs]` / `FAIL mkdtemp 父目录合规`）⇒ 夹具改 `path.join(safeTempDir(), 'clawq13-')` 后复跑 hygiene 7/0、clawhub-quality 97/0。教训（恒效）：测试造临时目录一律走 safeTempDir()，新测试文件先跑 test-temp-hygiene 再跑自身套件。
+
 ## 0.5.202 — skills.sh 撞硬顶不再停手，并把每页换 limit 的重排缺陷一并修掉
 
 - **两个真缺陷（都来自真上游取证，不是推测）**：
