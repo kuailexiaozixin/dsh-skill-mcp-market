@@ -162,8 +162,10 @@ console.log('Test 3: 跨模块契约——真抓的快照喂进面板，13 个 c
     !!snap && vals.length === 13 && TABLE_KEYS.every((k) => vals.includes(k)), 'chip=' + vals.join(','));
   check('chip 标签用上游中文名，不是裸 slug', !!chips && (chips || []).find((c) => c.value === 'office-efficiency')?.label === '办公效率',
     chips ? JSON.stringify((chips || []).slice(0, 3).map((c) => c.label)) : '-');
+  // 成员判定用 indexOf：`!vals.includes('douyin')` 会被 test-anchor-lib 的
+  // 「裸子串否定断言」守卫判成文本包含断言（接收者是裸标识符 ⇒ 判为文本），CI 拦下。
   check('词表在手就不再追加派生值（0.5.155 契约：douyin 那类自由标签不许混进来）',
-    !vals.includes('douyin'), 'vals=' + vals.join(','));
+    vals.indexOf('douyin') === -1, 'vals=' + vals.join(','));
   check('chip 条数全为 0 ⇒ 面板不拼数字（上游词表没给条数）',
     !!chips && chips.every((c) => Number(c.totalAll) === 0), chips ? JSON.stringify(chips.map((c) => c.totalAll)) : '-');
   const foreign = runChips ? runChips('clawhub', ['react'], { skillhub: snap }) : [];

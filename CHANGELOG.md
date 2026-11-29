@@ -46,6 +46,11 @@
   上一版探针报「条数=null」是探针自己的错——`getJsonV1` 未导出，桩调到了 undefined。
 - **链变化**：新套件已挂进 `scripts.test:chain`（置于 `test-unjudged-exports` 之前，遵守
   suite-inventory 的门规则）⇒ 全量链段数 **86 ⇒ 87**。
+- **CI 首趟被自家守卫拦下（有价值的红）**：run 46322952929 failure＝`test-anchor-lib.mjs` 的
+  「无纯标识符的裸子串否定断言」判据红，红形逐字 `FAIL … [test-skillhub-category-vocab.mjs →
+  !…includes(douyin)]`。那条判据本意是数组成员判定，但守卫把「`!` 与 `.includes(` 之间接收者是裸
+  标识符」一律当散文式假断言抓 ⇒ 改 `vals.indexOf('douyin') === -1`（语义等价）。教训（恒效）：
+  **成员判定别写 `!arr.includes(x)`，用 `indexOf(…) === -1`**，否则新套件必被这道门拦。
 - **姊妹件**：harvest 230/0、live-verify 105/0、total-pages 48/0、search-fanout-latency 211/0、
   ux-honesty 62/0、category-info-declaration 30/0、full-sort 40/0(2skip)、sort-server 45/0(3skip)、
   sort-options 35/0(1skip)、sort-honesty 12/0、global-sort 15/0(1skip)、panel-harvest 81/0、
