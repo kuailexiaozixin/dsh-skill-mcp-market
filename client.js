@@ -275,8 +275,11 @@ window.__ModuleLoader__.load({
       if (!settled) {
         // 0.5.184 逐类进度改报「还有 N 个分类在取」：在取的是分类数，不是把各类上游条数相加的
         // 重叠虚高数（同一技能可属多个分类）。取数失败的类已终结，不计在取，收口后单独说明。
+        // 0.5.198（m43649 延伸·审计）：这一句注释说的是代码该做的事，旧代码却只算 total - fetched，
+        // 没扣 categoriesFailed —— 失败的类已经不再往前取（后台补取另有收口那句负责说），把它们算进
+        // 「在取」会让这行永远追不到头＝谎报在途状态。现按 总数 - 已取回 - 已失败 计。
         if (m.tail && m.tail.categoriesTotal > 0) {
-          const pending = Math.max(0, Number(m.tail.categoriesTotal || 0) - Number(m.tail.categoriesFetched || 0));
+          const pending = Math.max(0, Number(m.tail.categoriesTotal || 0) - Number(m.tail.categoriesFetched || 0) - Number(m.tail.categoriesFailed || 0));
           d.setNotice(hints.length ? hints.join('；') : '（陆续加载中，已到达 ' + count + ' 条' + (pending > 0 ? '，还有 ' + pending + ' 个分类在取' : '') + '）');
           return;
         }

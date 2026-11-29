@@ -469,7 +469,7 @@ console.log('Test 10: ModelScope 大源逐页推入 harvest（渐进式加载）
     const stF = mkMsTransport({ pages: 12, perPage: 2, total: 12000, delay: 5, onCall: () => { offE += 20000; } });
     const oneF = await searchSkills({ query: 'msF', source: 'modelscope', sort: 'downloadCount', page: 1, pageSize: 24, handlers: msHandlers(stF), cache: null });
     check('E1 非 harvest 通路仍在 45s 截断（保留旧行为）', stF.calls.length === 3 && oneF.items.length === 6, 'calls=' + stF.calls.join(',') + ' items=' + oneF.items.length);
-    check('E2 截断态 hint 仍如实说明用完 45s 预算', JSON.stringify(oneF.hints).includes('用完 45s 时间预算'), JSON.stringify(oneF.hints));
+    check('E2 截断态 hint 仍如实说明用完 45s（白话口径，零「时间预算」工程词）', JSON.stringify(oneF.hints).includes('用完 45s') && JSON.stringify(oneF.hints).includes('时间上限') && JSON.stringify(oneF.hints).includes('接着取') && !JSON.stringify(oneF.hints).includes('时间预算') && !JSON.stringify(oneF.hints).includes('补拉'), JSON.stringify(oneF.hints));
     // harvest：同一偏移口径下必须取到 pagesNeeded=12 的全部页（直到上界为止）。
     offE = 0;
     const stG = mkMsTransport({ pages: 12, perPage: 2, total: 12000, onCall: () => { offE += 20000; } });

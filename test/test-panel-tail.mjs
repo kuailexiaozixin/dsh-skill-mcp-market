@@ -39,7 +39,7 @@ const PRISTINE = Buffer.from(readFileSync(CLIENT));
 
 let passed = 0, failed = 0;
 const REDS = [];
-const SECT_WANT = { A: 12, B: 14, C: 12, D: 15, E: 20, F: 3, G: 7, H: 8 }; // 0.5.184: D 段加会话在途两条（tailMemo 门 + 表达式闸门锚）= 11 条
+const SECT_WANT = { A: 12, B: 16, C: 12, D: 15, E: 20, F: 3, G: 7, H: 8 }; // 0.5.184: D 段加会话在途两条（tailMemo 门 + 表达式闸门锚）= 11 条；0.5.198: B 段加 pending 扣 failed 两条 = 16 条
 const SECT_GOT = {};
 let CURSECT = null;
 const check = (n, cond, d) => { if (CURSECT) SECT_GOT[CURSECT] = (SECT_GOT[CURSECT] || 0) + 1; if (cond) { passed += 1; console.log("  PASS " + n); } else { failed += 1; REDS.push(n); console.log("  FAIL " + n + (d ? "  [" + String(d).slice(0, 170) + "]" : "")); } };
@@ -150,6 +150,13 @@ const planTail = { start: Object.assign({ id: "h1" }, pkgTail([K1], TAIL1)), pol
 const planPlain = { start: Object.assign({ id: "h2" }, pkgTail([K1], null)), polls: [pkgTail([K2], null), pkgFinal([K1, K2, K3, K4], null, { total: 361758, pages: 15074, hasMore: true })] };
 // 0.5.185 C4：收口包带服务端「其他」hint 的尾会话（判据：hint 与 tailNote 不得同屏两行）
 const planTailHint = { start: Object.assign({ id: "hh" }, pkgTail([K1], TAIL1)), polls: [pkgFinal([K1, K2, K3, K4], TAILF, { hints: ["「其他」分类未取全（其余在上游窗口之外取不到）；建议稍后重试。"] })] };
+// 0.5.198（m43649 实质合规令延伸·审计「中间包把已终结的失败类说成还在取」）：
+// 本会话里取数失败的分类已经不再往前取（补取是后台的事，收口那句「还在后台补取」负责说），
+// 若仍把它计入「还有 N 个分类在取」，进度行就永远追不到头 —— 谎报在途状态。
+const TAILFR = { categoriesTotal: 3, categoriesFetched: 1, categoriesFailed: 2, upstreamTotal: 940, windowed: true, retrievedTotal: 1 };
+const TAILMIX = { categoriesTotal: 3, categoriesFetched: 1, categoriesFailed: 1, upstreamTotal: 940, windowed: true, retrievedTotal: 1 };
+const planTailFailed = { start: Object.assign({ id: "hf" }, pkgTail([K1], TAILFR)), polls: [pkgFinal([K1, K2], TAILFR, { total: 2, pages: 1, hasMore: false, serverFacet: false })] };
+const planTailMix = { start: Object.assign({ id: "hm" }, pkgTail([K1], TAILMIX)), polls: [pkgFinal([K1, K2], TAILMIX, { total: 2, pages: 1, hasMore: false, serverFacet: false })] };
 const SEARCH_OK = { items: [{ id: "b1" }, { id: "b2" }], pages: 1, total: 2, hasMore: false, hints: [], degraded: [], sourceErrors: [] };
 
 const makeEnv = (kit, plan, opts) => {
@@ -255,6 +262,12 @@ check("P1 合并态六参齐全且同旧口径（query/source/category/page/page
 check("0.5.184 P2 中间包一行「陆续加载中，已到达 1 条，还有 2 个分类在取」（真进度，条数不虚高）", eT.logs.notice.length >= 2 && String(eT.logs.notice[0]).indexOf('陆续加载中，已到达 1 条') >= 0 && String(eT.logs.notice[0]).indexOf('还有 2 个分类在取') >= 0, JSON.stringify(eT.logs.notice));
 check("0.5.184 P2 第二个中间包已到达 2 条、只剩 1 个分类在取", String(eT.logs.notice[1]).indexOf('已到达 2 条') >= 0 && String(eT.logs.notice[1]).indexOf('还有 1 个分类在取') >= 0, JSON.stringify(eT.logs.notice));
 check("0.5.184 P2 加载态一行白话（旧逐类进度退场，零「窗外」、零重叠虚高「条在途」）", String(eT.logs.notice[0]).indexOf('陆续加载中') >= 0 && String(eT.logs.notice[0]).indexOf('已取回') < 0 && String(eT.logs.notice[0]).indexOf('窗外') < 0 && String(eT.logs.notice[0]).indexOf('条在途') < 0, String(eT.logs.notice[0]));
+// 0.5.198：取数失败的类已终结（不再往前取），不计入「在取」——旧式 pending = total - fetched 没扣
+// failed，于是 3 类里 1 类取回、2 类取失败时仍说「还有 2 个分类在取」，这行永远追不到头＝谎报在途。
+const eTF = await drive('tail-failed', KIT, planTailFailed, { category: KIT.OTHER, tailCovers: COVERS.slice() });
+check("0.5.198 P2 取失败的类不算在取：3 类里 1 取回 2 失败时不再说「还有 N 个分类在取」", String(eTF.logs.notice[0]).indexOf('陆续加载中，已到达 1 条') >= 0 && String(eTF.logs.notice[0]).indexOf('个分类在取') < 0, JSON.stringify(eTF.logs.notice));
+const eTM = await drive('tail-mix', KIT, planTailMix, { category: KIT.OTHER, tailCovers: COVERS.slice() });
+check("0.5.198 P2 混合态在取数=total-fetched-failed（3 类 1 取回 1 失败 ⇒ 还有 1 个分类在取，不是 2）", String(eTM.logs.notice[0]).indexOf('还有 1 个分类在取') >= 0 && String(eTM.logs.notice[0]).indexOf('还有 2 个分类在取') < 0, JSON.stringify(eTM.logs.notice));
 check("P4 final 落数是尾口径（total/pages/hasMore/serverFacet 来自收口包）", lastOf(eT.logs.total) === 4 && lastOf(eT.logs.totalPages) === 1 && lastOf(eT.logs.hasMore) === false && lastOf(eT.logs.serverFacet) === false, JSON.stringify([eT.logs.total, eT.logs.totalPages, eT.logs.hasMore, eT.logs.serverFacet]));
 const eTH = await drive('tail-hint', KIT, planTailHint, { category: KIT.OTHER, tailCovers: COVERS.slice() });
 check("0.5.185 C4 尾会话收口不重复播报：服务端「其他」hint 全程不上屏（tailNote 是唯一结论行）", eTH.logs.notice.filter((x) => String(x).indexOf('「其他」分类未取全') >= 0).length === 0, JSON.stringify(eTH.logs.notice));

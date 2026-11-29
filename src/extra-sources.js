@@ -2056,8 +2056,8 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   const msFailPages = msFetchFailures.map((f) => f.page).join('/');
   const msInterrupt = msFailPages
     ? '第 ' + msFailPages + ' 页取数失败/超时'
-    : (msBudgetStop ? '本轮取数已用完 ' + Math.round(MS_FETCH_BUDGET_MS / 1000) + 's 时间预算（中断于第 ' + msNextPage + ' 页）' : '');
-  const msResumeNote = '下次搜索会从第 ' + msNextPage + ' 页继续补拉';
+    : (msBudgetStop ? '本轮取数已用完 ' + Math.round(MS_FETCH_BUDGET_MS / 1000) + 's 时间上限（中断于第 ' + msNextPage + ' 页）' : '');
+  const msResumeNote = '下次搜索会从第 ' + msNextPage + ' 页接着取';
   // 上游分页深度上限（实测 offset≈30k）导致可达集合 < 全量时，如实告知用户排序覆盖范围。
   // 中断态绝不再声称「排序覆盖上游可返回的全部行」——那是假话。
   let msDepthHint = "";
