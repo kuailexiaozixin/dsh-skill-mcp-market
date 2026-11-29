@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.202 — skills.sh 撞硬顶不再停手，并把每页换 limit 的重排缺陷一并修掉
+
+- **两个真缺陷（都来自真上游取证，不是推测）**：
+  ① `src/sources.js:338-341` 撞 `SKILLS_SH_WINDOW_CAP = 200` 时报「…上游不给数，所以这里报不出来。
+  换个更具体的关键词…」＝报不出来就停手；而同文件的全量目录通路（sitemap 抓的 ≈20,000 条，
+  `browseSkillsSh` 空查询已在用它取全）就在旁边——**有现成通路不走**。
+  ② 旧取数按页算窗口 `depth = size*p+1`，于是同一个词每翻一页就换一个 limit 重取。
+  sk77 实测（2026-11-30）：**上游换了 limit 会重排同一集合**（q=review 的 limit=25 与 limit=200
+  前 25 行逐位不同的位置数=20、q=pdf=24；而同一 limit 两次调用逐位相同）⇒ 切片必然跨页重复/漏行。
+  sk76 复现到面板口径：review 翻全 471 行含**重复 38**、pdf 164 行含**重复 37**。
+- **修复**：`searchSkillsSh` 一次取满整份窗口（`depth = SKILLS_SH_WINDOW_CAP`，固定成一套
+  (词, 排序) 一个缓存键），本地按页切片；撞顶时把全量目录里名字命中的行并进上游窗口之后
+  （`skillsShCatalogExtras`：按 owner/slug 去重、上游行保留 installs、目录行与 browse 同口径 installs 恒 0）；
+  目录还没就绪时**不干等**（首抓约一分钟），只唤起后台续抓并如实说「正在后台载入」。
+  总数口径：给不满整份窗口 ⇒ `rows.length` 是精确总数（第一屏就知道，不再靠探针猜）；
+  撞硬顶 ⇒ 总数仍未知（200 不是目录总数，不冒充计数），并集走完才在末屏说到底。
+- **sk75 取证决定「并集」而非「替换」**：两条路互有独有行——上游是分词搜索式、目录是 owner/slug 子串；
+  同一撞顶词目录另有 review 376 / code 1015 / test 458 条，而 pdf 只有 40 条（内容不在名字里的词，目录给不出更多）。
+- **TDD**：`test/test-paging-deterministic.mjs` 新增 Test 6（13 条，夹具 fetch 桩只答 /api/search、
+  目录由 `cache.put(SKILLS_SH_CATALOG_KEY, …)` 预置，键名从源码正则读出）；RED **36 passed, 7 failed** ⇒
+  GREEN **43 passed, 0 failed**。Test 5 原有三条判据同步改写为整份窗口口径（旧判据锁的正是
+  sk77 证明有害的「每页换 limit 探针」——判据不得锁已被实测否定的行为）。
+- **真上游复验 sk78/sk78b**（走 `file:///` 直引生产码，代理 7897）：review **509 行 0 重复**（22 屏，
+  末屏话术「已连同全量目录把名字命中的另外 309 条接在后面」）、pdf **201 行 0 重复**（另外 1 条）、
+  code **1147 行 0 重复**（48 屏，另外 947 条）；同一词两趟行数逐屏等长（确定性）。
+- **姊妹件 31 套全绿**：harvest 230/0、search-fanout-latency 211/0、total-pages 48/0、nocache 13/0(1skip)、
+  dead-exports 69/0、unjudged-exports 118/0、suite-inventory 12/0、ux-honesty 62/0、sort-honesty 12/0、
+  sort-options 35/0(1skip)、full-sort 40/0(2skip)、paging 13/0(1skip)、panel-harvest 81/0、panel-tail 101/0、
+  modelscope-category-vocab 181/0(2skip)、modelscope-partition 42/0、catalog-pump 40/0、warm-budget 17/0、
+  tdz-order 6/0、rpc-surface 6/0、live-verify 单测 105/0、clawhub 26/86/62、skillsmp 150/71/35、
+  trusttools-hint 16/0、lobehub-category-vocab 126/0、shipped 80/0(1skip) 等。
+- 教训记档：`test-panel-tail.mjs` 跑时会临时改写 client.js（B2 逐字节还原腿），跑完还原——
+  审计 `git diff` 不要与它并行，否则会看到 `tail: null,` 之类的假改动。
+
 ## 0.5.201 — modelscope 话术的最后一种谎：行都在手里了，还说「其余暂时取不到」
 
 ### 缺陷（0.5.200 的 live-verify 当场抓到，hint 逐字）

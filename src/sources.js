@@ -134,7 +134,54 @@ function skillsShCard(row) {
   };
 }
 
-/** 走 sitemap 取全量目录（首次约 1 分钟，之后一天内直接读缓存）。 */
+/** 上游 /api/search 的一行 → 卡片（字段名与 browse 的 sitemap 行不同，不能共用 skillsShCard）。 */
+function skillsShSearchCard(raw) {
+  const sourceRepo = String(raw.source || raw.id || "").split("/").slice(0, 2).join("/");
+  const slug = raw.skillId || raw.name || String(raw.id || "").split("/").pop();
+  return {
+    id: `skills.sh:${raw.id || `${sourceRepo}/${slug}`}`,
+    slug,
+    name: raw.name || slug,
+    description: "",
+    source: "skills.sh",
+    sourceLabel: "skills.sh",
+    owner: sourceRepo,
+    homepage: `https://www.skills.sh/${sourceRepo}/${slug}`,
+    upstreamUrl: sourceRepo,
+    skillDir: "",
+    installs: Number(raw.installs) || 0,
+    installable: true,
+  };
+}
+
+/**
+ * 撞上游硬顶时，把全量目录里名字命中的行补成卡片：已在窗口里的不重发，
+ * 卡片形状与 skillsShCard（browse 那条路）逐字一致 —— 同一份目录只能有一套口径。
+ * 目录行没有 installs（实测 sitemap 不带），所以 installs 保持 skillsShCard 的 0，
+ * 排序时按目录那一套走（sortSkillsShRows 同函数，避免第二份比较式）。
+ */
+function skillsShCatalogExtras(cards, query, catalog, sort) {
+  const needle = String(query || "").trim().toLowerCase();
+  if (!needle || !Array.isArray(catalog) || !catalog.length) return [];
+  const owned = new Set();
+  for (const card of cards) {
+    owned.add(`${String(card.owner || "").toLowerCase()}/${String(card.slug || "").toLowerCase()}`);
+    owned.add(String(card.slug || "").toLowerCase());
+  }
+  const out = [];
+  const seen = new Set();
+  for (const row of catalog) {
+    const full = `${row.owner}/${row.slug}`.toLowerCase();
+    if (full.indexOf(needle) < 0) continue;
+    if (owned.has(full) || owned.has(String(row.slug).toLowerCase())) continue;
+    if (seen.has(full)) continue;
+    seen.add(full);
+    out.push(skillsShCard(row));
+  }
+  return sortSkillsShRows(out, sort);
+}
+
+
 export async function skillsShCatalog(cache) {
   const cached = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
   if (Array.isArray(cached) && cached.length > 0) return cached;
@@ -269,11 +316,12 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   // The upstream search API rejects queries shorter than 2 characters; an empty box is a
   // legitimate state, so browse the (whole) catalogue instead.
   if (q.length < 2) return browseSkillsSh({ query: q, page: p, pageSize: size, cache, sort });
-  // 上游没有 offset：只能一次取到第 p 页的深度，再在本地切出最后一屏。
-  // 窗口多要 1 条：只有真的拿得到第 size*p+1 条，才有资格说「还有下一页」；
-  // 少给一条就说明集合见底，此时行数是**精确总数**而不是下界。
-  const probe = size * p + 1;
-  const depth = Math.min(SKILLS_SH_WINDOW_CAP, probe);
+  // 0.5.202：一次取满整份窗口，之后只在本地按页切片。sk77 真上游实测（2026-11-30）：同一个词
+  // 换 limit 会**重排同一集合**（limit=25 与 limit=200 的前 25 行逐位不同的位置数 20–24，
+  // 而同一 limit 两次调用逐位相同）。所以旧写法「每页按 size*p+1 换 limit 要多一条探针」
+  // 必然造成跨页重复/漏行（sk76 实测 review 重复 38 行、pdf 重复 37 行），并且每翻一页
+  // 都要重取一次上游。窗口固定成一个数之后：一套 (词, 排序) 一次请求、一页缓存，切片确定。
+  const depth = SKILLS_SH_WINDOW_CAP;
   const url = `https://www.skills.sh/api/search?q=${encodeURIComponent(q)}&limit=${depth}`;
   // 上游每次现算：同一查询短时内复用结果，重复搜索从 ~3s 降到 ~0ms。
   const searchKey = `skillssh:search:${q.toLowerCase()}:${depth}:${sort || ""}`;
@@ -284,24 +332,27 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   }
   const rows = Array.isArray(data.skills) ? data.skills : [];
   sortSkillsShRows(rows, sort);
-  const items = rows.slice((p - 1) * size, p * size).map((raw) => {
-    const sourceRepo = String(raw.source || raw.id || "").split("/").slice(0, 2).join("/");
-    const slug = raw.skillId || raw.name || String(raw.id || "").split("/").pop();
-    return {
-      id: `skills.sh:${raw.id || `${sourceRepo}/${slug}`}`,
-      slug,
-      name: raw.name || slug,
-      description: "",
-      source: "skills.sh",
-      sourceLabel: "skills.sh",
-      owner: sourceRepo,
-      homepage: `https://www.skills.sh/${sourceRepo}/${slug}`,
-      upstreamUrl: sourceRepo,
-      skillDir: "",
-      installs: Number(raw.installs) || 0,
-      installable: true,
-    };
-  });
+  const cards = rows.map(skillsShSearchCard);
+  // 0.5.202：撞上游硬顶时接上自家全量目录继续给（m43649 实质合规令：不许「报不出来」就停手）。
+  // sk75 实测（2026-11-30 真上游）：两条路互有独有行——上游是分词搜索式，目录是 owner/slug 子串；
+  // 撞顶的词里目录另有 review 376 条、code 1015 条、test 458 条，而 pdf 目录只有 40 条。
+  // 所以只能是并集，谁也不许冒充谁；目录命中一律排在上游窗口之后，
+  // 于是撞顶之前那些页的切片逐字不变（本套件盯的翻页确定性不受影响）。
+  // 目录还没就绪时不在这儿干等（首抓约一分钟）：只把它唤起继续抓，抓齐后下一轮就能补齐。
+  const hitCap = depth >= SKILLS_SH_WINDOW_CAP && rows.length >= SKILLS_SH_WINDOW_CAP;
+  let catalogExtra = [];
+  let catalogLoading = false;
+  if (hitCap) {
+    const ready = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
+    if (Array.isArray(ready) && ready.length > 0) {
+      catalogExtra = skillsShCatalogExtras(cards, q, ready, sort);
+    } else {
+      catalogLoading = true;
+      void loadSkillsShCatalog(cache).catch(() => {});
+    }
+  }
+  const deliver = catalogExtra.length ? cards.concat(catalogExtra) : cards;
+  const items = deliver.slice((p - 1) * size, p * size);
   await withDeadline(
     (async () => {
       try {
@@ -315,34 +366,34 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
     DESCRIPTION_BUDGET_MS,
   );
   fillMissingDescriptions(items);
-  // hasMore 与 total 同源于证据（旧写法用 rows.length >= depth 单独判「还有下一页」，
-  // 于是正好取满一页就被说成还有下一页，还把 depth+1 报成总数）：
-  // 旧口径的两个缺陷（实测同一个 q=agent 翻页报 25/49/73/312/336）：
-  //   ① data.count 恒等于本次返回的行数（limit=10/24/30/60 → count=10/24/30/60），
-  //      它不是目录总数，却被 Math.max 当成总数报出去；
-  //   ② 另一支用 (p-1)*size+rows.length 把「已经翻过的页」加进总数，
-  //      同一个查询每翻一页就长大一截。两条都是拿页码算数，不是拿证据算数。
-  // 现在只剩三种可证明的形态：
-  //   ① 取到探针那条 ⇒ 确实还有下一页，但上游没有总数可报 ⇒ total 未知（未知保持未知）；
-  //   ② 窗口内没取满 ⇒ 行数就是**精确总数**，与页码无关；
-  //   ③ 撞上游硬顶 ⇒ 再取也不会更多，总数仍未知（200 不是目录总数，不能冒充计数），
-  //      并把原因写进 hint（聚合层 :607 收 hint，面板按行显示）。
+  // hasMore 与 total 同源于证据。0.5.202 起一次取满整份窗口（sk77 真上游实测：**同一个词换 limit
+  // 会重排同一集合**——limit=25 与 limit=200 的前 25 行逐位不同的位置数达 20–24，于是旧写法
+  // 「每页按 size*p+1 换 limit」必然跨页重复/漏行；sk76 实测 review 重复 38 行、pdf 重复 37 行）。
+  // 固定 depth 之后证据反而更硬：
+  //   ① 给不满整份窗口 ⇒ rows.length 就是这个查询的**精确总数**，第一屏就知道，与页码无关；
+  //   ② 撞上游硬顶 ⇒ 总数仍未知（200 不是目录总数，不能冒充计数），但不再停手：
+  //      把全量目录的名字命中并进交付集合继续翻页，直到并集走完才说到底（hint 说明这是两条路的并集）。
   let hasMore = false;
-  const hitCap = depth >= SKILLS_SH_WINDOW_CAP && rows.length >= SKILLS_SH_WINDOW_CAP;
   let total;
   let hint = "";
-  if (rows.length > size * p) {
-    // 探针那条到手 ⇒ 下一页确实存在；上游没有总数 ⇒ 保持未知。
-    hasMore = true;
+  if (hitCap) {
     total = undefined;
-  } else if (hitCap) {
-    total = undefined;
-    hint = "skills.sh 这一轮最多返回 " + SKILLS_SH_WINDOW_CAP +
-      " 条，已经取满；后面还有没有结果、有多少结果，上游不给数，所以这里报不出来。换个更具体的关键词能看到别的结果";
+    hasMore = deliver.length > size * p;
+    if (!hasMore) {
+      hint = catalogExtra.length
+        ? "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
+          " 条，已连同全量目录把名字命中的另外 " + catalogExtra.length +
+          " 条接在后面；到这里两条路都取完了。上游总共有多少条命中，它自己不报"
+        : catalogLoading
+          ? "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
+            " 条；全量目录（约 2 万条）正在后台载入，载入完成后同样的词能多翻出一些"
+          : "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
+            " 条；已连同全量目录核过，这个名字里带该词的条目都在这儿了。上游总共有多少条命中，它自己不报";
+    }
   } else {
-    // 窗口内没取满 ⇒ 行数就是这个查询的完整集合，精确总数，与页码无关。
-    hasMore = false;
+    // 窗口见底 ⇒ 精确总数（旧写法要到探针那条取不到才敢说，如今第一屏就能说）。
     total = rows.length;
+    hasMore = deliver.length > size * p;
   }
   return { source: "skills.sh", items, total, hasMore, hint };
 }
