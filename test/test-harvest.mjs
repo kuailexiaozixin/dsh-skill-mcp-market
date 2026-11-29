@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { safeTempDir } from '../src/home.js';
 import { pathToFileURL } from 'node:url';
-import { makeHarvestStore, searchSkills, HARVEST_BUDGET_MS, DEFAULT_BUDGET_MS_FOR_TEST } from '../src/sources.js';
+import { makeHarvestStore, searchSkills, HARVEST_BUDGET_MS, DEFAULT_BUDGET_MS_FOR_TEST, makeCache } from '../src/sources.js';
 import { absent } from './anchor-lib.mjs';
 
 const W = path.resolve(import.meta.dirname, '..');
@@ -1081,6 +1081,162 @@ console.log('Test 10: ModelScope 大源逐页推入 harvest（渐进式加载）
   const tK8 = (runK8.fin.meta || {}).tail || {};
   check('K8 skillhub 成功类翻正 fetched=1/failed=0/retrieved=1', tK8.categoriesFetched === 1 && tK8.categoriesFailed === 0 && tK8.retrievedTotal === 1, JSON.stringify(tK8));
 }
+
+// ── Test 16（0.5.196，m41100 实质合规令 m43649）：护栏停不许是终点 ──
+// 用户逐字：「绝对不能存在提示『未取全』后就暂停继续取全的情形！」所以这里锁的不是
+// 一句更诚实的提示，而是「继续取」这件事本身：
+//  ① 凡是没翻到底的类（页护栏撞停 / 零新增行停摆 / 半途中断），必须往持久缓存落
+//     续取记号（tail_resume_v1），后台补链泵据此一页一页接着取，直到上游真说没有下一页；
+//  ② 收口 hint 说「后台还在补取」，不许出现把停摆当终点的「未取全」断语，
+//     也不许工程词、不许把本地护栏说成上游窗口（缺陷四误归因）；
+//  ③ 真自己取尽的类（hasMore:false）＝不落记号、不发提示：静默才是诚实。
+//     谎报未完成和谎报完成同样是谎。
+{
+  // drain13 是 Test 13 那块花括号内的 const（块级），新块拿不到——照抄一份，别去动老块作用域。
+  const drain16 = async (store, first, rounds) => {
+    const pkgs = [first];
+    let fin = first;
+    for (let i = 0; i < rounds && !fin.done; i++) {
+      await sleep(15);
+      const q = store.poll(first.id);
+      if (!q) break;
+      pkgs.push(q);
+      fin = q;
+    }
+    return { pkgs, fin };
+  };
+  const mkCache16 = (n) => {
+    // 父目录必须走 safeTempDir()（同 :190 的教训：裸 os.tmpdir() 被 test-temp-hygiene 判红）。
+    const dir = fs.mkdtempSync(path.join(safeTempDir(), "dsh-t16-" + n + "-"));
+    return makeCache(dir);
+  };
+
+  // G1 单类深到撞页数护栏：每页一条新行、永远说还有下一页。
+  const c1 = mkCache16("g1");
+  const storeG1 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  let callsG1 = 0;
+  const firstG1 = await storeG1.start({
+    query: "", source: "clawhub", category: "", page: 1, pageSize: 1, cache: c1,
+    tailCategories: ["deep"], tailConcurrency: 1,
+    handlers: {
+      clawhub: async (opts) => (opts.category
+        ? (callsG1 += 1, { source: "clawhub", items: [mkItem("clawhub", Number(opts.page))], total: 900000, hasMore: true, facetUsed: opts.category })
+        : { source: "clawhub", items: [mkItem("clawhub", 9)], total: 1, hasMore: false }),
+    },
+  });
+  const runG1 = await drain16(storeG1, firstG1, 400);
+  const tG1 = (runG1.fin.meta || {}).tail || {};
+  const hintG1 = String((runG1.fin.meta || {}).hints || []);
+  const rsG1 = (await c1.get("tail_resume_v1", 1e12)) || {};
+  const g1 = rsG1["clawhub::deep"] || {};
+  check("N1 撞护栏前确实翻到了护栏（没虚报进度）", tG1.categoriesFetched === 1 && callsG1 >= 100, JSON.stringify(tG1) + " calls=" + callsG1);
+  check("N1 撞护栏必须落续取记号（记号没落＝取全到此为止，违 m43649）", g1.done === false && Number(g1.page) >= 2, JSON.stringify(g1));
+  check("N1 收口话必须承诺接着取，不许把停摆说成终点", hintG1.indexOf("还在后台补取") >= 0 && hintG1.indexOf("未取全") < 0, hintG1);
+  check("N1 补取话零工程词、不把本地护栏说成上游窗口", !/TAIL_PAGE_CAP|护栏|游标|resume|offset|rounds|TTL|pageSize|pagination|窗口之外/.test(hintG1), hintG1);
+  check("N1 tail 仍是六个字段（记号走缓存与 hints，不得加第七字段）", Object.keys(tG1).sort().join(",") === "categoriesFailed,categoriesFetched,categoriesTotal,retrievedTotal,upstreamTotal,windowed", Object.keys(tG1).sort().join(","));
+
+  // G2 上游还说有下一页、一页新行都挤不出来（重复页）＝同样是没翻到底，也要接着取。
+  const c2 = mkCache16("g2");
+  const storeG2 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  let callsG2 = 0;
+  const firstG2 = await storeG2.start({
+    query: "", source: "trusttools", category: "", page: 1, pageSize: 1, cache: c2,
+    tailCategories: ["stall"], tailConcurrency: 1,
+    handlers: {
+      trusttools: async (opts) => (opts.category
+        ? (callsG2 += 1, { source: "trusttools", items: [mkItem("trusttools", 1)], total: 4000, hasMore: true, facetUsed: opts.category })
+        : { source: "trusttools", items: [mkItem("trusttools", 9)], total: 1, hasMore: false }),
+    },
+  });
+  const runG2 = await drain16(storeG2, firstG2, 400);
+  const tG2 = (runG2.fin.meta || {}).tail || {};
+  const hintG2 = String((runG2.fin.meta || {}).hints || []);
+  const rsG2 = (await c2.get("tail_resume_v1", 1e12)) || {};
+  const g2 = rsG2["trusttools::stall"] || {};
+  check("N2 挤不出新行的停摆类也落续取记号（只调两页，不空转）", g2.done === false && Number(g2.page) >= 2 && callsG2 === 2 && tG2.retrievedTotal === 1, hintG2 + " calls=" + callsG2 + " " + JSON.stringify(tG2));
+  check("N2 停摆形话术同样是补取，不是终点断语", hintG2.indexOf("还在后台补取") >= 0 && !/窗口之外|受上游限制|未取全/.test(hintG2), hintG2);
+
+  // G3 对照：真的一页取尽（hasMore:false）＝不落记号、不发提示。谎报未完成也是谎报。
+  const c3 = mkCache16("g3");
+  const storeG3 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  const firstG3 = await storeG3.start({
+    query: "", source: "clawhub", category: "", page: 1, pageSize: 2, cache: c3,
+    tailCategories: ["shallow"], tailConcurrency: 1,
+    handlers: {
+      clawhub: async (opts) => (opts.category
+        ? { source: "clawhub", items: [mkItem("clawhub", 1), mkItem("clawhub", 2)], total: 2, hasMore: false, facetUsed: opts.category }
+        : { source: "clawhub", items: [mkItem("clawhub", 9)], total: 1, hasMore: false }),
+    },
+  });
+  const runG3 = await drain16(storeG3, firstG3, 400);
+  const tG3 = (runG3.fin.meta || {}).tail || {};
+  const hintG3 = String((runG3.fin.meta || {}).hints || []);
+  const rsG3 = (await c3.get("tail_resume_v1", 1e12)) || {};
+  check("N3 真取尽的类：不落记号、不出补取话（静默才是诚实）", tG3.categoriesFetched === 1 && rsG3["clawhub::shallow"] === undefined && hintG3.indexOf("补取") < 0 && hintG3.indexOf("未取全") < 0, hintG3 + " " + JSON.stringify(rsG3) + " " + JSON.stringify(tG3));
+
+  // ── N4/N5（m43649 实质合规）：记号不是终点，后台必须真把它接着取下去 ──
+  // 上一段 G1 撞了护栏 ⇒ 缓存里有 clawhub::deep 的续取记号。这里用同一个缓存目录起后台补取，
+  // 上游改成「第 201 页起还有新行、翻到第 203 页到底」，必须看到：页码往后走、行数往上涨、
+  // 到底之后记号 done=true（而不是永远挂着一条取不完的提示）。
+  {
+    let from = 200;
+    let pumpCalls = 0;
+    const handlers16 = {
+      clawhub: async (opts) => {
+        pumpCalls += 1;
+        const n = Number(opts.page) - from;
+        if (n >= 3) return { source: 'clawhub', items: [], total: 900000, hasMore: false, facetUsed: opts.category };
+        return {
+          source: 'clawhub',
+          items: [mkItem('pump', n * 2 + 1), mkItem('pump', n * 2 + 2)],
+          total: 900000, hasMore: true, facetUsed: opts.category,
+        };
+      },
+    };
+    // pumpTailResume 是要新落的公开面；软取，缺了就记 FAIL，别让 ReferenceError 崩掉整套。
+    const pumpTailResume = (await import('../src/sources.js')).pumpTailResume
+      || (async () => { throw new Error('pumpTailResume 未实现'); });
+    let r1;
+    try { r1 = await pumpTailResume(c1, { handlers: handlers16, pagesPerRound: 2 }); }
+    catch (e) { r1 = { classes: -1, err: String(e && e.message || e) }; }
+    const rs1 = (await c1.get("tail_resume_v1", 1e12)) || {};
+    const g1a = rs1["clawhub::deep"] || {};
+    check("N4 后台补取从落盘页码续起（不是从头再来）", r1.classes >= 1 && g1a.page > 200 && pumpCalls >= 1, JSON.stringify(r1) + " " + JSON.stringify(g1a) + " calls=" + pumpCalls);
+    const rows1 = (await c1.get("tail_rows_v1", 1e12)) || {};
+    check("N4 补回来的行落盘（不是只推进页码计数器）", Array.isArray(rows1["clawhub::deep"]) && rows1["clawhub::deep"].length >= 2, JSON.stringify(Object.keys(rows1)) + " n=" + ((rows1["clawhub::deep"] || []).length));
+    let r2;
+    try { r2 = await pumpTailResume(c1, { handlers: handlers16, pagesPerRound: 4 }); }
+    catch (e) { r2 = { classes: -1, err: String(e && e.message || e) }; }
+    const rs2 = (await c1.get("tail_resume_v1", 1e12)) || {};
+    const g1b = rs2["clawhub::deep"] || {};
+    check("N4 上游说到底 ⇒ 记号 done=true（提示随之消失，不是挂着不走）", g1b.done === true && (((await c1.get("tail_rows_v1", 1e12)) || {})["clawhub::deep"] || []).length >= 4, JSON.stringify(g1b));
+    let r3;
+    try { r3 = await pumpTailResume(c1, { handlers: handlers16, pagesPerRound: 2 }); }
+    catch (e) { r3 = { classes: -1, err: String(e && e.message || e) }; }
+    check("N4 已 done 的类不再打上游（不空转）", r3.classes === 0, JSON.stringify(r3));
+
+    // N5 补回来的行必须能被下一次「其他」取数看见，否则等于白补。
+    const storeG5 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+    const firstG5 = await storeG5.start({
+      query: "", source: 'clawhub', category: "", page: 1, pageSize: 20, cache: c1,
+      tailCategories: ["deep"], tailConcurrency: 1,
+      handlers: {
+        clawhub: async (opts) => (opts.category
+          ? { source: 'clawhub', items: [mkItem('clawhub', 1)], total: 900000, hasMore: false, facetUsed: opts.category }
+          : { source: 'clawhub', items: [mkItem('clawhub', 9)], total: 1, hasMore: false }),
+      },
+    });
+    const runG5 = await drain16(storeG5, firstG5, 400);
+    // poll 收口包的行在 rows（不是 items）：{ id, rows, meta, done, final, stage }。
+    const slugs5 = runG5.fin.rows.map((x) => x.slug);
+    // 以实际落盘的补取行表为准（夹具从 page 201 起，产出的是 pump-3..pump-6；
+    // 写死 pump-1 会核到一条从没被产出的行上）。判据＝补回来的每一行都出现在下一次「其他」行集。
+    const rowsG5 = (await c1.get("tail_rows_v1", 1e12)) || {};
+    const pumpSlugs = (rowsG5["clawhub::deep"] || []).map((x) => x.slug);
+    check("N5 后台补回的行进入下一次「其他」行集（补取要真的兑现到交付）", pumpSlugs.length >= 2 && pumpSlugs.every((sg) => slugs5.indexOf(sg) >= 0), "pump=" + pumpSlugs.join(',') + " rows=" + slugs5.slice(0, 8).join(','));
+  }
+}
+
 
 console.log('');
 console.log(passed + ' passed, ' + failed + ' failed');

@@ -549,6 +549,140 @@ const TAIL_CATEGORY_CAP = 400;
 const TAIL_CONCURRENCY = 4;
 // 0.5.186 逐类翻尽的单类页数护栏：撞到这里说明该类确实没翻完，如实记 windowed。
 const TAIL_PAGE_CAP = 200;
+// 0.5.196（m43649 实质合规令）：护栏撞停 / 一页挤不出新行 / 续页取数炸 —— 这三种「没翻到底」
+// 都不许是终点。会话在这里落下**续取记号**（哪一类、下一次该从第几页接），后台泵照着记号一页
+// 一页接着取，直到上游自己说没有下一页；补回来的行落盘，下一次「其他」取数直接并进交付行集。
+// 记号必须活得比一次搜索久（宿主重启也要接着取），所以 TTL 走 30 天量级，与词表/进度同族。
+const TAIL_RESUME_KEY = "tail_resume_v1";
+const TAIL_RESUME_ROWS_KEY = "tail_rows_v1";
+const TAIL_RESUME_TTL = 30 * 24 * 3600 * 1000;
+// 后台泵：每轮给每个没到底的类推这几页；间隔与另两面泵同量级（上游实测 1.4~2.0s/跳，不能并发同链）。
+const TAIL_PUMP_PAGES_PER_ROUND = 6;
+const TAIL_PUMP_GAP_MS = 30000;
+// 记号读写助手。cache 可为 null（test-harvest 里 49 处夹具就是无缓存通路）：
+// 那时静默跳过——没有落点就没有后台，但绝不在主取数路径上抛错。
+// 表形 = { "source::slug": { page, done, lastAt } }（makeCache 只有 get/put 没有枚举，
+// 整张表读写各一次；done:true 的槽留着让泵跳过并留痕，不删——删了就无法审计谁补完了）。
+async function tailResumeTable(cache) {
+  if (!cache) return {};
+  try {
+    const v = await cache.get(TAIL_RESUME_KEY, TAIL_RESUME_TTL);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+async function tailResumeNote(cache, source, slug, page) {
+  if (!cache) return false;
+  const cls = String(source) + "::" + String(slug);
+  const table = await tailResumeTable(cache);
+  const hit = table[cls];
+  // 后台已经把这一类取到底（done:true）⇒ 这次撞停不必再对外承诺补取，也不再改记号。
+  if (hit && hit.done === true) return false;
+  // 页码只前进不后退：同一类被多个会话撞在不同页，记最靠后的那一页（前面的行已经落过）。
+  table[cls] = {
+    page: Math.max(1, Number(hit && hit.page) || 0, Number(page) || 1),
+    done: false,
+    lastAt: Date.now(),
+  };
+  try {
+    await cache.put(TAIL_RESUME_KEY, table);
+    return true;
+  } catch {
+    return false; // 落不下＝没有后台可指望，主路照常交付
+  }
+}
+// 整张补取行表（收口并入与泵都要按类枚举，makeCache 没有列举能力，所以行表整体读写）。
+async function tailResumeRowsTable(cache) {
+  if (!cache) return {};
+  try {
+    const v = await cache.get(TAIL_RESUME_ROWS_KEY, TAIL_RESUME_TTL);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+// 0.5.196（m43649）：行身份键从 makeHarvestStore 内部提到模块级 —— 泵与 harvest 必须用同一
+// 口径算键（否则补回的行在收口并集时去重不上，等于同一技能出现两条）。键式原样未改。
+const rowKeyOf = (item) => String(item && item.source) + "|" + String(item && item.slug);
+// 0.5.196（m43649 实质合规令）：后台补取泵的主体 —— 读续取记号表，对每个没到底的类
+// 从记号页码续拉最多 pagesPerRound 页；新行进行表（行内补 category=类 slug、带 installRef，
+// 否则过不了收口谓词，补了等于白补），上游说没有下一页 ⇒ done=true（记号留痕不删，供审计）。
+// 一类的瞬时失败只结束这一轮这一类：记号保持 !done，下一轮再来 —— 泵不许把失败当成到底。
+// handlers 可注入（测试夹具）；缺该源处理器 ⇒ 跳过（不猜、不空转）。
+export async function pumpTailResume(cache, options = {}) {
+  if (!cache) return { classes: 0, rows: 0 };
+  const handlers = options.handlers || null;
+  const pagesPerRound = Math.max(1, Number(options.pagesPerRound) || TAIL_PUMP_PAGES_PER_ROUND);
+  const table = await tailResumeTable(cache);
+  const rowsTable = await tailResumeRowsTable(cache);
+  let classes = 0;
+  let newRows = 0;
+  for (const cls of Object.keys(table)) {
+    const slot = table[cls];
+    if (!slot || slot.done === true) continue;
+    const sep = cls.indexOf("::");
+    if (sep <= 0) continue;
+    const source = cls.slice(0, sep);
+    const slug = cls.slice(sep + 2);
+    const pageHandler = (handlers && handlers[source]) || SOURCE_HANDLERS[source];
+    if (!pageHandler) continue;
+    let page = Math.max(2, Number(slot.page) || 2);
+    let advanced = false;
+    for (let k = 0; k < pagesPerRound; k++) {
+      let result = null;
+      try {
+        result = await pageHandler({ query: "", page, pageSize: 60, cache, sort: "", category: slug, harvestBypass: true });
+      } catch {
+        break; // 本轮失败：页码停在原地，记号 !done，下轮接着试
+      }
+      if (!result || typeof result !== "object") break;
+      const items = Array.isArray(result.items) ? result.items : [];
+      const bucket = Array.isArray(rowsTable[cls]) ? rowsTable[cls] : (rowsTable[cls] = []);
+      const seen = new Set(bucket.map((r) => rowKeyOf(r)));
+      for (const it of items) {
+        const cat = it && it.category != null ? String(it.category).trim() : "";
+        const row = Object.assign({}, it, cat === "" ? { category: slug } : {}, { installRef: installRefOf(it) });
+        const key = rowKeyOf(row);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        bucket.push(row);
+        newRows += 1;
+      }
+      advanced = true;
+      page += 1;
+      if (result.hasMore !== true) { slot.done = true; break; }
+      const pages = Number(result.totalPages) || 0;
+      if (pages > 0 && page > pages) { slot.done = true; break; }
+    }
+    slot.page = page;
+    slot.lastAt = Date.now();
+    if (advanced) classes += 1;
+    if (typeof options.onClass === "function") { try { options.onClass(cls, slot); } catch { /* 回调不参与取数 */ } }
+  }
+  try {
+    await cache.put(TAIL_RESUME_KEY, table);
+    if (newRows > 0) await cache.put(TAIL_RESUME_ROWS_KEY, rowsTable);
+  } catch { /* 落不下＝下轮从头续，不炸调用方 */ }
+  return { classes, rows: newRows };
+}
+// 常驻挂泵：与 skillsmp/clawhub 泵同族（30s 一轮、unref 不拖宿主退出、幂等挡重复）。
+let TAIL_PUMP_TIMER = null;
+function startTailResumePump(cache, options = {}) {
+  if (!cache || TAIL_PUMP_TIMER) return { armed: Boolean(TAIL_PUMP_TIMER) };
+  const arm = () => {
+    TAIL_PUMP_TIMER = setTimeout(() => {
+      TAIL_PUMP_TIMER = null;
+      (async () => {
+        try { await pumpTailResume(cache, { handlers: options.handlers }); } catch { /* 下轮再试 */ }
+        if (!TAIL_PUMP_TIMER) arm();
+      })();
+    }, TAIL_PUMP_GAP_MS);
+    if (TAIL_PUMP_TIMER.unref) TAIL_PUMP_TIMER.unref();
+  };
+  arm();
+  return { armed: true };
+}
 // 哪个源能按分类取数、声明是服务端口径还是本地口径，唯一事实源在 src/category-capability.js
 //（照 sort-capability.js 的实测纪律，缺表键按「不支持」保守处理）。
 
@@ -1016,6 +1150,10 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 0.5.191：clawhub 挂同一套泵（m41100「确保所有技能被完整取回」）——目录进度 TTL 已改 7 天，
   // 后台每 30s 推一面，不再依赖用户翻页，也不再一夜清零。同样由内部幂等挡重复。
   startClawHubPump(cache);
+  // 0.5.196（m43649 实质合规令）：tail 续取泵挂同一族——凡是被本地护栏撞停、挤不出新行、
+  // 或取数半途失败的「其他」分类，记号都已落盘（TAIL_RESUME_KEY），这里每 TAIL_PUMP_GAP_MS
+  // 真接着往后翻，直到上游说到底；补回的行在下一次 tail 取数时并进交付。内部幂等挡重复。
+  startTailResumePump(cache);
   const results = await Promise.allSettled([
     searchBrowseSh({ query: "", page: 1, pageSize: 24, cache }),
     searchLobeHubSkills({ query: "", page: 1, pageSize: 24, cache }),
@@ -1045,7 +1183,7 @@ export const DEFAULT_BUDGET_MS_FOR_TEST = DEFAULT_BUDGET_MS;
 export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = HARVEST_BUDGET_MS } = {}) {
   const sessions = new Map();
   let seq = 0;
-  const rowKeyOf = (item) => String(item && item.source) + "|" + String(item && item.slug);
+  // rowKeyOf 已提到模块级（0.5.196），这里直接用同一口径。
   const sweep = () => {
     const now = Date.now();
     for (const entry of sessions) {
@@ -1212,6 +1350,12 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
       ? pickTailCategorySource(picked)
       : "";
     let tailDone = 0;
+    // 0.5.196（m41100/m43649）：tailGuarded = 本轮有多少类是「被本地护栏撞停」而不是「翻到底」。
+    // 三种成因都算：单类页数上限、上游说有下一页却挤不出新行、续页取数炸。旧写法把它们并进
+    // tail.windowed，于是收口时本地护栏被撞这件事既没提示（exhaustive 源一条 hint 都不发＝
+    // 静默谎报取全），又被 caliber 话误说成「上游窗口之外」。六字段是契约（四处判据冻结），
+    // 所以这个记号走闭包局部、只体现在 hints 上；源自己报的 windowed 仍按原样进六字段。
+    let tailGuarded = 0;
     const tailSettle = () => {
       tailDone += 1;
       if (!s.done) s.stage = "tail " + tailDone + "/" + tailList.length + " classes, collected " + s.rows.length + " rows";
@@ -1251,10 +1395,15 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
         } catch {
           // 首页就炸 = 该类没取到；续页炸 = 已落地的部分照旧入账，这一类不再往前翻。
           if (page === 1) { tailRejected(slug, "failed"); return; }
+          // 0.5.196（m43649）：中断不是终点 —— 落续取记号（下一页），记号落了才计「没翻到底」。
+          const notedErr = await tailResumeNote(cache, tailSourceName, slug, page + 1);
+          if (notedErr) tailGuarded += 1;
           break;
         }
         if (!result || typeof result !== "object") {
           if (page === 1) { tailRejected(slug, "failed"); return; }
+          const notedOdd = await tailResumeNote(cache, tailSourceName, slug, page + 1);
+          if (notedOdd) tailGuarded += 1;
           break;
         }
         if (page === 1) {
@@ -1279,14 +1428,21 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
         let pageLanded = 0;
         for (const it of srcItems) if (pushRow(it, true)) { landed += 1; pageLanded += 1; }
         if (!exhaustive) break;
-        // 上游还在说「有下一页」但一页新行都挤不出来：继续要下去只是空转（真机见过这种形）。
-        if (pageLanded === 0) break;
+        // 上游还在说「有下一页」但一页新行都挤不出来：这一支不再是「到此为止」——
+        // 落续取记号（下一页），后台泵接着取；本轮会话先不空转。0.5.196（m43649）。
+        if (pageLanded === 0) {
+          // 记号落了才算「没翻到底」：cache=null 的调用没有后台可指望，不许对外承诺补取。
+          if (await tailResumeNote(cache, tailSourceName, slug, page + 1)) tailGuarded += 1;
+          break;
+        }
         if (result.hasMore !== true) break;
         const pages = Number(result.totalPages) || 0;
         if (pages > 0 && page >= pages) break;
         if (page >= TAIL_PAGE_CAP) {
-          // 护栏撞到：这个类确实还没翻尽，按窗口封顶口径如实记着。
+          // 护栏撞到：这个类确实还没翻尽。六字段里照旧如实记 windowed（不新增字段），
+          // 但会话不能就此停手 —— 落续取记号（下一页）交给后台泵接着翻，直到上游说没有下一页。
           if (s.tail) s.tail.windowed = true;
+          if (await tailResumeNote(cache, tailSourceName, slug, page + 1)) tailGuarded += 1;
           break;
         }
         page += 1;
@@ -1367,6 +1523,21 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
             have.add(key);
             finalRows.push(it);
           }
+          // 0.5.196（m43649）：后台泵此前替这一类补回来的行必须真的并进交付，否则补取＝白补。
+          // 只取本会话这个源、这批合并分类里的类；行仍过同一条谓词与同一本 seen 账（不重不漏）。
+          const resumeRows = await tailResumeRowsTable(cache);
+          for (const slug of tailList) {
+            const bucket = resumeRows[tailSourceName + "::" + slug];
+            if (!Array.isArray(bucket)) continue;
+            for (const it of bucket) {
+              const key = rowKeyOf(it);
+              if (have.has(key)) continue;
+              if (!tailAdmissible(it, tailProvenKeys.has(key))) continue;
+              have.add(key);
+              finalRows.push(it);
+              if (s.tail) s.tail.retrievedTotal += 1;
+            }
+          }
           // 0.5.186：「取全」看的是类有没有落地，不再拿 upstreamTotal（跨类重叠的目录计数）和行数比大小
           // —— 那个比法把永远追不平的虚高数当缺口感，于是提示怎么写都像「还差很多」，用户重试两天也取不完。
           // 逐类翻尽的源（tailExhaustive）全部落地时一条 hint 都不发：界面那行提示整行消失，这才是「已取全」。
@@ -1376,6 +1547,16 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
             const line = "「其他」分类未取全：还有 " + miss + " 个分类没取到"
               + (s.tail.categoriesFailed > 0 ? "（其中 " + s.tail.categoriesFailed + " 个取数失败）" : "")
               + "。";
+            if (!s.hints.includes(line)) s.hints.push(line);
+          } else if (tailGuarded > 0 && isTailExhaustiveSource(tailSourceName) && !isLocalFilterSource(tailSourceName)) {
+            // 0.5.196（m43649 实质合规令）：类都落地了、但有个别类被护栏撞停/挤不出新行 ——
+            // 这不是「未取全」的终点断语，而是「后台还在补取」的进行状态：记号已落盘、泵已挂上，
+            // 补回来的行会在下一次取数里并进交付（见上面的 resumeRows 通路）。
+            // 措辞刻意不以「未取全」开头（面板那条按 tailNote 口径互斥，见 client.js:272），
+            // 也不指认上游窗口（那是本地护栏，说成上游窗口就是误归因），零工程词。
+            // 只管逐类翻尽的源：每类一页的源与本地过滤源的结构性口径另有一形（下面 else if），
+            // 那两形是 I6 锁死的既有承诺，撞停时也不把它们的 caveat 顶掉。
+            const line = "「其他」分类还有一部分没翻到底，还在后台补取，本次已取回 " + finalRows.length.toLocaleString() + " 条。";
             if (!s.hints.includes(line)) s.hints.push(line);
           } else if (!isTailExhaustiveSource(tailSourceName) || isLocalFilterSource(tailSourceName)) {
             // 两类源仍要发口径 hint：
