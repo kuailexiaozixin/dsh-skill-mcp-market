@@ -1238,6 +1238,153 @@ console.log('Test 10: ModelScope 大源逐页推入 harvest（渐进式加载）
 }
 
 
+// ── Test 17（0.5.197，m43649 实质合规令 · sk58 真机坐实）：首页就失败也是一条没取到的腿 ──
+// sk58 两条红形（C:\Users\Public\dsh-scratch\sk58\sk58.log 逐字）：
+//   [S1] tail 类第一跳就抛错 ⇒ tail={...categoriesFailed:1...}、S1 记号=undefined
+//        ＝ 这一类被后台永久放弃，只留下一句「未取全」，正是 m43649 点名的「提示后就停手」；
+//   [S2] 即便手工塞进 page=1 的记号，泵打到的页=[2,3]、行=["clawhub-200"]、记号被推成 page=4/done=true
+//        ＝ 首页那批行永远补不回来，还被错标「已到底」（谎报完成）。
+// 本测试锁四件事：①首跳失败（上游炸/回包畸形）必须落续取记号，且记的页码就是第 1 页；
+// ②泵必须真从第 1 页补起，补回的行落盘并并进下一次交付；
+// ③有后台可指望时收口不许下「未取全」的终点断语，要说「还在后台补取」；
+// ④没有后台可指望（无缓存）时不许假承诺补取 —— 那是对称的另一条谎。
+{
+  const mkCache17 = (n) => makeCache(fs.mkdtempSync(path.join(safeTempDir(), "dsh-t17-" + n + "-")));
+  const drain17 = async (store, first, rounds) => {
+    const pkgs = [first];
+    let fin = first;
+    for (let i = 0; i < rounds && !fin.done; i++) {
+      await sleep(15);
+      const q = store.poll(first.id);
+      if (!q) break;
+      pkgs.push(q);
+      if (q.final) { fin = q; break; }
+      fin = q;
+    }
+    return { pkgs, fin };
+  };
+  const RESUME_KEY17 = "tail_resume_v1";
+  const ROWS_KEY17 = "tail_rows_v1";
+
+  // Q1 第一跳就炸：类没落地（照旧计失败），但必须留下从第 1 页重来的记号。
+  const c17 = mkCache17("q1");
+  const storeQ1 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  let q1Calls = 0;
+  const firstQ1 = await storeQ1.start({
+    query: "", source: "clawhub", category: "", page: 1, pageSize: 2, cache: c17,
+    tailCategories: ["boom"], tailConcurrency: 1,
+    handlers: {
+      clawhub: async (opts) => {
+        if (opts.category === "boom") { q1Calls += 1; throw new Error("上游 500"); }
+        if (opts.category) return { source: "clawhub", items: [], total: 0, hasMore: false, facetUsed: opts.category };
+        return { source: "clawhub", items: [mkItem("clawhub", 9)], total: 1, hasMore: false };
+      },
+    },
+  });
+  const runQ1 = await drain17(storeQ1, firstQ1, 300);
+  const tQ1 = (runQ1.fin.meta || {}).tail || {};
+  const hintQ1 = String((runQ1.fin.meta || {}).hints || []);
+  const rsQ1 = (await c17.get(RESUME_KEY17, 1e12)) || {};
+  const q1 = rsQ1["clawhub::boom"] || {};
+  check("Q1 首跳失败也落续取记号（sk58 S1：旧形没有记号＝后台永不重试这一类）", tQ1.categoriesFailed === 1 && q1.done === false && Number(q1.page) === 1, JSON.stringify(tQ1) + " " + JSON.stringify(q1));
+  check("Q1 有后台可指望时不许下「未取全」终点断语（要说还在补取）", hintQ1.indexOf("还在后台补取") >= 0 && hintQ1.indexOf("未取全") < 0, hintQ1);
+  check("Q1 补取话零工程词、不带上游错误原文", !/TAIL_PAGE_CAP|护栏|游标|resume|offset|rounds|TTL|pageSize|pagination|窗口之外|500|上游/.test(hintQ1), hintQ1);
+  check("Q1 tail 仍是六个字段（记号走缓存与 hints）", Object.keys(tQ1).sort().join(",") === "categoriesFailed,categoriesFetched,categoriesTotal,retrievedTotal,upstreamTotal,windowed", Object.keys(tQ1).sort().join(","));
+
+  // Q1b 第一跳回包畸形（null）＝同样是取数中断，不是终点。
+  const c17b = mkCache17("q1b");
+  const storeQ1b = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  const firstQ1b = await storeQ1b.start({
+    query: "", source: "clawhub", category: "", page: 1, pageSize: 2, cache: c17b,
+    tailCategories: ["odd"], tailConcurrency: 1,
+    handlers: {
+      clawhub: async (opts) => {
+        if (opts.category === "odd") return null;
+        if (opts.category) return { source: "clawhub", items: [], total: 0, hasMore: false, facetUsed: opts.category };
+        return { source: "clawhub", items: [mkItem("clawhub", 9)], total: 1, hasMore: false };
+      },
+    },
+  });
+  const runQ1b = await drain17(storeQ1b, firstQ1b, 300);
+  const rsQ1b = (await c17b.get(RESUME_KEY17, 1e12)) || {};
+  const q1b = rsQ1b["clawhub::odd"] || {};
+  check("Q1b 畸形回包也落第 1 页记号（不是只有抛错才算中断）", q1b.done === false && Number(q1b.page) === 1, JSON.stringify(rsQ1b));
+
+  // Q2 泵真从第 1 页补：sk58 S2 的旧形 max(2) 会把首页整批行永久丢掉。
+  {
+    const hitPages = [];
+    const handlers17 = {
+      clawhub: async (opts) => {
+        hitPages.push(Number(opts.page));
+        const n = Number(opts.page);
+        if (n >= 3) return { source: "clawhub", items: [], total: 900000, hasMore: false, facetUsed: opts.category };
+        return { source: "clawhub", items: [mkItem("resumed", n), mkItem("resumed", n + 100)], total: 900000, hasMore: true, facetUsed: opts.category };      },
+    };
+    const pump17 = (await import('../src/sources.js')).pumpTailResume
+      || (async () => { throw new Error("pumpTailResume 未实现"); });
+    let r17;
+    try { r17 = await pump17(c17, { handlers: handlers17, pagesPerRound: 4 }); }
+    catch (e) { r17 = { classes: -1, err: String((e && e.message) || e) }; }
+    check("Q2 泵真从第 1 页补起（sk58 S2：旧形跳过首页）", hitPages.length > 0 && hitPages[0] === 1 && hitPages.indexOf(2) >= 0, JSON.stringify(hitPages) + " " + JSON.stringify(r17));
+    const rowsQ2 = (await c17.get(ROWS_KEY17, 1e12)) || {};
+    const slQ2 = (rowsQ2["clawhub::boom"] || []).map((x) => x.slug);
+    check("Q2 首页那两行必须落盘（resumed-1/resumed-101），不是只有后面的页", slQ2.indexOf("resumed-1") >= 0 && slQ2.indexOf("resumed-101") >= 0, slQ2.join(","));
+    const rsQ2 = (await c17.get(RESUME_KEY17, 1e12)) || {};
+    const slotQ2 = rsQ2["clawhub::boom"] || {};
+    check("Q2 上游说到底 ⇒ done=true（补完了就闭嘴，不许挂着）", slotQ2.done === true && Number(slotQ2.page) >= 3, JSON.stringify(slotQ2));
+
+    // Q3 补回来的行要并进下一次「其他」交付，否则等于白补。
+    const storeQ3 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+    const firstQ3 = await storeQ3.start({
+      query: "", source: "clawhub", category: "", page: 1, pageSize: 20, cache: c17,
+      tailCategories: ["boom"], tailConcurrency: 1,
+      handlers: {
+        clawhub: async (opts) => (opts.category
+          ? { source: "clawhub", items: [], total: 0, hasMore: false, facetUsed: opts.category }
+          : { source: "clawhub", items: [], total: 0, hasMore: false }),
+      },
+    });
+    const runQ3 = await drain17(storeQ3, firstQ3, 300);
+    const slugsQ3 = (runQ3.fin.rows || []).map((x) => x.slug);
+    check("Q3 补回的首页行进入下一次「其他」交付（补取要真的兑现到交付）", slugsQ3.indexOf("resumed-1") >= 0 && slugsQ3.indexOf("resumed-101") >= 0, slugsQ3.slice(0, 12).join(","));
+    const hintQ3 = String((runQ3.fin.meta || {}).hints || []);
+    check("Q3 补完之后再取数不再播报补取（到底了就静默）", hintQ3.indexOf("还在后台补取") < 0 && hintQ3.indexOf("未取全") < 0, hintQ3 + " " + JSON.stringify((runQ3.fin.meta || {}).tail || {}));
+  }
+
+  // Q4 无缓存 ⇒ 没有后台可指望：不许假承诺补取，仍按未取全说实话。
+  const storeQ4 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  const firstQ4 = await storeQ4.start({
+    query: "", source: "clawhub", category: "", page: 1, pageSize: 2, cache: null,
+    tailCategories: ["boom"], tailConcurrency: 1,
+    handlers: {
+      clawhub: async (opts) => {
+        if (opts.category === "boom") throw new Error("上游 500");
+        return { source: "clawhub", items: [mkItem("clawhub", 9)], total: 1, hasMore: false };
+      },
+    },
+  });
+  const runQ4 = await drain17(storeQ4, firstQ4, 300);
+  const hintQ4 = String((runQ4.fin.meta || {}).hints || []);
+  check("Q4 没有后台可指望（无缓存）⇒ 不许假承诺补取，仍如实报未取全", hintQ4.indexOf("还在后台补取") < 0 && hintQ4.indexOf("未取全") >= 0, hintQ4);
+
+  // Q5 被拒证（unproven）不是取数中断：重试也不会变，不许落记号（防空转与假承诺）。
+  const c17c = mkCache17("q5");
+  const storeQ5 = makeHarvestStore({ ttlMs: 30000, maxSessions: 4 });
+  const firstQ5 = await storeQ5.start({
+    query: "", source: "clawhub", category: "", page: 1, pageSize: 2, cache: c17c,
+    tailCategories: ["nope"], tailConcurrency: 1,
+    handlers: {
+      clawhub: async (opts) => (opts.category
+        ? { source: "clawhub", items: [mkItem("clawhub", 1)], total: 5, hasMore: false }
+        : { source: "clawhub", items: [mkItem("clawhub", 9)], total: 1, hasMore: false }),
+    },
+  });
+  const runQ5 = await drain17(storeQ5, firstQ5, 300);
+  const tQ5 = (runQ5.fin.meta || {}).tail || {};
+  const rsQ5 = (await c17c.get(RESUME_KEY17, 1e12)) || {};
+  check("Q5 拒证类不落记号（unproven 是结构性拒绝，不是取数中断）", tQ5.categoriesFailed === 1 && rsQ5["clawhub::nope"] === undefined, JSON.stringify(tQ5) + " " + JSON.stringify(rsQ5));
+}
+
 console.log('');
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

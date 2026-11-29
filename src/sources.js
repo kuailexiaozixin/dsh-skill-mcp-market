@@ -580,6 +580,9 @@ async function tailResumeNote(cache, source, slug, page) {
   // 后台已经把这一类取到底（done:true）⇒ 这次撞停不必再对外承诺补取，也不再改记号。
   if (hit && hit.done === true) return false;
   // 页码只前进不后退：同一类被多个会话撞在不同页，记最靠后的那一页（前面的行已经落过）。
+  // 0.5.197（m43649·sk58 S2）：传进来的 page 语义是「第一个没拿到的页」——
+  // 取数失败的页没拿到、必须重打（不是跳过）；首页就失败则传 1（整类从头重来）。
+  // 所以这里取 max 只在「已拿到的页更靠后」时起作用，不会把失败页跳过去。
   table[cls] = {
     page: Math.max(1, Number(hit && hit.page) || 0, Number(page) || 1),
     done: false,
@@ -627,7 +630,10 @@ export async function pumpTailResume(cache, options = {}) {
     const slug = cls.slice(sep + 2);
     const pageHandler = (handlers && handlers[source]) || SOURCE_HANDLERS[source];
     if (!pageHandler) continue;
-    let page = Math.max(2, Number(slot.page) || 2);
+    // 0.5.197（m43649·sk58 S2）：下限必须是 1。旧写法 Math.max(2, …) 源自「记号记的是下一页」
+    // 的早期设计；现在记号里写的就是**第一个没拿到的页**（首跳失败时＝第 1 页），下限 2 会让
+    // 首页永远补不回来，还会因为空页把整类错标成已到底＝假完成。
+    let page = Math.max(1, Number(slot.page) || 1);
     let advanced = false;
     for (let k = 0; k < pagesPerRound; k++) {
       let result = null;
@@ -1393,17 +1399,20 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
               : null,
           });
         } catch {
-          // 首页就炸 = 该类没取到；续页炸 = 已落地的部分照旧入账，这一类不再往前翻。
-          if (page === 1) { tailRejected(slug, "failed"); return; }
-          // 0.5.196（m43649）：中断不是终点 —— 落续取记号（下一页），记号落了才计「没翻到底」。
-          const notedErr = await tailResumeNote(cache, tailSourceName, slug, page + 1);
+          // 0.5.197（m43649·sk58 S1）：首页就炸不再是「该类到此为止」——旧写法只 tailRejected
+          // 就 return，连记号都不落，于是后台泵永不重试这一类，界面留下一句「未取全」＝正是
+          // 用户点名的「提示后就停手」。现在：先落记号（记的就是没拿到的那一页 = 当前页），
+          // 落了记号才计 tailGuarded；首页失败仍按未落地计 categoriesFailed（账不能假）。
+          const notedErr = await tailResumeNote(cache, tailSourceName, slug, page);
           if (notedErr) tailGuarded += 1;
+          if (page === 1) { tailRejected(slug, "failed"); return; }
           break;
         }
         if (!result || typeof result !== "object") {
-          if (page === 1) { tailRejected(slug, "failed"); return; }
-          const notedOdd = await tailResumeNote(cache, tailSourceName, slug, page + 1);
+          // 畸形回包＝这一页没拿到（同上，记当前页；不是下一页）。0.5.197（m43649·sk58 S1）。
+          const notedOdd = await tailResumeNote(cache, tailSourceName, slug, page);
           if (notedOdd) tailGuarded += 1;
+          if (page === 1) { tailRejected(slug, "failed"); return; }
           break;
         }
         if (page === 1) {
@@ -1542,14 +1551,13 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
           // —— 那个比法把永远追不平的虚高数当缺口感，于是提示怎么写都像「还差很多」，用户重试两天也取不完。
           // 逐类翻尽的源（tailExhaustive）全部落地时一条 hint 都不发：界面那行提示整行消失，这才是「已取全」。
           const tailPending = Math.max(0, s.tail.categoriesTotal - s.tail.categoriesFetched - s.tail.categoriesFailed);
-          if (s.tail.categoriesFailed > 0 || tailPending > 0) {
-            const miss = s.tail.categoriesFailed + tailPending;
-            const line = "「其他」分类未取全：还有 " + miss + " 个分类没取到"
-              + (s.tail.categoriesFailed > 0 ? "（其中 " + s.tail.categoriesFailed + " 个取数失败）" : "")
-              + "。";
-            if (!s.hints.includes(line)) s.hints.push(line);
-          } else if (tailGuarded > 0 && isTailExhaustiveSource(tailSourceName) && !isLocalFilterSource(tailSourceName)) {
-            // 0.5.196（m43649 实质合规令）：类都落地了、但有个别类被护栏撞停/挤不出新行 ——
+          // 0.5.197（m43649·sk58 S1）：只要这一类已经落了续取记号（后台真会接着取），就不许再下
+          // 「未取全」的终点断语 —— 旧写法把 categoriesFailed>0 排在最前，于是「首页炸了一次」和
+          // 「结构性取不到」被混成同一句话，而前者其实有后台在补。无缓存（tailGuarded 必为 0）时
+          // 本分支自动不成立，仍如实说未取全 —— 不许对没有后台的调用假承诺补取。
+          const tailResuming = tailGuarded > 0 && isTailExhaustiveSource(tailSourceName) && !isLocalFilterSource(tailSourceName);
+          if (tailResuming) {
+            // 0.5.196（m43649 实质合规令）：有类被护栏撞停/挤不出新行/取数中断 ——
             // 这不是「未取全」的终点断语，而是「后台还在补取」的进行状态：记号已落盘、泵已挂上，
             // 补回来的行会在下一次取数里并进交付（见上面的 resumeRows 通路）。
             // 措辞刻意不以「未取全」开头（面板那条按 tailNote 口径互斥，见 client.js:272），
@@ -1557,6 +1565,12 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
             // 只管逐类翻尽的源：每类一页的源与本地过滤源的结构性口径另有一形（下面 else if），
             // 那两形是 I6 锁死的既有承诺，撞停时也不把它们的 caveat 顶掉。
             const line = "「其他」分类还有一部分没翻到底，还在后台补取，本次已取回 " + finalRows.length.toLocaleString() + " 条。";
+            if (!s.hints.includes(line)) s.hints.push(line);
+          } else if (s.tail.categoriesFailed > 0 || tailPending > 0) {
+            const miss = s.tail.categoriesFailed + tailPending;
+            const line = "「其他」分类未取全：还有 " + miss + " 个分类没取到"
+              + (s.tail.categoriesFailed > 0 ? "（其中 " + s.tail.categoriesFailed + " 个取数失败）" : "")
+              + "。";
             if (!s.hints.includes(line)) s.hints.push(line);
           } else if (!isTailExhaustiveSource(tailSourceName) || isLocalFilterSource(tailSourceName)) {
             // 两类源仍要发口径 hint：
