@@ -185,8 +185,75 @@ export async function searchSkills({ query = "", page = 1, pageSize = 20, catego
     serverFacet: facetUsed !== "",
   };
 }
+// 0.5.204 起接进面板的上游权威分类词表（下面三件）。它走的是**另一条端点族**：
+// /api/v1/categories 的响应是 {count,items}、没有 code 字段，所以必须用 getJsonV1，
+// 不能套 getJson（它要求 code===0，会把 200 的成功响应判成错误——当年删掉的 categories()
+// 除了端点写错成 /api/skills/categories（实测 405）之外，也撞在这条差异上）。
+// 取证凭据（真上游，2026-11-30）：词表 13 类且不带条数字段；行集 category 的实测值域
+// 全部落在这 13 个键之内（12 页采样 + keyword 腿，零越界、零缺字段）。
+const SKILLHUB_CATEGORIES_URL = "https://api.skillhub.cn/api/v1/categories";
+const SKILLHUB_VOCAB_KEY = "skillhub:vocab:v1";
+const SKILLHUB_VOCAB_TTL = 7 * 24 * 60 * 60 * 1000;
+const SKILLHUB_SLUG_RE = /^[a-z][a-z0-9-]*$/;
+
+/** 上游 {count,items} → 词表行。条数上游不给，一律记 0（面板因此不拼数字）。 */
+export function parseSkillhubCategories(payload) {
+  const items = payload && Array.isArray(payload.items) ? payload.items : [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    // active:false 的类点上去必然空或 400，不配当一个入口。
+    if (raw.active === false) continue;
+    const slug = String(raw.key || "").trim();
+    if (!slug || !SKILLHUB_SLUG_RE.test(slug) || seen.has(slug)) continue;
+    seen.add(slug);
+    const label = String(raw.name || raw.nameEn || slug).trim() || slug;
+    out.push({
+      slug,
+      label,
+      name: label,
+      nameEn: String(raw.nameEn || "").trim() || undefined,
+      count: 0,
+      totalAll: 0,
+    });
+  }
+  // 上游自己排过序（sortOrder 0/10/20…）：词表没有条数，就没有比作者意图更可信的顺序，
+  // 按 count 排会把全 0 的表打乱成不稳定序。
+  return out;
+}
+
+/** 抓上游分类词表并落缓存；任何异常/空表都回 null，绝不写空快照（那会关掉面板分类入口）。 */
+export async function skillhubCategoryVocabulary({ cache, getJson = getJsonV1, now = Date.now } = {}) {
+  if (!cache) return null;
+  const at = Number(now());
+  try {
+    const hit = await cache.get(SKILLHUB_VOCAB_KEY, SKILLHUB_VOCAB_TTL);
+    if (hit && Array.isArray(hit.categories) && hit.categories.length &&
+      at - Number(hit.capturedAt) < SKILLHUB_VOCAB_TTL) return hit;
+  } catch { /* 缓存不可用就重新抓 */ }
+  let payload;
+  try {
+    payload = await getJson(SKILLHUB_CATEGORIES_URL);
+  } catch { return null; }
+  const categories = parseSkillhubCategories(payload);
+  if (!categories.length) return null;
+  const value = { capturedAt: at, source: SKILLHUB_CATEGORIES_URL, categories };
+  try { await cache.put(SKILLHUB_VOCAB_KEY, value); } catch { /* 落盘失败不影响本次返回 */ }
+  return value;
+}
+
+/** 只读缓存（面板首屏不等外网）：没有或过期一律 null，由调用方后台补取。 */
+export async function readSkillhubCategoryVocabulary({ cache, now = Date.now } = {}) {
+  if (!cache) return null;
+  try {
+    const hit = await cache.get(SKILLHUB_VOCAB_KEY, SKILLHUB_VOCAB_TTL);
+    if (!hit || !Array.isArray(hit.categories) || !hit.categories.length) return null;
+    if (Number(now()) - Number(hit.capturedAt) >= SKILLHUB_VOCAB_TTL) return null;
+    return hit;
+  } catch { return null; }
+}
+
 // 曾有的 categories() 已删除：它请求 /api/skills/categories（实测 405 Method Not Allowed），
-// 且全仓无任何调用方 —— 面板的分类 chip 来自当前页条目的 category 字段（client.js:1563）。
-// 真正的端点是 /api/v1/categories（13 个一级分类），但它的响应是 {count,items}、**没有 code 字段**，
-// 不能走上面的 getJson（它要求 code===0）。将来若要把上游分类接进面板，必须另开一条不校验
-// code 的取数路径；在那之前不做半吊子接入，也不用别的字段凑分类。
+// 且全仓无任何调用方。真正的端点是 /api/v1/categories（13 个一级分类），响应 {count,items}
+// 没有 code 字段 —— 上面那三件就是按这个约束走的独立取数路径（0.5.204）。

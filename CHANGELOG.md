@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.5.204 — skillhub 补上它自己的分类词表（第八家源里最后一个有权威词表却没接的）
+
+- **缺陷**：八个源中 `skillhub` 是唯一一个「声明支持服务端分类筛选（`supportsCategory: true`）、
+  上游也确实有权威分类端点，却没把词表接进面板」的源。面板的分类 chip 因此只能从当页行的
+  `category` 字段派生（`chipWindow: 32` 截断、显示英文 slug、无中文名）。后果实测＝
+  **`pay-skill` 这类上游真实存在、单类 29,296 条的入口，在面板里永远点不到**（因为采样页里
+  恰好没有它的行，派生不出来）。
+- **取证（sk82/sk83/sk84，2026-11-30 真上游）**：
+  ① `/api/v1/categories` ⇒ **200 / 顶层 `{count,items}`（没有 `code` 字段）/ count=13**；
+  item 键集只有 `active|key|level|name|nameEn|sortOrder|version`——**13 条里没有一条带条数字段**；
+  `active` 全 true、`level` 全 L1；`name` 含中文 11/13。旧的 `/api/skills/categories` 实测 **405**
+  （正是当年那个被删掉的死导出撞的坑）。
+  ② 12 页采样（default/installs/updated_at × page 1/4/9，各 50 行）的 `row.category` 值域
+  = 12 个键，**词表外的值 = 空集、缺 category 的行 = 0**；`keyword=pdf` 腿的 7 个类也全在词表内
+  ⇒ 词表是行集值域的**超集**，接上它不会关掉任何一个真入口（反之会补出第 13 个：`pay-skill`）。
+  ③ 顺带排除两处假缺陷：`sortBy=name` 的七种候选参数写法**全部 400**，上游 message 逐字
+  `参数错误：sortBy 不支持（updated_at/downloads/stars/installs/score）` ⇒ 名字排序本地排是
+  上游能力边界（注释准确，不改）；深页 page=1..4670 全 200/每页 50 行、末页 4924 回 32 行、
+  4925 回 0 行 ⇒ `tailExhaustive: true` 成立、收口判据无误。
+- **修复（三处接线）**：`src/skillhub.js` 末尾加词表三件——`parseSkillhubCategories(payload)`
+  （`items` → `{slug,label,name,nameEn,count:0,totalAll:0}`，剔 `active:false`/非规范 key/重复，
+  **保持上游 `sortOrder` 顺序**：表内无条数，按 count 排会把全 0 的表打乱成不稳定序）、
+  `skillhubCategoryVocabulary({cache, getJson = getJsonV1, now})`（7 天 TTL；**取数必须走不校验
+  `code` 的 `getJsonV1`**，套 `getJson` 会把 200 判成错误；抓取失败或解析出 0 条一律回 null，
+  **绝不落空快照**——空快照会让面板把分类入口整个关掉）、`readSkillhubCategoryVocabulary`
+  （只读，面板首屏不等外网）。`index.js` 装配区挂第六源（`Promise.all` 四读 + 分组键 `skillhub`
+  + 冷缓存 `void` 后台补取），`client.js` 的 `CATEGORY_VOCAB_ORIGIN` 表加 `skillhub` 前缀。
+- **panel 侧语义（无需改动，实测确认）**：`mergeCategoryVocab` 在词表取到时**一个派生值都不追加**
+  （0.5.155 契约），且 chip 条数只在 `totalAll > 0` 时才拼数字 ⇒ 词表无条数＝干净地不显数字。
+- **TDD**：新套件 `test/test-skillhub-category-vocab.mjs` 三十九判据（解析 8 / 抓取缓存 7 /
+  跨模块端到端 6 / index 接线 6 / 依赖边界与约束 6 + 夹具自证）——RED 14/24 → GREEN **39/0**。
+  夹具用真上游响应逐字（`test/fixtures/skillhub-categories.json`，122 行）。
+- **判据自身三处错（都是夹具/期望写错，生产行为本已对）**：①`categoryCapability()` 只回
+  `{source,supportsCategory,facetProof,known}`，`tailExhaustive` 在 `categoryChipPolicy()` 里
+  ⇒ 拆两条各用对门的函数；②「URL 常量后 400 字符内出现 `getJsonV1`」永远够不着（常量在文件末、
+  默认值在签名里）⇒ 改为切出函数体断言 `getJson = getJsonV1` + 体内无其它取数调用 + 无 `fetch`；
+  ③`test-skillhub-source` 的旧死导出锁 `!code.includes('/categories')` 锁的是假命题（现在文件里
+  有了真通路）⇒ 翻正成「不许再请求 405 那个端点族 `/api/skills/categories`」+「必须走 `/api/v1/categories`
+  且不校验 code」两条，21/0。
+- **真上游复验（sk85）**：生产默认取数路径抓回 **13 条**、slugs 以上游 `sortOrder` 序逐字对齐、
+  中文 label 11/13、`totalAll` 全 0、重复 slug 0；第二次调用 **0ms 命中缓存**；喂进 `client.js`
+  那座岛真跑 ⇒ **13 个 chip 全在位（含 `pay-skill`）、`fixed:true` 全真、派生的 `douyin` 未被追加、
+  不显条数**；无快照时退回派生 3 条（分类入口不关）；lobehub 市场下该词表不生效（不串味）。
+  上一版探针报「条数=null」是探针自己的错——`getJsonV1` 未导出，桩调到了 undefined。
+- **链变化**：新套件已挂进 `scripts.test:chain`（置于 `test-unjudged-exports` 之前，遵守
+  suite-inventory 的门规则）⇒ 全量链段数 **86 ⇒ 87**。
+- **姊妹件**：harvest 230/0、live-verify 105/0、total-pages 48/0、search-fanout-latency 211/0、
+  ux-honesty 62/0、category-info-declaration 30/0、full-sort 40/0(2skip)、sort-server 45/0(3skip)、
+  sort-options 35/0(1skip)、sort-honesty 12/0、global-sort 15/0(1skip)、panel-harvest 81/0、
+  panel-tail 101/0、skillhub-source 21/0、suite-inventory 12/0、temp-hygiene 7/0、
+  unjudged-exports 118/0、dead-exports 69/0、index-runtime 26/0 —— 全绿。
+
 ## 0.5.203 — clawhub 撞顶支接目录并集（0.5.202 同形，第二条「有通路不走」）
 
 - **缺陷**：`clawhub` 搜索撞上游 100 条硬窗后，话术唯一给的出路是「换关键词继续找」——但同文件

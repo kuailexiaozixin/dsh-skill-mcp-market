@@ -526,7 +526,7 @@ function categoryChipLabel(value, vocab) {
 function categoryChipsForSource(source, derived, bySource) {
   // trusttools 没有可抓的词表端点（上游超时），词表是服务端随包发的静态表，source 同样指向上游站点，
   // 所以归属核验与前两家走同一条规则，不做特例。
-  const ORIGIN = { skillsmp: 'https://skillsmp.com/', clawhub: 'https://clawhub.ai/', trusttools: 'https://ai.trusttools.cn/', lobehub: 'https://market.lobehub.com/', modelscope: 'https://modelscope.cn/' };
+  const ORIGIN = { skillsmp: 'https://skillsmp.com/', clawhub: 'https://clawhub.ai/', trusttools: 'https://ai.trusttools.cn/', lobehub: 'https://market.lobehub.com/', modelscope: 'https://modelscope.cn/', skillhub: 'https://api.skillhub.cn/' };
   const key = String(source || '');
   if (!ORIGIN[key] || !bySource || typeof bySource !== 'object') return mergeCategoryVocab(derived, null);
   // 两种下发形状都要吃：分组 { skillsmp, clawhub }（0.5.153 起），以及旧服务端那份未分组

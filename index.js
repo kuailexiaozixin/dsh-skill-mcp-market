@@ -32,7 +32,7 @@ import { categoryChipPolicy } from "./src/category-capability.js";
 // 面板首屏的 RPC 不等外网抓取。
 import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhubCategoryVocabulary, clawhubCategoryVocabulary,
   trusttoolsCategoryVocabulary, readLobeHubSkillCategoryVocabulary, lobeHubSkillCategoryVocabulary, modelscopeCategoryVocabulary } from "./src/extra-sources.js";
-import { evaluation as skillhubEvaluation } from "./src/skillhub.js";
+import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
 import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp } from "./src/lobehub-market.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
@@ -1188,6 +1188,7 @@ function needsConfirmFor(patch, current) {
         let smpVocab = null;
         let clawVocab = null;
         let lhVocab = null;
+        let shVocab = null;
         // trusttools 没有可抓的词表端点（上游 2026-11-24 起超时）：静态表随包发，
         // 直接同步取，不经缓存也不经网络。
         const ttVocab = trusttoolsCategoryVocabulary();
@@ -1195,18 +1196,20 @@ function needsConfirmFor(patch, current) {
         // 共 30 组探针实测 rows/total 逐位相同 = IGNORED），词表只能随包静态发，同步取。
         const msVocab = modelscopeCategoryVocabulary();
         try {
-          [smpVocab, clawVocab, lhVocab] = await Promise.all([
+          [smpVocab, clawVocab, lhVocab, shVocab] = await Promise.all([
             readSkillsMpCategoryVocabulary({ cache: marketCache }),
             readClawhubCategoryVocabulary({ cache: marketCache }),
             readLobeHubSkillCategoryVocabulary({ cache: marketCache }),
+            readSkillhubCategoryVocabulary({ cache: marketCache }),
           ]);
         } catch {
           smpVocab = null;
           clawVocab = null;
           lhVocab = null;
+          shVocab = null;
         }
-        if (smpVocab || clawVocab || lhVocab) {
-          categoryVocabulary = { skillsmp: smpVocab || undefined, clawhub: clawVocab || undefined, lobehub: lhVocab || undefined };
+        if (smpVocab || clawVocab || lhVocab || shVocab) {
+          categoryVocabulary = { skillsmp: smpVocab || undefined, clawhub: clawVocab || undefined, lobehub: lhVocab || undefined, skillhub: shVocab || undefined };
         }
         if (categoryVocabulary) categoryVocabulary.trusttools = ttVocab;
         else categoryVocabulary = { trusttools: ttVocab };
@@ -1221,6 +1224,10 @@ function needsConfirmFor(patch, current) {
         }
         if (!clawVocab) {
           void clawhubCategoryVocabulary({ cache: marketCache }).catch(() => {});
+        }
+        if (!shVocab) {
+          // skillhub 词表冷缓存时同样只后台补取：面板首屏不等外网（0.5.204）。
+          void skillhubCategoryVocabulary({ cache: marketCache }).catch(() => {});
         }
         return {
           settings: {

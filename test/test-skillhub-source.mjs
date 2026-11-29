@@ -127,7 +127,12 @@ console.log('Test 6: 死导出必须移除（无调用方 + 端点 405）');
     const s = l.trimStart();
     return !s.startsWith('//') && !s.startsWith('*') && !s.startsWith('/*');
   }).join('\n');
-  check('代码里不再请求 categories 端点（实测 405）', !code.includes('/categories'), '');
+  // 0.5.204 改写：旧判据是 `!code.includes('/categories')`，可它锁的是「那个死导出再没被调过」。
+  // 现在文件里多了一条**真通路** /api/v1/categories（sk82-D 实测 200，13 类），子串式 needle
+  // 会把活代码一并判死。正解是锁住真正出事的那件事：405 的那个端点族不许再被请求。
+  check('代码里不再请求那个 405 端点（/api/skills/categories）', !code.includes('/api/skills/categories'), code.match(/.{0,40}categories.{0,40}/g)?.join(' § ').slice(0, 240));
+  check('词表通路走 /api/v1/categories 且不校验 code（0.5.204）',
+    code.includes('/api/v1/categories') && /getJson = getJsonV1/.test(code), '');
   // v1 端点的响应没有 code 字段，getJson 的 code!==0 判定会把它当错误 ——
   // 记录这个约束，将来若要接 /api/v1/categories 必须走独立取数路径。
   check('getJson 仍要求 code===0（v1 端点无此字段）', /payload\?\.code !== 0/.test(src), '');
