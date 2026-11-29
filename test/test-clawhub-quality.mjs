@@ -21,7 +21,6 @@
 // ③ clawhub search 取数口径（src/extra-sources.js:195-253）：上游 search 端点不认 page、
 //    不报总数、limit 硬上限 100。Test 10 锁住「total 与页码无关」与「撞上限保持未知」。
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { makeCache, searchSkills } from '../src/sources.js';
 import { searchClawHub } from '../src/extra-sources.js';
@@ -426,7 +425,7 @@ console.log('Test 13: clawhub 搜索撞 100 上限时，已取回的目录把更
   const handler = async () => ({ results: rows(100, 'win') });
   // makeCache(safeTempDir()) 的多实例共享同一磁盘目录（实测跨实例可读），
   // 四条腿各自 mkdtemp 隔离，否则「目录没就绪」腿会读到上一腿预置的目录。
-  const freshCache = () => makeCache(fs.mkdtempSync(path.join(os.tmpdir(), 'clawq13-')));
+  const freshCache = () => makeCache(fs.mkdtempSync(path.join(safeTempDir(), 'clawq13-')));
   const c13 = freshCache();
   // 目录预置：30 行 pdf 命中（都在 100 行窗口之外）+ 100 行无关行。
   await c13.put(CAT_KEY, { rows: rows(30, 'pdf-extra').concat(rows(100, 'other')), cursor: 'c', done: false });
