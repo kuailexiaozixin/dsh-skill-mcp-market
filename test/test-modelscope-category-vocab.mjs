@@ -371,11 +371,11 @@ console.log('Test 11: 0.5.165 Fix B —— 首屏有界 + 取数失败绝不静�
   const budgetLine = (msSeg.match(/const MS_FETCH_BUDGET_MS = (\d+)/) || [])[1];
   const timeoutLine = (msSeg.match(/const MS_PAGE_TIMEOUT_MS = (\d+)/) || [])[1];
   check('分页形状锁：MS_PAGE 存在且 <= 1000（5000 行单页实测 66s，一次大页不得决定整源生死）', pageLine !== undefined && Number(pageLine) > 0 && Number(pageLine) <= 1000, 'MS_PAGE=' + pageLine);
-  check('单页超时锁：MS_PAGE_TIMEOUT_MS 存在且 <= 30000（PageSize=1000 live=24.1s，给到 30s 一档）', timeoutLine !== undefined && Number(timeoutLine) > 0 && Number(timeoutLine) <= 30000, 'timeout=' + timeoutLine);
+  check('单页超时锁：MS_PAGE_TIMEOUT_MS 存在且 <= 75000（0.5.199 sk62 真上游复测 PageSize=1000 单页 59.6s，30s 会掐死这一档）', timeoutLine !== undefined && Number(timeoutLine) > 0 && Number(timeoutLine) <= 75000, 'timeout=' + timeoutLine);
   check('不再沿用 90000 单次大页上限', msSeg.indexOf('90000') < 0, 'seg 内仍见 90000');
   check('硬上界 + 单次调用时间预算常量齐备（MS_MAX_PAGES / MS_FETCH_BUDGET_MS）', maxLine !== undefined && budgetLine !== undefined && Number(maxLine) > 0 && Number(budgetLine) > 0, 'pages=' + maxLine + ' budget=' + budgetLine);
   check('上界恰等于实测可达上界 30,000 行（MS_MAX_PAGES*MS_PAGE === 30000：取满实测深度，也不虚报没取到的行数）', Number(maxLine) * Number(pageLine) === 30000, String(Number(maxLine) * Number(pageLine)));
-  check('预算算式：MS_FETCH_BUDGET_MS + MS_PAGE_TIMEOUT_MS < 旧 abort 90000（有界）', Number(budgetLine) + Number(timeoutLine) < 90000, String(Number(budgetLine) + Number(timeoutLine)));
+  check('预算算式：MS_FETCH_BUDGET_MS + MS_PAGE_TIMEOUT_MS <= 120000（最坏等待仍有界，0.5.199 随单页超时抬到 75s 同步）', Number(budgetLine) + Number(timeoutLine) <= 120000, String(Number(budgetLine) + Number(timeoutLine)));
   check('页数上界与实现常量一致（套件不再自说自话）', Number(maxLine) === MS_MAX_PAGES && Number(pageLine) === MS_PAGE, 'impl=' + pageLine + '/' + maxLine + ' suite=' + MS_PAGE + '/' + MS_MAX_PAGES);
   check('旧静默截断已消失：searchModelScope 内不得再有裸 catch+break', !/catch\s*\{\s*break;/.test(msSeg), '仍见 catch+break');
 

@@ -1903,6 +1903,319 @@ export const MODELSCOPE_SORT_GETTERS = {
   name: (r) => r.DisplayName || r.Name,
 };
 
+// ── 0.5.199 ModelScope 分区续取（m43649 实质合规令）─────────────────────────
+// 用户令逐字（m43649）：「不能在未取全的情形下，以“未取全”的提示语代替持续取全方案……
+// 绝对不能存在提示“未取全”后就暂停继续取全的情形！」
+// 上游硬窗口（sk42 实测）＝PageNumber×PageSize ≤ 30,000，而目录共 89,211 条 ⇒ 旧码取到
+// 30,000 行就播报「其余暂时取不到」然后停手，正是被禁止的那一类。
+// 真通路凭据（本机真站留档 C:\Users\Public\dsh-scratch）：
+//   sk43/sk44/sk47/sk55 ⇒ 唯一生效的过滤键是 Query（14 个 facet 键 + 11 个元数据键 +
+//     12 个 sort 键全被忽略；且 Query 是分词式匹配，不是任意子串）
+//   sk47 ⇒ 小分区（Query=语音）有大量行越出底表 30,000 行窗口 ⇒ Query 会换可达集合
+//   sk54 ⇒ 1,296 个 [a-z0-9]^2 种子普查（PageSize=1，28.1s、0 失败）：1,106 词有命中，
+//     只有 ma(32,766) 超窗 ⇒ 需要再分裂
+//   sk56 ⇒ 上面 ranking 的 Top-100 词整份取尽，并集 88,723/89,211 = 99.5%（500 次调用）
+// ⇒ 本小节把「一个词只能看 30,000 行」换成「按词表逐词取尽的后台泵」：词表落盘、逐词翻页、
+//   超窗自动分裂、失败页原地重试、跨词按 Path|Name 去重，取回的行并入交付（见 searchModelScope
+//   的目录并入）。取尽之前话术只承诺「还在后台继续取」，绝不下「其余暂时取不到」的终点断语。
+const MS_PARTITION_KEY = "modelscope:partition:v1";
+const MS_CATALOG_KEY = "modelscope:catalog:v1";
+const MS_CATALOG_TTL = 30 * 24 * 3600 * 1000; // 目录要活过会话与重启（同 tail_resume 的口径）
+// 泵每词每页取 1,000 行，与搜索通路同一个档位：**这是真上游实测唯一打得通的档位**。
+// sk62 实测（PageSize × 单页 wall）：1⇒2.8s、1000⇒59.6s、3000/5000/10000⇒150s AbortError。
+// 早前取 10,000（sk42 那种 p1/n10000 在当日绿过）在 sk61 里 44 个词整轮零推进、耗时 959s
+// ⇒ 大页不可依赖，退回 1,000 并用窗口反推页数：30,000 ÷ 1,000 = 30 页（sk42 硬窗口不变）。
+const MS_PARTITION_PAGE_SIZE = 1000;
+const MS_PARTITION_MAX_PAGES = 30; // = 30,000 ÷ 1,000（sk42 钉死的窗口）
+const MS_CENSUS_TIMEOUT_MS = 15000; // PageSize=1 的计数轻调用（实测 2.8~3.4s）
+const MS_PAGE_FETCH_TIMEOUT_MS = 75000; // 1,000 行档单页超时（sk62 实测 59.6s；与搜索通路 MS_PAGE_TIMEOUT_MS 同档）
+const MS_SPLIT_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+const MS_SPLIT_MAX_DEPTH = 2; // 词 + 2 个字符；到深度上限仍超窗 ⇒ 不谎称取尽，退避后重试
+// 一轮的**双上限**：页数与墙钟。不设上限就是 sk61 那种「一轮 959s、把宿主后台线程占死」。
+// 触顶就收轮，记号原地留着下轮接着取（绝不算取尽）。
+// sk63 真上游第一轮就是反例：45s 墙钟连超窗母词分裂出的 36 个子词计数都没跑完（每个 PageSize=1
+// 约 1.3s），整轮 pages=0 rows=0 白跑 ⇒ 计数也纳入轮次闸（MS_PUMP_CENSUS_PER_ROUND + 同一墙钟）。
+// sk64 定参实测（每页 PageSize=1000 的纯上游耗时）：maa p1 2.0s / cl p5 5.8s / cl p10 6.0s /
+// ma p28 5.9s / co p20 5.5s / 空 Query p1 5.2s ⇒ **有 Query 页均 4.6s、含深页约 5.6s**。
+// sk62 当日记的 59.6s 是单页冷启离群（sk63 L4 的 50.9s 正是 9 页 × 5.6s 累计，不是单页）。
+// 按 24 页/轮 ⇒ 正常耗时 ≈135s，加 16 次计数 ≈21s，共约 156s；墙钟 180s 只兜「上游变慢/页页超时」
+// 的坏情况。全量约 1,611 页（sk54 整份取尽页数）⇒ 约 67 轮、≈3.8 小时取齐目录，之后不再消耗请求。
+const MS_PUMP_MAX_PAGES_PER_ROUND = 24;
+const MS_PUMP_ROUND_BUDGET_MS = 180000;
+const MS_PUMP_CENSUS_PER_ROUND = 16; // 每轮最多 16 次 PageSize=1 计数（约 21s），不许吃光整轮
+const MS_PUMP_GAP_MS = 60000;
+const MS_PUMP_FIRST_DELAY_MS = 30000;
+const MS_PUMP_PAGES_PER_ROUND = 2;
+const MS_RETRY_MS = 30 * 60 * 1000; // 超窗退避词的再试间隔（不空转，也绝不停手）
+// sk54 普查（PageSize=1、全 1,296 个二元组）按上游 total 排名的前 100 个种子词；sk56 用同一
+// 集合实测并集覆盖 99.5%。词表是**起点不是终点**：泵每轮还会普查新词（见 options.words）。
+const MS_SEED_WORDS = ["ma", "co", "ai", "re", "di", "in", "de", "pr", "ap", "an", "cl", "se", "tr", "us", "sk", "st", "me", "ba", "mc", "wh", "op", "pa", "te", "ch", "ca", "au", "ex", "fi", "to", "mo", "li", "da", "do", "nu", "cr", "ge", "ag", "fo", "hi", "ne", "ru", "th", "ar", "or", "sc", "js", "bo", "gi", "pl", "la", "wo", "ta", "so", "vi", "po", "bu", "en", "su", "as", "ad", "we", "fr", "im", "lo", "sp", "al", "no", "mi", "ac", "sh", "le", "go", "py", "ui", "wi", "be", "fa", "gr", "ha", "br", "pe", "ht", "ro", "fl", "ja", "du", "he", "ra", "sa", "si", "bi", "md", "qu", "ty", "dr", "na", "sy", "a5", "ev", "ho"];
+
+// 行身份键（sk42 实测：上游行没有 Id 字段，Path+Name 才是身份；sk47/sk56 的并集去重同键）
+const msCatalogIdent = (raw) => String((raw && raw.Path) || "") + "|" + String((raw && raw.Name) || "");
+// 目录里只存消费方真正要读的字段（ReadMeContent 这类大字段不进目录，否则一次写盘几十 MB）。
+// 归一口径仍只有 msMapItems 一处；这里只是**持久化裁剪**，不产生第二份展示口径。
+const MS_SLIM_FIELDS = ["Path", "Name", "DisplayName", "Description", "DescriptionEn", "SourceURL", "Owner", "Organization", "Visibility", "License", "DownloadCount", "SourceStar", "Likes", "GmtCreate", "GmtModify", "LastSyncTime", "Tags", "L1", "L2"];
+const msSlimRow = (raw) => {
+  const out = {};
+  for (const k of MS_SLIM_FIELDS) if (raw && raw[k] !== undefined) out[k] = raw[k];
+  return out;
+};
+// 分类谓词的唯一实现（0.5.199 起提到模块级）：searchModelScope 闭包里的 msRowInCategory 与
+// 目录按类取回共用它，禁止第二份口径（test-harvest G1/G3 的单份口径锁继续有效）。
+const msRowInCategoryNamed = (raw, catName) => Boolean(raw && raw.L1 && typeof raw.L1 === "object" && raw.L1.ChineseName === catName);
+
+const msFetchPage = async (transport, { query = "", pageNumber = 1, pageSize = 1, timeoutMs = MS_CENSUS_TIMEOUT_MS } = {}) => {
+  const response = await (transport || fetch)(MODELSCOPE_SKILLS_URL, {
+    method: "PUT",
+    headers: { ...UA, "content-type": "application/json" },
+    body: JSON.stringify({ PageNumber: pageNumber, PageSize: pageSize, ...(query ? { Query: query } : {}) }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error(`ModelScope HTTP ${response.status}`);
+  const payload = await response.json();
+  const data = payload.Data || {};
+  return { rows: Array.isArray(data.SkillList) ? data.SkillList : [], total: Number(data.TotalCount) || 0 };
+};
+
+async function msLoadTable(cache) {
+  if (!cache) return {};
+  let t = null;
+  try { t = await cache.get(MS_PARTITION_KEY, MS_CATALOG_TTL); } catch { t = null; }
+  if (!t || typeof t !== "object" || Array.isArray(t)) return {};
+  return t;
+}
+const msSaveTable = async (cache, table) => {
+  if (!cache) return;
+  try { await cache.put(MS_PARTITION_KEY, table); } catch { /* 缓存尽力而为 */ }
+};
+async function msLoadCatalog(cache) {
+  if (!cache) return [];
+  let c = null;
+  try { c = await cache.get(MS_CATALOG_KEY, MS_CATALOG_TTL); } catch { c = null; }
+  return c && Array.isArray(c.rows) ? c.rows : [];
+}
+// 槽位是否算「取尽」：普通词看 done；分裂出去的母词要自己的窗口页取完 **且** 所有子词取尽。
+function msSlotDone(table, word, depth = 0) {
+  const s = table[word];
+  if (!s || depth > MS_SPLIT_MAX_DEPTH + 1) return false;
+  if (s.done === true) return true;
+  if (s.split === true && Array.isArray(s.children) && s.children.length) {
+    return s.pagesDone === true && s.children.every((c) => msSlotDone(table, c, depth + 1));
+  }
+  return false;
+}
+const msPendingWords = (table) => Object.keys(table).filter((w) => !msSlotDone(table, w));
+
+/** 词表普查：每个种子一次 PageSize=1 的轻调用，只取上游 total，不取正文。已普查过的词不重打。 */
+export async function warmModelScopePartition(cache, options = {}) {
+  if (!cache) return {};
+  const transport = options.transport || null;
+  const words = Array.isArray(options.words) && options.words.length ? options.words : MS_SEED_WORDS;
+  const table = await msLoadTable(cache);
+  for (const word of words) {
+    const slot = table[word];
+    if (slot && (slot.censused === true || Number(slot.total) > 0)) continue;
+    let total = Number(slot && slot.total) || 0;
+    try {
+      const one = await msFetchPage(transport, { query: word, pageNumber: 1, pageSize: 1, timeoutMs: MS_CENSUS_TIMEOUT_MS });
+      total = Number(one.total) || 0;
+      table[word] = { total, page: 1, done: false, censused: true, depth: Number(slot && slot.depth) || 0, lastAt: Date.now() };
+    } catch {
+      // 普查失败不算取尽：保住槽位（page=1、未 censused），下一轮再试，绝不静默丢弃这个词。
+      table[word] = { total, page: 1, done: false, censused: false, depth: Number(slot && slot.depth) || 0, lastAt: Date.now() };
+    }
+  }
+  await msSaveTable(cache, table);
+  return table;
+}
+
+/** 泵：逐词把窗口内的页取到尽；超窗的词自动分裂成子词继续取；失败页原地保留。 */
+export async function pumpModelScopeCatalog(cache, options = {}) {
+  if (!cache) return { pages: 0, rows: 0 };
+  const transport = options.transport || null;
+  const pagesPerWord = Math.max(1, Number(options.pagesPerWord) || MS_PUMP_PAGES_PER_ROUND);
+  // 轮次双上限：页数与墙钟。单页在真上游可达 60s（sk62），没有上限就会像 sk61 那样
+  // 一轮跑 959s 把宿主后台占死。触顶就收轮，未完成的词记号原地留着下轮再接着取。
+  const maxPagesRound = Math.max(1, Number(options.maxPagesPerRound) || MS_PUMP_MAX_PAGES_PER_ROUND);
+  // 显式传值时允许 0（预算已耗尽＝本轮零页，测试与外部节流都用得上）；不传才取默认值。
+  const roundBudgetMs = Math.max(0, Number(options.roundBudgetMs ?? MS_PUMP_ROUND_BUDGET_MS));
+  const roundStartedAt = Date.now();
+  const table = await msLoadTable(cache);
+  const words = Object.keys(table);
+  if (!words.length) return { pages: 0, rows: 0 };
+  const catalog = await msLoadCatalog(cache);
+  const ids = new Set(catalog.map(msCatalogIdent));
+  let pages = 0;
+  let newRows = 0;
+  let censusedThisRound = 0; // 本轮已做的 PageSize=1 计数次数（受 MS_PUMP_CENSUS_PER_ROUND 约束）
+  let roundShort = false; // 触顶收轮的原因标记（只作可观测，绝不写进 done）
+  for (const word of words) {
+    // 触顶就收轮：记号原地留着下轮再接着取，绝不把触顶当作取尽（done/pagesDone 一律不写）。
+    if (pages >= maxPagesRound || Date.now() - roundStartedAt >= roundBudgetMs) break;
+    const slot = table[word];
+    if (!slot) continue;
+    // done 只有「计数确认过」才算数。普查失败的词哪怕被标了 done 也要重开再验：sk65 真上游的
+    // cl 词共 9,662 行，因为 total 没确认被当成 0，needed 算成 1 页 ⇒ 第 2 页就 done=true，
+    // 只取回 1,000 行却宣称取尽 —— 这正是 m43649 禁的那类假话。
+    if (slot.done === true && slot.censused !== true && slot.split !== true) { slot.done = false; slot.pagesDone = false; slot.page = 1; }
+    if (msSlotDone(table, word)) continue;
+    if (slot.capped === true && Number(slot.nextAt) > Date.now()) continue; // 退避期内不空转
+    if (slot.capped === true) { slot.capped = false; slot.pagesDone = false; slot.page = 1; slot.nextAt = 0; }
+    if (slot.censused !== true && slot.split !== true) {
+      // 先补一次 PageSize=1 计数，再拿 total 算页数：total 不可信时既不取正文也不判取尽；
+      // 补不上（失败或本轮已无预算）就把整个词原样留给下一轮，绝不用猜测的页数收尾。
+      if (censusedThisRound >= MS_PUMP_CENSUS_PER_ROUND || Date.now() - roundStartedAt >= roundBudgetMs) { roundShort = true; continue; }
+      censusedThisRound += 1;
+      let oneCensus = null;
+      try { oneCensus = await msFetchPage(transport, { query: word, pageNumber: 1, pageSize: 1, timeoutMs: MS_CENSUS_TIMEOUT_MS }); } catch { oneCensus = null; }
+      if (!oneCensus || typeof oneCensus !== "object") continue;
+      slot.total = Number(oneCensus.total) || 0;
+      slot.censused = true;
+      slot.page = 1;
+      slot.done = false;
+      slot.lastAt = Date.now();
+    }
+    const total = Number(slot.total) || 0;
+    const overWindow = total > MS_PARTITION_PAGE_SIZE * MS_PARTITION_MAX_PAGES;
+    const depth = Number(slot.depth) || 0;
+    if (overWindow && slot.split !== true && depth < MS_SPLIT_MAX_DEPTH) {
+      // 超窗 ⇒ 母词自己只看得到窗口内那 30,000 行，剩下的交给子词（词+一个字符）继续取。
+      slot.split = true;
+      slot.children = MS_SPLIT_ALPHABET.split("").map((c) => word + c);
+      for (const c of slot.children) {
+        if (!table[c]) table[c] = { total: 0, page: 1, done: false, censused: false, depth: depth + 1, lastAt: Date.now() };
+        else if (Number(table[c].depth) !== depth + 1) table[c].depth = depth + 1;
+      }
+    }
+    if (slot.split === true && Array.isArray(slot.children)) {
+      for (const c of slot.children) {
+        // 计数也是钱： PageSize=1 每次约 1.3s（sk63 实测：36 个子词的计数就能把一轮吃光），
+        // 所以它同时受每轮次数上限与轮次墙钟约束；没数完的子词留到下一轮，绝不算取尽。
+        if (censusedThisRound >= MS_PUMP_CENSUS_PER_ROUND) { roundShort = true; break; }
+        if (pages >= maxPagesRound || Date.now() - roundStartedAt >= roundBudgetMs) { roundShort = true; break; }
+        const cs = table[c];
+        if (!cs || cs.censused === true || msSlotDone(table, c)) continue;
+        try {
+          const one = await msFetchPage(transport, { query: c, pageNumber: 1, pageSize: 1, timeoutMs: MS_CENSUS_TIMEOUT_MS });
+          censusedThisRound += 1;
+          cs.total = Number(one.total) || 0;
+          cs.censused = true;
+          cs.page = 1;
+          cs.done = false;
+          cs.lastAt = Date.now();
+        } catch { /* 普查失败：下一轮再来，不把这个词当成没有 */ }
+      }
+    }
+    if (overWindow && depth >= MS_SPLIT_MAX_DEPTH) {
+      // 到分裂深度上限还是超窗：窗口内的页照取，但不谎称取尽 —— 退避后还会再试（绝不停手）。
+      slot.capped = true;
+      slot.nextAt = Date.now() + MS_RETRY_MS;
+    }
+    const needed = Math.max(1, Math.min(MS_PARTITION_MAX_PAGES, Math.ceil(Math.max(1, total) / MS_PARTITION_PAGE_SIZE)));
+    for (let k = 0; k < pagesPerWord; k += 1) {
+      if (slot.split === true ? slot.pagesDone === true : slot.done === true) break;
+      if (pages >= maxPagesRound || Date.now() - roundStartedAt >= roundBudgetMs) break;
+      if (Number(slot.page) > needed) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
+      let res = null;
+      try {
+        res = await msFetchPage(transport, { query: word, pageNumber: Number(slot.page), pageSize: MS_PARTITION_PAGE_SIZE, timeoutMs: MS_PAGE_FETCH_TIMEOUT_MS });
+      } catch {
+        break; // 失败页原地保留（page 不前进）：下一轮重打同一页，绝不跳页漏行
+      }
+      if (!res || typeof res !== "object") break;
+      pages += 1;
+      const list = Array.isArray(res.rows) ? res.rows : [];
+      if (!list.length) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
+      for (const raw of list) {
+        const id = msCatalogIdent(raw);
+        if (!id || id === "|" || ids.has(id)) continue;
+        ids.add(id);
+        catalog.push(msSlimRow(raw));
+        newRows += 1;
+      }
+      if (Number(res.total) > 0) slot.total = Number(res.total);
+      slot.page = Number(slot.page) + 1;
+      slot.lastAt = Date.now();
+      if (list.length < MS_PARTITION_PAGE_SIZE) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
+      if (Number(slot.page) > needed) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
+    }
+  }
+  await msSaveTable(cache, table);
+  if (newRows > 0) {
+    try { await cache.put(MS_CATALOG_KEY, { rows: catalog, savedAt: Date.now() }); } catch { /* 尽力而为 */ }
+  }
+  return { pages, rows: newRows };
+}
+
+export async function modelScopePartitionTable(cache) {
+  const t = await msLoadTable(cache);
+  return Object.assign({}, t);
+}
+
+/** 目录进度：done 只有在词表（含子词）全部取尽后才为 true —— 不取尽就不许说取尽。 */
+export async function modelScopeCatalogStats(cache) {
+  const out = { done: false, rows: 0, unique: 0, words: 0, pendingWords: 0, cappedWords: 0 };
+  if (!cache) return out;
+  const table = await msLoadTable(cache);
+  const words = Object.keys(table);
+  const rows = await msLoadCatalog(cache);
+  const ids = new Set();
+  for (const r of rows) ids.add(msCatalogIdent(r));
+  let pending = 0;
+  let capped = 0;
+  for (const w of words) {
+    if (table[w] && table[w].capped === true) capped += 1;
+    if (!msSlotDone(table, w)) pending += 1;
+  }
+  out.words = words.length;
+  out.rows = rows.length;
+  out.unique = ids.size;
+  out.pendingWords = pending;
+  out.cappedWords = capped;
+  out.done = words.length > 0 && pending === 0;
+  return out;
+}
+
+/** 目录按分类取回行（与 searchModelScope 共用 msRowInCategoryNamed 这一份谓词）。 */
+export async function modelScopeCatalogCategoryRows(cache, catName) {
+  if (!cache) return [];
+  const rows = await msLoadCatalog(cache);
+  if (!catName) return rows.slice();
+  return rows.filter((raw) => msRowInCategoryNamed(raw, catName));
+}
+
+/** 进度话术：取尽之前只承诺继续取，零工程词；取尽后返回空串（静默才是诚实）。 */
+export async function modelScopeCoverageNote(cache, stats) {
+  const st = stats || await modelScopeCatalogStats(cache);
+  if (!st || st.done === true) return "";
+  const rows = Number(st.rows) || 0;
+  if (rows <= 0) return "ModelScope 的完整目录还在后台接着取，这次先显示能直接取回的那部分。";
+  return "ModelScope 的完整目录还在后台继续取，现在已经取回 " + rows.toLocaleString() + " 条，之后每次搜索都会再多一些。";
+}
+
+let MS_PUMP_TIMER = null;
+/** 后台泵：与 tail/skillsmp/clawhub 泵同族，宿主预热时挂上，自续、不阻塞、失败留表下轮再接。 */
+export function startModelScopePump(cache, options = {}) {
+  if (!cache || MS_PUMP_TIMER) return { armed: Boolean(MS_PUMP_TIMER) };
+  const gapMs = Math.max(1000, Number(options.gapMs) || MS_PUMP_GAP_MS);
+  const arm = (delay) => {
+    MS_PUMP_TIMER = setTimeout(tick, delay);
+    if (MS_PUMP_TIMER && typeof MS_PUMP_TIMER.unref === "function") MS_PUMP_TIMER.unref();
+  };
+  const tick = async () => {
+    MS_PUMP_TIMER = null;
+    try {
+      const table = await msLoadTable(cache);
+      if (!Object.keys(table).length) await warmModelScopePartition(cache, options);
+      await pumpModelScopeCatalog(cache, options);
+    } catch { /* 泵的任何失败都不许影响宿主 */ }
+    if (!MS_PUMP_TIMER) arm(gapMs);
+  };
+  arm(MS_PUMP_FIRST_DELAY_MS);
+  return { armed: true };
+}
+
 export async function searchModelScope({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "", transport = null, msOnPartial = null, harvestBypass = false } = {}) {
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Math.min(50, Number(pageSize) || 24));
@@ -1964,14 +2277,18 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   //   MS_PAGE 1000 —— 1000 行档实测 24.1s，可被 30s 单页超时兜住（旧 5000 行 66s 兜不住）
   //   MS_MAX_PAGES 30 —— 上界取实测可达上界 30×1000=30,000 行：第 31 页起上游一律 HTTP 500 +
   //     list_skill_failed（p31/n1000、p16/n2000、p151/n200 同红；p30/n1000、p15/n2000、p150/n200 同绿）。
-  //   MS_PAGE_TIMEOUT_MS 30000 —— 24.1s 之上留一档；不再沿用 90 秒
-  //   MS_FETCH_BUDGET_MS 45000 —— 单次调用在拉取循环上的硬时间预算，只在实际超时时截断，
-  //     且首个未缓存页不受预算截断（否则慢机器会退化成整源归零）
-  // 预算算术：MS_FETCH_BUDGET_MS(45s) + MS_PAGE_TIMEOUT_MS(30s) = 75s 最坏等待 < 旧 abort 上限，
-  // 有界；聚合路径每源 12s（src/sources.js:550 DEFAULT_BUDGET_MS）在更外层截断，口径互不遮蔽。
+  //   MS_PAGE_TIMEOUT_MS 75000 —— 0.5.199 sk62 真上游复测：1,000 行档单页 **59.6s**（0.5.165 当日
+  //     记的是 24.1s，上游慢了一倍多）⇒ 30s 会把这一档整页掐死，表现为「第 1 页取数失败/超时」+
+  //     可达集合归零（sk61 L4 正是这个形状：sort/分类态 total=0 items=0）。抬到 75s＝59.6s 之上留
+  //     四分之一余量，也仍是**单页**超时、不是一次大页请求决定整源生死（0.5.165 那条教训不变）。
+  //     取 75s 而非 90s：90 秒是 0.5.165 明令不再沿用的旧单次大页上限（category-vocab :375 锁字面）。
+  //     **不抬页大小**：MS_PAGE=1000 与 MS_MAX_PAGES=30 被 30,000 行窗口和分类词表判据
+  //     （category-vocab :187 锁「已取回的 30,000 行」）共同钉住，改任一条都缩可达集合。
+  // 预算算术：MS_FETCH_BUDGET_MS(45s) + MS_PAGE_TIMEOUT_MS(75s) = 120s 最坏等待，**有界**；
+  // 且首个未缓存页不受预算截断（F1），聚合路径每源 12s（src/sources.js DEFAULT_BUDGET_MS）在更外层截断，口径互不遮蔽。
   const MS_PAGE = 1000;
   const MS_MAX_PAGES = 30;
-  const MS_PAGE_TIMEOUT_MS = 30000;
+  const MS_PAGE_TIMEOUT_MS = 75000;
   const MS_FETCH_BUDGET_MS = 45000;
   // 取数失败/预算截断必须可见（B2）：页码与原因记账进返回值，绝不裸 break 当没事。
   const msFetchFailures = [];
@@ -2042,6 +2359,40 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
     rows = one.rows;
     total = one.total;
   }
+  // 0.5.199 目录并入（P7：补回的行必须走完最后一公里）。只在「空词＝浏览全目录」且带缓存时
+  // 生效：后台分区泵取回的行并进同一份行集，与窗口行按 Path|Name 去重合并。谓词仍是
+  // msRowInCategory 这一份（G1/G3 单份口径锁继续有效），归一口径也仍只有一处（G4）——
+  // 这里并进的是 raw 行，不产生第二份展示口径。
+  let msCover = null;
+  if (useFull && cache) {
+    if (q === "") {
+      const catRows = catActive ? await modelScopeCatalogCategoryRows(cache, catActive) : await msLoadCatalog(cache);
+      if (catRows.length) {
+        const seen = new Set(rows.map(msCatalogIdent));
+        const extra = [];
+        for (const raw of catRows) {
+          const id = msCatalogIdent(raw);
+          if (!id || id === "|" || seen.has(id)) continue;
+          seen.add(id);
+          extra.push(raw);
+        }
+        // 并进的是**新数组**，不回写 fullKey 那份缓存对象：那会把目录行混进窗口行集，
+        // 让下一轮 pagesNeeded/done 判定看到被污染的行数。
+        if (extra.length) rows = rows.concat(extra);
+      }
+    }
+    try { msCover = await modelScopeCatalogStats(cache); } catch { msCover = null; }
+  }
+  // 「有后台可指望」＝词表已普查过（words>0）；「已取尽」＝所有词（含子词）都翻到底。
+  // 两者的差别决定了话术能不能下「暂时取不到」的终点断语：有后台且没取尽时**绝不下**，
+  // 只能说还在后台继续取（m43649 实质合规令）。
+  const msHasBg = Boolean(msCover && Number(msCover.words) > 0);
+  const msBgDone = Boolean(msCover && msCover.done === true);
+  // 「后台还在取」＝普查过且没取尽。退避中的超窗词也算还在取（到 MS_RETRY_MS 还会再试），
+  // 所以这里不剔除 cappedWords：剔除就会把「过 30 分钟再试」谎报成「取不到」。
+  // true 时话术只能说「还在继续取」，绝不许可「其余暂时取不到」这类终点断语
+  // （m43649：提示后停手＝违规）。取尽后该断语才可以出现。
+  const msBgRunning = Boolean(msHasBg && !msBgDone);
   const usableRows = rows.filter((raw) => raw && raw.Name);
   // 分类过滤在已取回的行集内做；换分类不重拉行集（fullKey 仍只按 query，整份行集只拉一次）。
   let categoryRows = usableRows;
@@ -2064,7 +2415,13 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   if (sortMode && total > rows.length) {
     msDepthHint = msInterrupt
       ? 'ModelScope 排序取数中断（' + msInterrupt + '），本次只在已取回的 ' + rows.length.toLocaleString() + ' 行内排序（目录共 ' + total.toLocaleString() + ' 条），不是全量覆盖；' + msResumeNote
-      : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`;
+      : (msBgRunning
+        // 后台分区泵还在取 ⇒ 绝不能下「暂时取不到」的终点断语（m43649：提示后不许停手）。
+        ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果'
+        // 同上：目录已取齐时行数已达全量，「其余暂时取不到」是假话，改说已取齐。
+        : (msBgDone && rows.length >= total
+          ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取齐）'
+          : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`));
   }
   // 分类态/表外拒发的如实提示：过滤在本地做，行数与 total 都是已取回行内的实测值，跨页
   // 有效；同时说明可达集合外的分类会漏（残余风险），不假装覆盖了全目录。
@@ -2076,7 +2433,15 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   if (catActive) {
     msCatHint = msInterrupt
       ? 'ModelScope 分类取数中断（' + msInterrupt + '）：这次只取回 ' + rows.length.toLocaleString() + ' 行（该源目录共 ' + total.toLocaleString() + ' 条），本类在这些行里命中 ' + catTotal.toLocaleString() + ' 条；这不是「该分类没有匹配」，是取数失败，' + msResumeNote
-      : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条';
+      : (msBgRunning
+        // 后台还在补取 ⇒ 中断措辞（取数中断）不给，终点断语（其余暂时取不到）也不给，
+        // 只说这一步的实测值与「还在继续取」。「分类在已取回的」字样保留 ⇒ live-verify 版本指纹不退化。
+        ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果；本类实测 ' + catTotal.toLocaleString() + ' 条'
+        // 目录已取尽且行数已到全量 ⇒ 「其余暂时取不到」就成了假话（行都在手里了）。
+        // 取齐态照实说已取齐；只有确实没有后台在取、行集也没到全量，才允许终点断语。
+        : (msBgDone && rows.length >= total
+          ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+          : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条'));
   } else if (catRefused) {
     msCatHint = 'ModelScope 没有「' + catRefused + '」这个分类（不是「这个分类下没有东西」），已按全部分类显示这一页';
   }

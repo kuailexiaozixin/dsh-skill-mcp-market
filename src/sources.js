@@ -17,6 +17,7 @@ import {
   searchTrustTools,
   startSkillsMpPump,
   startClawHubPump,
+  startModelScopePump,
 } from "./extra-sources.js";
 import { safeTempDir, childEnv } from "./home.js";
 
@@ -1160,6 +1161,11 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 或取数半途失败的「其他」分类，记号都已落盘（TAIL_RESUME_KEY），这里每 TAIL_PUMP_GAP_MS
   // 真接着往后翻，直到上游说到底；补回的行在下一次 tail 取数时并进交付。内部幂等挡重复。
   startTailResumePump(cache);
+  // 0.5.199（m43649 实质合规令）：ModelScope 分区续取泵挂同一族——上游硬窗口只让看到
+  // 30,000 行而目录共 89,211 条，过去是「播报取不到然后停手」，正是要禁的那一类。现在由
+  // 词表普查 + 逐词取尽（超窗自动分裂子词）在后台接着取，补回的行在下一次取数时并进交付。
+  // 内部幂等挡重复，定时器 unref 不阻止进程退出。
+  startModelScopePump(cache);
   const results = await Promise.allSettled([
     searchBrowseSh({ query: "", page: 1, pageSize: 24, cache }),
     searchLobeHubSkills({ query: "", page: 1, pageSize: 24, cache }),

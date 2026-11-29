@@ -484,11 +484,11 @@ console.log('Test 10: ModelScope 大源逐页推入 harvest（渐进式加载）
     globalThis.Date.now = realNowE;
   }
 
-  // ── F. 豁免边界锁：只豁免 45s，30s 单页超时与 30 页硬上界仍生效 ──
+  // ── F. 豁免边界锁：只豁免 45s，单页超时（0.5.199 起 75s）与 30 页硬上界仍生效 ──
   const srcF = fs.readFileSync(path.join(W, 'src/extra-sources.js'), 'utf8');
   const segF = srcF.split('function searchModelScope')[1] || '';
   check('F1 预算旁路只包一处（!harvestBypass && 紧贴 MS_FETCH_BUDGET_MS 判据）', (segF.match(/!harvestBypass && next > cachedPages \+ 1 && rows\.length && Date\.now\(\) - startedAt > MS_FETCH_BUDGET_MS/g) || []).length === 1, String((segF.match(/!harvestBypass/g) || []).length));
-  check('F2 逐页取数仍带 30s 单页超时兜底（fetchOne 传 MS_PAGE_TIMEOUT_MS）', /fetchOne\(next, MS_PAGE, MS_PAGE_TIMEOUT_MS\)/.test(segF), 'no call site');
+  check('F2 逐页取数仍带单页超时兜底（fetchOne 传 MS_PAGE_TIMEOUT_MS；0.5.199 sk62 起值 75s）', /fetchOne\(next, MS_PAGE, MS_PAGE_TIMEOUT_MS\)/.test(segF) && /const MS_PAGE_TIMEOUT_MS = 75000;/.test(segF), 'no call site');
   check('F3 30 页上界未被整段停用（msPagesNeeded 仍夹 MS_MAX_PAGES）', /Math\.min\(MS_MAX_PAGES,/.test(segF) && srcF.includes('const MS_MAX_PAGES = 30;'), '');
   const stH = mkMsTransport({ pages: 40, perPage: 1, total: 120000, delay: 0 });
   await es10.searchModelScope({ query: 'msH', page: 1, pageSize: 24, sort: 'downloadCount', transport: stH.tr });
