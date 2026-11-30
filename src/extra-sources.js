@@ -891,12 +891,19 @@ export function trusttoolsCategoryOfTags(tags) {
   return "";
 }
 
+// 上游页宽上限（sk95 实测 2026-11-30）：GET /api/skills 与 POST /api/skills/search 两端点
+// 都只认 limit——limit=100 回 100 行且 pagination 回显 {"limit":100}，limit=150 起直接拒绝。
+// pageSize / per_page / size 全被忽略（同值请求恒回 10 行）。旧值 10 是把死参数 pageSize
+// 当成实测结论的假边界（sk94b：pageSize=50 同样只回 10 行）。
+const TRUSTTOOLS_PAGE_LIMIT = 100;
+
 // 单页请求的唯一出口：分类请求与「不带 tags 的参照请求」必须除 tags 之外逐字段相同，
 // 否则比较两个 pagination.total 就是拿两次不同的查询比大小。
 async function fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags }) {
   if (serverSort) {
-    // GET 端点固定 10 条/页（实测 pageSize 参数被忽略），排序由服务端对全量做
-    const qs = new URLSearchParams({ sort_by: "install_count", direction: "desc", page: String(upstreamPage), pageSize: String(perPage) });
+    // 0.5.208 实测（sk94/sk95）：页宽参数名是 limit（上限 TRUSTTOOLS_PAGE_LIMIT）；旧代码
+    // 写死 pageSize＝死参数，被误判成「上游固定 10 条/页」，每 24 行要打 3 次上游。
+    const qs = new URLSearchParams({ sort_by: "install_count", direction: "desc", page: String(upstreamPage), limit: String(perPage) });
     // 多 tag 的线路编码 2026-11-24 实测：重复同名 tags=a&tags=b 只有最后一个生效
     // （security&testing → 3712 = testing 单独的值），逗号单键 tags=a,b 才是并集
     // （security,testing → 7270，两单值和 8084，确有重叠）。旧写法对多 tag 分类是错筛。
@@ -908,18 +915,20 @@ async function fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstr
     "https://ai.trusttools.cn/api/skills/search",
     // 上游参数名是 search（不是 q）：传 q 会被忽略，永远返回默认列表。实测 search 才生效。
     // POST 的 tags 为 JSON 数组且实测真并集：search=pdf 下 docs,code-review=117，单值 116/5。
-    { search: query, page: upstreamPage, pageSize: perPage, ...(tags.length ? { tags } : {}) },
+    // 页宽同样只认 limit（sk95 P1 逐字：pageSize/per_page/size=100 全回 10 行，limit=100 回 100 行）。
+    { search: query, page: upstreamPage, limit: perPage, ...(tags.length ? { tags } : {}) },
     { timeoutMs: 25000 },
   );
 }
 
 export async function searchTrustTools({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "",
   getJson = getJsonEscalating, postJson = postJsonEscalating } = {}) {
-  // trusttools ignores `pageSize` and always answers with 10 rows per page, so a page of 24
-  // needs three upstream pages stitched together (pages are disjoint, verified).
+  // 0.5.208 实测改写（sk94/sk94b/sk95）：两端点都吃 limit、上限 100。旧注释「上游忽略 pageSize，
+  // 每页固定 10 行」是把死参数当成了上游能力——一屏 24 行因此要打 3 次上游，name 排序窗也因此
+  // 被算成 600 行（实际可取 60 页 × 100 行 = 6000 行）。
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Math.min(60, Number(pageSize) || 24));
-  const perPage = 10;
+  const perPage = TRUSTTOOLS_PAGE_LIMIT;
   // 分类 facet：上游认的是 tags=（OR 语义），category= 参数实测被忽略（2026-11-23：
   // 8 个 category 值返回同一批）。表外 slug 直接拒在本地，一次上游都不发——把别处的
   // 值当本市场分类发出去，拿回来的就是未过滤集合冒充该分类。
@@ -934,16 +943,28 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
   // name 排序上游返回空数组（坏），故 name 仍走窗口 + 本地排。
   const serverSort = sort === "installCount";
   const sortMode = sort === "name";
-  // serverSort：上游 GET 端点固定 10 条/页且全局有序。面板第 p 页需要第 [(p-1)*size, p*size)
-  // 条，对应上游页 floor((p-1)*size/10)+1 .. ceil(p*size/10)，取回后按偏移量本地切。
-  const first = serverSort
-    ? Math.floor(((p - 1) * size) / perPage) + 1
-    : sortMode ? 1 : (p - 1) * Math.ceil(size / perPage) + 1;
-  const lastUpstream = serverSort
-    ? Math.ceil((p * size) / perPage)
-    : first + (sortMode ? 60 : Math.ceil(size / perPage)) - 1;
+  // serverSort：上游 GET 端点全局有序（sk95 P4：limit=100 时页 1 末 64146 ≥ 页 2 首 64146）。
+  // 面板第 p 屏需要第 [(p-1)*size, p*size) 行，对应上游页 floor((p-1)*size/perPage)+1 ..
+  // ceil(p*size/perPage)，取回后按偏移量本地切。
+  // 0.5.208 顺带修掉一条隐藏漏行：默认腿旧写法是「从第 (p-1)*ceil(size/perPage)+1 页取
+  // ceil(size/perPage) 页再 slice(0,size)」——size=24/perPage=10 时第 1 屏取上游 1..3 页
+  // （30 行）只交付前 24 行，第 2 屏从第 4 页（第 31 行）起取 ⇒ 第 25–30 行永远被跳过。
+  // 现在两腿共用同一套「按行偏移定位上游页」的算法，屏间无缝。
+  const first = sortMode
+    ? 1
+    : Math.floor(((p - 1) * size) / perPage) + 1;
+  const lastUpstream = sortMode
+    ? first + 60 - 1
+    : Math.ceil((p * size) / perPage);
   const perBatch = Math.max(1, lastUpstream - first + 1);
-  const sliceOffset = serverSort ? (p - 1) * size - (first - 1) * perPage : 0;
+  // 0.5.208 切法：屏的全局行区间 [loRow, hiRow)，**每张上游页只取落在本区间内的那一段**，
+  // 再在屏内去重。为什么不是「整段取回 → 去重 → 按偏移切」：上游只按 install_count 这类
+  // 非唯一键排序，并列组会跨页边（sk97 L2 逐字：project-risk-register 同时是页 1 末行与
+  // 页 2 首行；200 行里并列值 26 组、最大并列 15）。整段去重会让含两页的那屏少掉重叠的一行、
+  // 其后偏移整体左移，而下一屏不含该页 ⇒ 同一条全局行在两屏各出现一次（sk96 A 腿 dup=2、
+  // sk97 L3 定位 idx 119&120）。按页定位切片后，偏移只与该页自己的全局起点有关，跨屏不重不漏。
+  const loRow = sortMode ? 0 : (p - 1) * size;
+  const hiRow = sortMode ? 0 : p * size;
   const rows = [];
   const seen = new Set();
   let total = 0;
@@ -956,7 +977,9 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
   let refTotal = 0;
   for (let index = 0; index < perBatch; index += 1) {
     const upstreamPage = first + index;
-    const key = `trusttools:${String(query).trim().toLowerCase()}:${upstreamPage}:${sort || ""}:${facetUsed}`;
+    // 键里带 perPage（0.5.208）：页宽从 10 变 100 后，同一个 upstreamPage 不再是同一段行；
+    // 不带页宽就会把升级前缓存的 10 行页读成 100 行页（面板拿到的屏直接少 90%）。
+    const key = `trusttools:${String(query).trim().toLowerCase()}:${perPage}:${upstreamPage}:${sort || ""}:${facetUsed}`;
     let data = cache ? await cache.get(key, 10 * 60 * 1000) : undefined;
     if (!data) {
       data = await fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags: facetTags });
@@ -968,7 +991,12 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
       if (facetUsed) facetTotal = total; else refTotal = total;
     }
     let added = 0;
-    for (const raw of batch) {
+    // 每行的全局序号 = 该页起点 + 页内偏移。只收落在本屏区间内的行（sortMode 腿除外，
+    // 它要整窗取回后本地排序再切）。
+    const base = (upstreamPage - 1) * perPage;
+    for (let k = 0; k < batch.length; k += 1) {
+      if (!sortMode && (base + k < loRow || base + k >= hiRow)) continue;
+      const raw = batch[k];
       const id = String(raw.id ?? raw.slug ?? raw.name ?? "");
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -979,17 +1007,19 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
     // 忽略了翻页，据此断言「没有更多」会让第一页 10 行谎称整个 5,000 条目录已经到底。
     // 畸形响应（没有 data 数组）也不算到底证据，别把坏数据读成「目录就这么多」。
     if (batch.length === 0) { if (Array.isArray(data && data.data)) emptyPageSeen = true; break; }
+    // 重复页取证只看上游给了什么，不看本屏区间筛掉多少：某页整页都落在本屏之外时 added 也是 0，
+    // 那不是「上游忽略翻页」的证据，据此提前收口会把后面的页整批丢下。
+    if (!sortMode && (base + batch.length <= loRow || base >= hiRow)) continue;
     if (added === 0) { repeatPageSeen = true; break; }
   }
-  // 切页前排序：否则每页各自有序、跨页错乱
+  // 切页前排序：否则每屏各自有序、跨屏错乱
   // installCount 由服务端全盘排序，不再本地重排（本地重排会打乱服务端的全量序）
   sortRawRows(rows, sortMode ? sort : "", { name: (r) => r.name || r.slug });
-  // 排序模式下窗口从第 1 页起，本地切出第 p 页；否则上游已给对页
-  const pageRows = serverSort
-    ? rows.slice(sliceOffset, sliceOffset + size)
-    : sortMode
-      ? rows.slice((p - 1) * size, p * size)
-      : rows.slice(0, size);
+  // sortMode 腿取回整窗后本地排完再切第 p 屏；另两腿的行在循环里已按全局行区间筛过，
+  // 这里只需保持屏宽上限。
+  const pageRows = sortMode
+    ? rows.slice((p - 1) * size, p * size)
+    : rows.slice(0, size);
   // facet 自证（0.5.159 换口径）：2026-11-24 实测上游列表端点返回的行内 tags 恒为 []，
   // 「每行命中所请求 tag」在真上游永假——旧口径把真在过滤的请求误判成被忽略，面板随之
   // 显示「所选来源不提供分类信息，已忽略分类筛选」，chip 等于白点。
@@ -998,7 +1028,7 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
   let facetAnswered = false;
   if (facetUsed && rows.length) {
     // 参照请求：端点、页号、query 与分类请求逐字段相同，唯一区别是不带 tags。
-    const refKey = `trusttools:facetref:${String(query).trim().toLowerCase()}:${first}:${sort || ""}`;
+    const refKey = `trusttools:facetref:${String(query).trim().toLowerCase()}:${perPage}:${first}:${sort || ""}`;
     let ref = cache ? await cache.get(refKey, 10 * 60 * 1000) : undefined;
     if (!ref) {
       ref = await fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage: first, perPage, tags: [] });
@@ -1041,9 +1071,11 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
   // 分类页的 total 必须是该分类的集合大小（facetTotal），不是无分类参照值。
   const known = facetTotal || refTotal || total || 0;
   // ── 0.5.195 取全诚实性（m41100 家族第五、六条通路）──
-  // 通路五（name 排序超卖）：name 只能排到本次取回的那批行（最多 60 个上游页 × 10 ≈ 600 行）。
-  // 旧写法把上游目录总数（实测 579,074）当交付上限 ⇒ 面板算出两万多页，第 26 页起每页 0 行
-  // 都标「还有更多」＝幽灵空页尾巴。交付上限必须按本地真实可排行数收口：越界即到底。
+  // 通路五（name 排序超卖）：name 只能排到本次取回的那批行。窗口是 60 个上游页，页宽实测
+  // 上限 100（sk95 P5：limit=150 起被上游拒）⇒ 0.5.208 修正参数名后可排 60×100=6000 行；
+  // 旧实现因页宽参数名找错（发的是上游不认的 pageSize）实际只有 60×10=600 行。
+  // 更早的写法把上游目录总数（实测 579,074）当交付上限 ⇒ 面板算出两万多页，越界后每页 0 行
+  // 还标「还有更多」＝幽灵空页尾巴。交付上限必须按本地真实可排行数收口：越界即到底。
   const sortModeCap = sortMode ? rows.length : 0;
   // 真截断＝上游自报的集合比本地排得到的行多。等号成立时（小分类全取回）不能说截断话。
   const sortTruncated = sortModeCap > 0 && known > sortModeCap;
