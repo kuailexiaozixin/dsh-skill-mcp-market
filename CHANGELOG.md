@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.205 — 词表在位判据改名单制（第六源缺席不再蒙绿）
+
+- **缺陷**：`test/live-verify.mjs` 的词表判据名写死「RPC 可达 + **五源**词表在位」，阈值是 `vsources.length >= 5`。0.5.204 把 skillhub 接成第六源后，这条判据同时犯两个错：**文案是假陈述**（现网已六源），**阈值太松**（skillhub 通路整个坏掉、只回五源，它照样判 PASS）——新接的通路没有任何判据守着。
+- **取证**：全仓 grep「五源」只命中这两行，无字符串锁（`test-harvest.mjs:1021` 的「六源」是 K5 注释、`test-skillhub-category-vocab.mjs:206` 的「其余五源」是别的判据名），可安全改。现网凭据（重启后 port 52446）该行实打实输出 `sources=skillsmp,clawhub,lobehub,skillhub,trusttools,modelscope`（六源）而判据名仍写「五源」。
+- **修复**：新增导出 `VOCAB_SOURCES = ['skillsmp','clawhub','lobehub','skillhub','trusttools','modelscope']`、`VOCAB_MIN = {modelscope:20, lobehub:26}` 与 `vocabCheck(list, counts)`（名单空 / 一个都没取到 / 有缺席 / 低于下限 ⇒ 一律 `NOT-TESTED` 并**点名缺谁或不达标到多少**；全达标才 PASS）。`runAll` 的判据名改为从 `'RPC 可达 + ' + VOCAB_SOURCES.length + ' 源词表在位（读 categories）'` 拼出——**加源时只需往名单里添一项，判据名与判定同步跟上，永不过期**。各源条数由 `vocabOf(sd, s).count` 现算，不再单挑两源。
+- **TDD**：`test/test-live-verify.mjs` 新增 Test 11 九条（名单含六源 / 六源齐达标判 PASS / 缺 skillhub 必须 NOT-TESTED / 缺谁写进 why / 全无判 NOT-TESTED / modelscope=1 不判过 / lobehub=3 不判过 / 源码零「五源词表」字样且含 `VOCAB_SOURCES.length` / 源码零 `vsources.length >= 5`）。RED ⇒ **GREEN 114 passed, 0 failed**（基线 105 + 新九条）。
+- **变异测试（证明判据非空转）**：脚本 `mut205.mjs` 就地摘掉 `VOCAB_SOURCES` 里的 `skillhub` ⇒ **3 条转红**、`111 passed, 3 failed`，红形逐字 `{"verdict":"PASS","why":"sources=skillsmp,clawhub,lobehub,trusttools,modelscope"}`——正是旧 `>= 5` 会放过的形状被抓住；随后 `RESTORED_IDENTICAL=true`（生产文件字节级还原）。
+- **真机复验**：`node test/live-verify.mjs --port 52446` ⇒ 判据名已变 `[PASS] RPC 可达 + 6 源词表在位（读 categories） — sources=skillsmp,clawhub,lobehub,skillhub,trusttools,modelscope modelscope=20 lobehub=246`，`rows=14 LIVE-FAIL=0 NOT-TESTED=0 GAP=1 NOT-WARM=0`、`RESULT: PASS`。
+- **姊妹件**：test-live-verify 114/0、suite-inventory 12/0、temp-hygiene 7/0、anchor-lib 44/0、unjudged-exports 118/0、dead-exports 69/0。
+- **改动面**：`test/live-verify.mjs` +34/−2、`test/test-live-verify.mjs` +36/−0，共 68 行插入；生产源码零改动（本版是验收面的补强——第六源词表通路此前无判据守）。
+- **教训（恒效）**：**验收判据里的源名单/数量必须是数据，不能是写死的字面量。** 阈值写成「>= N」而 N 是历史观测值时，新能力上线会让它悄悄变成假陈述并放宽判定；正确形状是「名单常量 + 由名单长度派生文案 + 逐个点名缺席」。另：**RED 期测试调用尚未落地的导出必须先软成 MISSING**，否则第一条 `TypeError` 会把整套打断、看不到其余判据的红形。
+
 ## 0.5.204 — skillhub 补上它自己的分类词表（第八家源里最后一个有权威词表却没接的）
 
 - **缺陷**：八个源中 `skillhub` 是唯一一个「声明支持服务端分类筛选（`supportsCategory: true`）、

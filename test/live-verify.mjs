@@ -157,6 +157,28 @@ export function summarize(rows, fp) {
   return 'PASS';
 }
 
+/** 词表在位判据的名单（0.5.205：判据按名单制，不再写死「五源」这种会过期的数字）。
+ *  名单＝服务端 settings.categoryVocabulary 会下发的六个源（0.5.204 起含 skillhub）。
+ *  下限只给「曾经塌过」的两源：modelscope 静态表 20 条、lobehub 现网 246 条（0.5.204 台账），
+ *  掉到阈值以下＝词表被截断/取错形状，不是 PASS 的证据。 */
+export const VOCAB_SOURCES = ['skillsmp', 'clawhub', 'lobehub', 'skillhub', 'trusttools', 'modelscope'];
+const VOCAB_MIN = { modelscope: 20, lobehub: 26 };
+
+/** 名单制词表判定：全部就位且下限达标才 PASS，否则 NOT-TESTED 并点名缺谁/谁不达标。 */
+export function vocabCheck(list, counts) {
+  const src = Array.isArray(list) ? list : [];
+  const c = counts && typeof counts === 'object' ? counts : {};
+  const n = (s) => numOr(c[s], 0);
+  const present = src.filter((s) => n(s) > 0);
+  const absent = src.filter((s) => n(s) <= 0);
+  if (!src.length) return { verdict: 'NOT-TESTED', why: '名单为空：判据未配置，不写 PASS' };
+  if (!present.length) return { verdict: 'NOT-TESTED', why: '一个词表都没取到（冷缓存或 RPC 未带出）：判据未执行' };
+  if (absent.length) return { verdict: 'NOT-TESTED', why: '缺词表源 ' + absent.join(',') + '（名单 ' + src.length + ' 源，实到 ' + present.length + '）' };
+  const low = src.filter((s) => VOCAB_MIN[s] !== undefined && n(s) < VOCAB_MIN[s]);
+  if (low.length) return { verdict: 'NOT-TESTED', why: low.map((s) => s + '=' + n(s) + '(<' + VOCAB_MIN[s] + ')').join(' ') + ' ⇒ 词表疑似被截断' };
+  return { verdict: 'PASS', why: 'sources=' + present.join(',') };
+}
+
 /** 端口自发现：只收 127.0.0.1 的 LISTENING 端口，去重。 */
 export function discoverPorts(stdout) {
   const set = new Set();
@@ -241,8 +263,16 @@ export async function runAll({ port, timeoutMs = 90000, retryWaitMs = 0 }) {
   const vsources = sd.categoryVocabulary && typeof sd.categoryVocabulary === 'object' ? Object.keys(sd.categoryVocabulary) : [];
   const ms = vocabOf(sd, 'modelscope');
   const lh = vocabOf(sd, 'lobehub');
-  if (settings.http !== 200) add('RPC 可达 + 五源词表在位（读 categories）', 'NOT-TESTED', settings.raw ? 'port=' + port + ' RPC=' + settings.raw : 'port=' + port + ' http=' + settings.http);
-  else add('RPC 可达 + 五源词表在位（读 categories）', vsources.length >= 5 && ms.count >= 20 && lh.count >= 26 ? 'PASS' : 'NOT-TESTED', 'port=' + port + ' sources=' + vsources.join(',') + ' modelscope=' + ms.count + ' lobehub=' + lh.count);
+  // 名单制（0.5.205）：判据名从 VOCAB_SOURCES.length 拼出，加源时不必再改文案；
+  // 判定要求名单里每个源都实到，缺谁点名谁——旧的 >= 5 裸阈值会让新接的源缺席也判 PASS。
+  const VOCAB_NAME = 'RPC 可达 + ' + VOCAB_SOURCES.length + ' 源词表在位（读 categories）';
+  const counts = {};
+  for (const s of vsources) counts[s] = vocabOf(sd, s).count;
+  if (settings.http !== 200) add(VOCAB_NAME, 'NOT-TESTED', settings.raw ? 'port=' + port + ' RPC=' + settings.raw : 'port=' + port + ' http=' + settings.http);
+  else {
+    const vc = vocabCheck(VOCAB_SOURCES, counts);
+    add(VOCAB_NAME, vc.verdict, 'port=' + port + ' ' + vc.why + ' modelscope=' + ms.count + ' lobehub=' + lh.count);
+  }
 
   // 判据①版本指纹：带 query 的分类态，这条路两版都会生成 hint
   const fpR = await rpc(port, { op: 'skills.search', query: 'pdf', source: 'modelscope', category: HARD_CATS[1], page: 1, pageSize: 5 }, timeoutMs);

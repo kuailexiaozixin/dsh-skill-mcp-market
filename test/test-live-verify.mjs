@@ -7,6 +7,7 @@
 //   ③ 认错证据：把「分类态 items>0」当版本指纹 ⇒ 旧码命中缓存时照样成立。
 // 这里把三条全部钉成断言，并钉住「未测成绝不写 PASS」「覆盖缺口不判红」。
 import { fingerprintOf, pickHint, verdictB, usable, summarize, discoverPorts, portsFromPs, vocabOf, lobeWindowFold, wallVerdict, render } from './live-verify.mjs';
+import * as LV from './live-verify.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -264,6 +265,41 @@ console.log('\nTest 10: 冷态判据自证（内存变异，不落盘）');
   check('L7 render 同时给出 (冷态) 标记与 NOT-WARM=1', t7.includes('(冷态)') && /rows=2 LIVE-FAIL=0 NOT-TESTED=0 GAP=0 NOT-WARM=1/.test(t7), t7.split('\n').pop());
   // L8：冷态不改指纹优先级（STALE-SERVER 仍先于一切）
   check('L8 fp=old 压过冷态（服务端没换就是没换）', summarize([{ verdict: 'NOT-WARM', kind: 'WARM' }], 'old') === 'STALE-SERVER');
+}
+// Test 11：词表在位判据必须是「名单制」，不许写死数量（0.5.205）。
+// 现网凭据：0.5.204 把 skillhub 接成第六源词表后，这条判据仍写着「五源词表在位」，
+// 阈值 vsources.length >= 5 —— 少一个 skillhub 照样绿，等于没验新通路（判据名还是假陈述）。
+// 正确形状：名单在代码里（VOCAB_SOURCES），判据名从名单长度拼出（永不过期），
+// 判定要求名单里每个源都在位，缺谁就把谁写进 why。
+console.log('\nTest 11: 词表在位判据走名单制（不写死数量，skillhub 缺席必须不绿）');
+{
+  const v11 = readFileSync(path.join(process.cwd(), 'test', 'live-verify.mjs'), 'utf8');
+  const six = LV.VOCAB_SOURCES;
+  // 未落地前先软成「MISSING」，让八条判据各自报红，而不是第一条就把进程打断
+  const vc = typeof LV.vocabCheck === 'function' ? LV.vocabCheck : () => ({ verdict: 'MISSING', why: 'vocabCheck 未实现' });
+  check('名单常量导出且含六源（含 0.5.204 新接的 skillhub）',
+    Array.isArray(six) && six.length === 6 && six.indexOf('skillhub') !== -1 &&
+    six.indexOf('skillsmp') !== -1 && six.indexOf('clawhub') !== -1 && six.indexOf('lobehub') !== -1 &&
+    six.indexOf('trusttools') !== -1 && six.indexOf('modelscope') !== -1,
+    JSON.stringify(six));
+  const ok = { skillsmp: 40, clawhub: 20, lobehub: 246, skillhub: 13, trusttools: 20, modelscope: 20 };
+  const r1 = vc(six, ok);
+  check('六源齐 + 关键源条数达标 ⇒ PASS', r1.verdict === 'PASS', JSON.stringify(r1));
+  const noSh = { skillsmp: 40, clawhub: 20, lobehub: 246, trusttools: 20, modelscope: 20 };
+  const r2 = vc(six, noSh);
+  check('缺 skillhub ⇒ NOT-TESTED（旧阈值 >=5 会判成 PASS 的形状）', r2.verdict === 'NOT-TESTED', JSON.stringify(r2));
+  check('缺谁就把谁写进结论（可审计）', /skillhub/.test(String(r2.why || '')), String(r2.why).slice(0, 120));
+  const r3 = vc(six, {});
+  check('一个词表都没有 ⇒ NOT-TESTED（绝不写 PASS）', r3.verdict === 'NOT-TESTED', JSON.stringify(r3));
+  const r4 = vc(six, Object.assign({}, ok, { modelscope: 1 }));
+  check('modelscope 条数掉到 1 ⇒ 不判过（词表被截断的形状）', r4.verdict !== 'PASS', JSON.stringify(r4));
+  const r5 = vc(six, Object.assign({}, ok, { lobehub: 3 }));
+  check('lobehub 条数掉到 3 ⇒ 不判过（同上，26 是现网下限）', r5.verdict !== 'PASS', JSON.stringify(r5));
+  check('判据名从名单长度拼出（写死「五源」就是假陈述）',
+    !/五源词表/.test(v11) && /VOCAB_SOURCES\.length/.test(v11),
+    v11.split('\n').filter((l) => l.includes('词表在位')).join(' ~ ').slice(0, 160));
+  check('旧的 >= 5 裸阈值必须消失', !/vsources\.length >= 5/.test(v11),
+    (v11.match(/vsources\.length[^\n]{0,40}/) || [''])[0]);
 }
 console.log('\n' + passed + ' passed, ' + failed + ' failed, ' + skipped + ' skipped');
 process.exit(failed ? 1 : 0);
