@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.5.210 — 宿主 OOM 崩溃归因：本插件的缓存 Map 是全仓唯一无界常驻容器
+
+- **正身**（用户令：崩溃截图 + `C:\Users\贺新\AppData\Roaming\@deepseek-ai\dsh-desktop\logs`
+  两份 `crash-2026-11-30T*-host.log`，请查清是否与 dsh-market 有关，有关则修复）：
+  `src/sources.js:43` 的 `makeCache` 里 `const memory = new Map()` —— `get()` 命中盘后
+  `memory.set` **过期项永不删除**、`put()` 无条件 set、**无容量上限、无淘汰 API**
+  （表面只有 get/put）。单例 `index.js:362 marketCache` 落 `%USERPROFILE%\.dsh\market\cache`。
+- **崩溃签名逐字**（两份同签名，electron 44.7.0 / node 24.21.0 / 退出码 134）：
+  `5989772 ms: Scavenge (during sweeping) 3982.3 (4006.8) -> 3977.7 (4005.9) MB …
+  allocation failure` ⇒ `FATAL ERROR: Scavenger: semi-space copy Allocation failed -
+  JavaScript heap out of memory`，宿主顶 ~4GB。触发帧在宿主 `main.js:11845` 的
+  `[MCP-DrawIO] Shutting down: stdin ended` 未处理拒绝（宿主侧）；崩溃当天无插件装载动作
+  （journal 最晚 11-29T08:03）⇒ 不是装载风暴。dsh-market 的贡献＝堆内常驻量单调增长。
+- **驻留量级实测**（`C:/Users/Public/dsh-scratch/oom210/probe.mjs`，node --expose-gc）：
+  `%USERPROFILE%\.dsh\market\cache` 124 文件 300.70MB，其中 >2MB 只有 4 个
+  （modelscope_catalog_v1 125.3MB / clawhub 目录 85.2MB / cat_other 27.6MB /
+  cat_productivity 6.1MB，合计 244.17MB ＝ 81%），解析驻留 122.8+133.1+38.1+8.6 ⇒
+  **retainedDelta 295.8MB**。全仓容器 grep：`CLAWHUB_PUMP_FLIGHTS`、`SKILLSMP_PUMP_FLIGHTS`
+  flight 结束即 delete；`makeHarvestStore` maxSessions=8+sweep；`inflight` 完成即 delete；
+  `shipped.js` 失败即 delete ⇒ **唯一无界常驻就是 makeCache 的 memory Map**。
+- **修法＝内存侧字节预算，盘上格式与 get/put 表面一字不动**：
+  ① 单键超 `CACHE_RETAIN_ENTRY_BYTES = 2 * 1024 * 1024` 只走盘不驻留（>2MB 的键全是
+  目录级大值；消费方 `msLoadCatalog:2118`、`modelScopeCatalogCategoryRows:2306`、
+  `catState:411` 等**全是「读一次用一次」，无长期闭包引用**；parsecost.mjs 实测 125.3MB
+  读+parse ~0.5s ⇒ 不驻留只多付半秒解析）；② 总量超 `CACHE_RETAIN_BYTES = 16 * 1024 * 1024`
+  按 LRU 逐出（Map 迭代序＝插入序，get 命中重新插入即「最近使用」）；③ get 撞过期项
+  立即 delete（旧形让它永久占位）。`makeCache(dir, opts = {})` 第二参可选，
+  全仓 61 处单参调用、29 套件零改动；盘语义不变（不驻留也照样落盘）。
+  排除的方案：盘上压缩（文件 UTF-8 含 CJK，压缩方案有兼容风险）；抬页大小减大值
+  （30k 窗口与词表判据共同钉住，动任一条缩可达集合）。
+- **TDD**（新套件 `test/test-cache-memory-budget.mjs`，纯 LF）：RED **14 passed, 10 failed**
+  （红形逐字含 `(无该常量)`×2、`"RETAINED"`×2、`["k1留","k2留"]`、`RETAINED len=2098152`、
+  `export function makeCache(dir)`、`(makeCache 体内无 delete)`）⇒ GREEN **30 passed, 0 failed**。
+  八组判据＝表面仍 get,put＋两常量逐字＋index.js:362 装配行逐字（installed-cache:236 锚不许动）/
+  小值驻留且**驻留值不是快照（就地增行第二次 get 可见，`extendClawHubCatalog:306
+  state.rows.push(raw)` 靠它）**/ 大值返回完整但不驻留且**照样落盘**/ 过期不复活/
+  总预算 LRU 逐出最旧 + **逐出按「最久未使用」非「最早插入」**/ 过期项腾出的预算真的还回来/
+  实例间预算互不影响/ 默认 2MB 线/ 源码形状锁。判据三处自身错都已修（恒效：
+  形状锁不如行为锁；字节预算夹具必须用被测函数自己的序列化式算；红形必须先推演新实现的行为）。
+- **变异测试（`mut210.mjs` 六刀）**：M1 撤单键预算 ⇒ 3 红；M2 撤 get 命中 LRU 刷新 ⇒ 2 红；
+  M3 撤过期清除 ⇒ 1 红；M4 撤总预算逐出 ⇒ 2 红；M5 不驻留时顺手不写盘 ⇒ 1 红；
+  M6 默认单键预算抬成无穷 ⇒ 2 红。
+  `CAUGHT_SUMMARY=M1:3red M2:2red M3:1red M4:2red M5:1red M6:2red WRAP=0
+  RESTORED_IDENTICAL=true`。（脚本两处刀位错已修：M3 的 anchor 写成含 from 的三行块、
+  M6 的 anchor 与 from 前缀重叠 ⇒ 锚被目标消耗；另把套件清理 `fs.rmSync` 换成容错
+  `drop()`——被变异摘掉写盘腿时文件本就不存在，清理抛穿会让「崩溃」冒充「判据红」。）
+- **姊妹件 44 套全绿**（`S210_SUM ok=44 bad=0`，直连，含新挂的 installed-cache 88/0 与
+  本套件 30/0；其余 42 套与 0.5.209 终值一致零破坏）。新套件已挂 `test:chain`
+  （SEG **88 → 89**，插在 unjudged-exports 之前），`test-suite-inventory` 复跑 **12/0**。
+- **EOL/brace 审计**：`src/sources.js` crlf=1828 纯 CRLF、`test-cache-memory-budget.mjs`
+  纯 LF loneLF=190、`test-harvest.mjs` crlf=1394 纯 CRLF、braces 全 0（消毒占位字面未引入）。
+
 ## 0.5.209 — browse.sh 每一行都带真分类，却被登记成「不提供分类」
 
 - **正身**：`src/sources.js` 的 `searchBrowseSh` 签名里**连 category 入参都没有**，而它的行映射

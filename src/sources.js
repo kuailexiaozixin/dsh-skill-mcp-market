@@ -40,18 +40,69 @@ async function fetchText(url, timeoutMs = 20000) {
 }
 
 // ------------------------------------------------------------------ disk cache
-export function makeCache(dir) {
+// 0.5.210（宿主 OOM 崩溃归因）：下面这个 memory Map 是全仓唯一的常驻容器，而旧形
+// 无上限、过期项永不删除 ⇒ 单进程生命周期里读过的每份目录都永久赖在宿主堆上。实测
+// （probe.mjs，node --expose-gc，本机 %USERPROFILE%\.dsh\market\cache 124 文件 300.70MB）：
+//   modelscope_catalog_v1 125.3MB → 堆 122.8MB、clawhub 目录 85.2MB → 133.1MB、
+//   cat_other 27.6MB → 38.1MB、cat_productivity 6.1MB → 8.6MB，retain 合计 295.8MB。
+// 同日两份 host 崩溃日志（crash-2026-11-30T07-05 / T08-45）GC 段逐字
+//   "3982.3 (4006.8) -> 3977.7 (4005.9) MB … allocation failure" ⇒
+//   FATAL ERROR: Scavenger: semi-space copy Allocation failed - JavaScript heap out of
+// memory（退出码 134），宿主顶 ~4GB。本插件的常驻量是单调增长的实项，必须有界。
+// 修法＝内存侧按字节预算驻留，盘上格式与语义一字不动（不驻留也照样落盘）：
+//   ① 单键超 entryLimit 只走盘 —— 实测 >2MB 的键只有目录级大值（4 个文件占 244.17MB
+//      ＝全目录 81%），而它们的消费方全是「读一次用一次」（msLoadCatalog:2118、
+//      modelScopeCatalogCategoryRows:2306、catState:411 等，无长期闭包引用），
+//      parsecost.mjs 实测 125.3MB 读+parse ~0.5s ⇒ 不驻留只多付半秒解析；
+//   ② 总量超 totalLimit 按 LRU 逐出（Map 迭代序＝插入序，get 命中时重新插入即“最近使用”）；
+//   ③ get 撞见过期项立刻 delete（旧形让它永久占位）。
+// 表面仍只有 get/put：29 套件按 {get,put} 双法消费，index.js 内 marketCache.<method>
+// 出现 0 次（只作实参传递），加方法等于加无人调用的导出（dead-exports 门）。
+const CACHE_RETAIN_ENTRY_BYTES = 2 * 1024 * 1024;
+const CACHE_RETAIN_BYTES = 16 * 1024 * 1024;
+
+export function makeCache(dir, opts = {}) {
+  const entryLimit = Number(opts.entryBytes) > 0 ? Number(opts.entryBytes) : CACHE_RETAIN_ENTRY_BYTES;
+  const totalLimit = Number(opts.retainBytes) > 0 ? Number(opts.retainBytes) : CACHE_RETAIN_BYTES;
   const memory = new Map();
+  const sizes = new Map();
+  let held = 0;
+  const forget = (key) => {
+    if (!memory.has(key)) return;
+    memory.delete(key);
+    held -= sizes.get(key) || 0;
+    sizes.delete(key);
+  };
+  const retain = (key, entry, size) => {
+    forget(key);
+    if (size > entryLimit) return;
+    memory.set(key, entry);
+    sizes.set(key, size);
+    held += size;
+    while (held > totalLimit && memory.size > 1) {
+      const oldest = memory.keys().next().value;
+      if (oldest === key) break;
+      forget(oldest);
+    }
+  };
   return {
     async get(key, ttlMs) {
       const hit = memory.get(key);
-      if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+      if (hit) {
+        if (Date.now() - hit.at < ttlMs) {
+          memory.delete(key); // LRU：刚用过的排到最后
+          memory.set(key, hit);
+          return hit.value;
+        }
+        forget(key);
+      }
       const file = join(dir, `${key.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
       if (!existsSync(file)) return undefined;
       try {
-        const stored = JSON.parse(await readFile(file, "utf8"));
+        const text = await readFile(file, "utf8");
+        const stored = JSON.parse(text);
         if (Date.now() - stored.at > ttlMs) return undefined;
-        memory.set(key, stored);
+        retain(key, stored, text.length);
         return stored.value;
       } catch {
         return undefined;
@@ -59,11 +110,12 @@ export function makeCache(dir) {
     },
     async put(key, value) {
       const entry = { at: Date.now(), value };
-      memory.set(key, entry);
+      const text = JSON.stringify(entry);
+      retain(key, entry, text.length);
       try {
         const file = join(dir, `${key.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
         await mkdir(dirname(file), { recursive: true });
-        await writeFile(file, JSON.stringify(entry), "utf8");
+        await writeFile(file, text, "utf8");
       } catch {
         // cache is best-effort
       }
