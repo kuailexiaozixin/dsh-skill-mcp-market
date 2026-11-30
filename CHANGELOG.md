@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.212 — ModelScope 取尽后的「新品追尾腿」：目录不再停在 done
+
+- **正身**：0.5.211 之后目录已整份取尽（真机 `modelScopeCatalogStats` done=true、89,050 行），
+  但上游每天还在上架——泵的词循环在取尽后整轮空转（`msSlotDone` 全 continue），
+  于是「后台继续取」变成一句永远兑现不了的话。这是第 4 条令禁止的「以提示代替持续取全」。
+- **取证（sk102，`C:/Users/Public/dsh-scratch/sk101/sk102.out`，job pwsh-5fa53b59477648b1，直连）**：
+  - `T2 descTotal=89219 defaultTotal=89219 headSame=false` ⇒ 创建时间倒序是**同一集合的另一视图**。
+  - `T3 descP1 n=1000 missingInCatalog=9`、`newestStamp=1796033769 > catalogMax=1795946352` ⇒ 新品只浮在倒序头部。
+  - `T5 p1 newToCatalog=9 / p2 0 / p3 1 / p4 0` ⇒ 每轮 1–2 页即收敛，不必深翻。
+  - `T1 desc p30 => ERR HTTP 500` ⇒ 倒序同样受 30,000 行硬窗，只许取头部。
+  - `T4 q=ma descTotal=32767 descIsDescOrder=true`、`T6 q=ma descP1 vs defP1 overlap=39/1000`
+    ⇒ Query 与 Sort 同时被理睬；双序并集能把超窗词的可达集合近乎翻倍（留下一批）。
+  - 排序参数名由 sk101g 十参数逐一实测钉死：只有 `Sort`/`Order` 有效（SortBy/OrderBy/SortField/Latest/SortType 全 IGNORED）。
+- **修法**（`src/extra-sources.js` 三处）：
+  - 常量 `MS_TAIL_KEY="modelscope:tail:v1"` / `MS_TAIL_INTERVAL_MS=15*60*1000` / `MS_TAIL_PAGES_PER_ROUND=2`。
+  - `msFetchPage` 加 `sort` 入参 ⇒ 请求体带 `Sort:"GmtCreate", Order:"desc"`。
+  - `pumpModelScopeCatalog` 词循环之后加追尾腿：**只在 `pages===0` 且 `msPendingWords(table)` 为空**的那一轮跑，
+    每轮至多 2 页、零新行或空页即标 `tailCaughtUp`；**追尾页不计进 `pages`**（`pages` 的语义仍是「本轮为词表打了多少页」，
+    P2 的「取尽的词不再打上游」与热路径记账都靠它）；水位单独落盘、绝不写进分区表（不污染 done 判定）。
+  - **追尾失败不刷新水位**：一次网络抖动就把下轮推后 15 分钟＝变相停手，违第 4 条令 ⇒ 只有 `tailPages>0` 才 put。
+- **TDD**：`test/test-modelscope-tail-chase.mjs` 八组 31 判据（RED **11 passed / 20 failed**，
+  红形逐字 `{"pages":0,"rows":0}` 缺 tailPages、`T6 …undefined` 水位键缺、`T7 {"pages":2,"rows":2000} tail=0`、
+  T8 五常量/返回形缺、not hooked）⇒ GREEN **31 passed, 0 failed**。
+- **变异（mut212.mjs 六刀全抓）**：`M1-tail-never:13red M2-no-converge:2red M3-refresh-on-fail:1red
+  M4-drop-sort:11red M5-no-interval:1red M6-no-dedupe:4red`、`RESTORED_IDENTICAL=true`。
+- **姊妹件零回归**：partition 42/0、stalled-coverage 19/0、modelscope-vocab 181/0(2skip)、harvest 231/0、
+  warm-budget 17/0、catalog-pump 40/0、panel-tail 101/0、total-pages 48/0；挂链后 SEG=92，
+  suite-inventory 12/0，`DSH_GATE_ONLY` 走门 PASS 31/0。
+- **夹具三处自身错（已修，记档）**：T2 首版把 `#newest` 掺 700 未知行 ⇒ 测不到「零新行一页就收」；
+  T3 一行冗余三元表达式；T8 判据名缺前缀。形状锁一律配行为锁（不驻留/真打页），避免等价实现误伤。
+
 ## 0.5.211 — modelscope：后台目录已取尽时不再谎报「其余暂时取不到」
 
 - **正身**：`src/extra-sources.js` 的 modelscope 话术门只有三支（后台续取 /

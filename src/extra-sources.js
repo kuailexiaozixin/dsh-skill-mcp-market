@@ -2073,6 +2073,17 @@ const MS_PUMP_GAP_MS = 60000;
 const MS_PUMP_FIRST_DELAY_MS = 30000;
 const MS_PUMP_PAGES_PER_ROUND = 2;
 const MS_RETRY_MS = 30 * 60 * 1000; // 超窗退避词的再试间隔（不空转，也绝不停手）
+// 取尽后的「新品追尾腿」（0.5.212，sk102 真上游取证定形）：目录 done 之后上游还会上新。
+// 默认序是热度序，新品只浮到创建时间倒序的头部——sk102 逐字（C:/Users/Public/dsh-scratch/sk101/sk102.out）：
+//   T3 descP1 n=1000 missingInCatalog=9、newestStamp=1796033769 > catalogMax=1795946352
+//   T5 p1 newToCatalog=9 / p2 0 / p3 1 / p4 0 ⇒ 每轮 1–2 页即收敛
+//   T1 desc p30 => ERR HTTP 500 ⇒ 倒序同样受 30,000 硬窗，只许取头部、不许按倒序取尽
+//   T2 descTotal=89219=defaultTotal ⇒ 同一集合的另一视图，不是新数据源
+// 水位单独落盘（不进分区表 ⇒ 不污染 done 判定）；间隔门防每轮空转烧上游；
+// **追尾失败不刷新水位**，下一轮立刻重追——绝不因一次失败停手 15 分钟。
+const MS_TAIL_KEY = "modelscope:tail:v1";
+const MS_TAIL_INTERVAL_MS = 15 * 60 * 1000;
+const MS_TAIL_PAGES_PER_ROUND = 2;
 // sk54 普查（PageSize=1、全 1,296 个二元组）按上游 total 排名的前 100 个种子词；sk56 用同一
 // 集合实测并集覆盖 99.5%。词表是**起点不是终点**：泵每轮还会普查新词（见 options.words）。
 const MS_SEED_WORDS = ["ma", "co", "ai", "re", "di", "in", "de", "pr", "ap", "an", "cl", "se", "tr", "us", "sk", "st", "me", "ba", "mc", "wh", "op", "pa", "te", "ch", "ca", "au", "ex", "fi", "to", "mo", "li", "da", "do", "nu", "cr", "ge", "ag", "fo", "hi", "ne", "ru", "th", "ar", "or", "sc", "js", "bo", "gi", "pl", "la", "wo", "ta", "so", "vi", "po", "bu", "en", "su", "as", "ad", "we", "fr", "im", "lo", "sp", "al", "no", "mi", "ac", "sh", "le", "go", "py", "ui", "wi", "be", "fa", "gr", "ha", "br", "pe", "ht", "ro", "fl", "ja", "du", "he", "ra", "sa", "si", "bi", "md", "qu", "ty", "dr", "na", "sy", "a5", "ev", "ho"];
@@ -2091,11 +2102,13 @@ const msSlimRow = (raw) => {
 // 目录按类取回共用它，禁止第二份口径（test-harvest G1/G3 的单份口径锁继续有效）。
 const msRowInCategoryNamed = (raw, catName) => Boolean(raw && raw.L1 && typeof raw.L1 === "object" && raw.L1.ChineseName === catName);
 
-const msFetchPage = async (transport, { query = "", pageNumber = 1, pageSize = 1, timeoutMs = MS_CENSUS_TIMEOUT_MS } = {}) => {
+const msFetchPage = async (transport, { query = "", pageNumber = 1, pageSize = 1, timeoutMs = MS_CENSUS_TIMEOUT_MS, sort = "" } = {}) => {
   const response = await (transport || fetch)(MODELSCOPE_SKILLS_URL, {
     method: "PUT",
     headers: { ...UA, "content-type": "application/json" },
-    body: JSON.stringify({ PageNumber: pageNumber, PageSize: pageSize, ...(query ? { Query: query } : {}) }),
+    body: JSON.stringify({ PageNumber: pageNumber, PageSize: pageSize, ...(query ? { Query: query } : {}),
+      // 创建时间倒序是上游唯一被理睬的排序参数（sk101g/sk102 十参数逐一实测），追尾腿靠它追新品。
+      ...(sort ? { Sort: "GmtCreate", Order: "desc" } : {}) }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`ModelScope HTTP ${response.status}`);
@@ -2268,10 +2281,50 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
     }
   }
   await msSaveTable(cache, table);
+  // ── 取尽后的新品追尾腿（0.5.212）────────────────────────────────────────
+  // 只在**词循环整轮空转**（pages===0）时跑：词还在取的局面下不越权占预算，
+  // 也不把追尾页混进 pages —— pages 的语义是「本轮为词表打了多少页」，P2/热路径都按它记账。
+  // 判「词全取尽」现读整表（msPendingWords），不用 words 快照：本轮分裂新增的子词也要算。
+  let tailPages = 0;
+  let tailNew = 0;
+  let tailCaughtUp = false;
+  if (pages === 0 && msPendingWords(table).length === 0) {
+    const tail = await cache.get(MS_TAIL_KEY, MS_CATALOG_TTL);
+    const tailLastAt = Number(tail && tail.lastAt) || 0;
+    if (Date.now() - tailLastAt < MS_TAIL_INTERVAL_MS) {
+      // 间隔门内：沿用上一轮的收敛结论（本轮没打上游，所以不重新声明，也不刷新水位）。
+      tailCaughtUp = Boolean(tail && tail.caughtUp === true);
+    } else {
+      // 零新行 / 空页才标「已收敛」；抛错或时间触顶一律不标 —— 下一轮照追，绝不停手。
+      while (tailPages < MS_TAIL_PAGES_PER_ROUND && Date.now() - roundStartedAt < roundBudgetMs) {
+        let tres = null;
+        try { tres = await msFetchPage(transport, { query: "", pageNumber: tailPages + 1, pageSize: MS_PARTITION_PAGE_SIZE, timeoutMs: MS_PAGE_FETCH_TIMEOUT_MS, sort: "GmtCreate" }); } catch { break; }
+        if (!tres || typeof tres !== "object") break;
+        const list = Array.isArray(tres.rows) ? tres.rows : [];
+        tailPages += 1;
+        if (!list.length) { tailCaughtUp = true; break; }
+        let fresh = 0;
+        for (const raw of list) {
+          const id = msCatalogIdent(raw);
+          if (!id || id === "|" || ids.has(id)) continue;
+          ids.add(id);
+          catalog.push(msSlimRow(raw));
+          fresh += 1;
+        }
+        newRows += fresh;
+        tailNew += fresh;
+        if (fresh === 0) { tailCaughtUp = true; break; }
+      }
+      // 只有真打过页才刷新水位：一次没打上（抛错/预算耗尽）就不刷新 ⇒ 下一轮立即重追。
+      if (tailPages > 0) {
+        try { await cache.put(MS_TAIL_KEY, { lastAt: Date.now(), pages: tailPages, new: tailNew, caughtUp: tailCaughtUp }); } catch { /* 尽力而为 */ }
+      }
+    }
+  }
   if (newRows > 0) {
     try { await cache.put(MS_CATALOG_KEY, { rows: catalog, savedAt: Date.now() }); } catch { /* 尽力而为 */ }
   }
-  return { pages, rows: newRows };
+  return { pages, rows: newRows, tailPages, tailNew, tailCaughtUp };
 }
 
 export async function modelScopePartitionTable(cache) {
