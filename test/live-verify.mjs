@@ -14,7 +14,20 @@
 //
 // 用法：node test/live-verify.mjs [--json] [--port <p>] [--timeout <ms>] [--retry-wait <ms>]
 // 退出码：0=PASS 1=LIVE-FAIL 3=NOT-RUN（判据未执行，绝不写 PASS/FAIL）4=STALE-SERVER 5=NOT-WARM（冷缓存本轮未定性）
+// 4 现在有两种来路：话术指纹判到旧码，或 market.version 自述版本与仓库不一致（0.5.214 装载判据）。
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** 期望装载版本：仓库自己那份 package.json（live-verify 与它同目录树，装机镜像同理）。 */
+export function expectedVersion() {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const pkg = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'));
+    return String(pkg.version || '');
+  } catch { return ''; }
+}
 
 const RPC_PATH = '/api/dsh-market/rpc';
 const COLON = '\uff1a'; // 全角冒号：hint 里源名后那个字符
@@ -145,10 +158,36 @@ export function wallVerdict(wallMs, limitMs) {
   return w > cap ? { verdict: 'LIVE-FAIL', why: 'wall=' + w + 'ms 超预算 ' + cap + 'ms（旧码 90s abort 的形状）' } : { verdict: 'PASS', why: 'wall=' + w + 'ms < ' + cap + 'ms' };
 }
 
+/**
+ * 0.5.214 装载判据：问进程自己载的是哪份码。四形状——
+ *  一致 → PASS；不一致 → STALE-LOAD；旧码没有该 op（unknown operation）→ STALE-LOAD（缺席即证据）；
+ *  连不上 / 拿不到 version 字段 → NOT-TESTED（判据未执行，绝不判红，也绝不猜版本）。
+ */
+export function loadVerdict(r, want) {
+  const w = strOf(want);
+  if (!r) return { verdict: 'NOT-TESTED', kind: 'LOAD', why: '装载自述未取得（判据未执行）' };
+  if (r.http !== 200) return { verdict: 'NOT-TESTED', kind: 'LOAD', why: 'RPC 未连上：http=' + String(r.http) + '（判据未执行，不判红）' };
+  const j = r.json;
+  if (!j || j.ok !== true) {
+    const err = strOf(j && j.error);
+    if (/unknown operation/i.test(err)) {
+      return { verdict: 'STALE-LOAD', kind: 'LOAD', why: '进程里没有 market.version 这个 op ⇒ 载的是 0.5.214 之前的旧码（装机后宿主未重载）：' + err.slice(0, 60) };
+    }
+    return { verdict: 'NOT-TESTED', kind: 'LOAD', why: '自述 op 未成功：' + (err || strOf(r.raw)).slice(0, 80) };
+  }
+  const got = strOf(j.version);
+  if (!got) return { verdict: 'NOT-TESTED', kind: 'LOAD', why: 'op 成功但没有 version 字段（不猜版本）' };
+  const at = strOf(j.loadedAt);
+  if (w && got === w) return { verdict: 'PASS', kind: 'LOAD', why: '进程装载 ' + got + '（自述时刻 ' + (at || '未知') + '）与仓库一致' };
+  return { verdict: 'STALE-LOAD', kind: 'LOAD', why: '进程载的是 ' + got + '，期望 ' + (w || '未知') + ' ⇒ 宿主未重载装机后的码，本轮服务端半边未验到（不是取不到）' };
+}
+
 export function summarize(rows, fp) {
   if (fp === 'old') return 'STALE-SERVER';
+  // 0.5.214：自述版本对不上＝进程载的还是旧码，服务端半边根本没验到 ⇒ 与话术指纹同档，先于行级结论。
+  if (rows.some((r) => r.kind === 'LOAD' && r.verdict === 'STALE-LOAD')) return 'STALE-SERVER';
   if (fp === 'unknown') return 'NOT-RUN';
-  const hard = rows.filter((r) => r.kind !== 'GAP' && r.kind !== 'WARM');
+  const hard = rows.filter((r) => r.kind !== 'GAP' && r.kind !== 'WARM' && r.kind !== 'LOAD');
   const warm = rows.some((r) => r.verdict === 'NOT-WARM');
   if (hard.some((r) => r.verdict === 'LIVE-FAIL')) return 'LIVE-FAIL';
   if (warm) return 'NOT-WARM';
@@ -279,6 +318,12 @@ export async function runAll({ port, timeoutMs = 90000, retryWaitMs = 0 }) {
   const fpHint = pickHint(fpR.json, 'modelscope');
   const fp = fingerprintOf(fpHint);
   add('判据① 进程内版本指纹（只认 hint 措辞）', fp === 'new' ? 'PASS' : fp === 'old' ? 'LIVE-FAIL' : 'NOT-TESTED', 'fp=' + fp + ' | ' + strOf(fpHint).slice(0, 130));
+  // 判据⓪ 装载自述（0.5.214）：话术指纹只能证明「不是 0.5.164 那批」，证不了载的是哪一版。
+  // 这一行把「装机了但宿主没重载」这种最容易误判成覆盖缺口的状态单独钉住（sk115/sk116 实测形状）。
+  const verR = await rpc(port, { op: 'market.version' }, 15000);
+  const want = expectedVersion();
+  const lr = loadVerdict(verR, want);
+  add('判据⓪ 进程装载版本自述（market.version）', lr.verdict, lr.why, 'LOAD');
 
   // 判据②硬分类浏览态（无 query）——0.5.164 坏的就是这条路
   const browse = shape(await rpc(port, { op: 'skills.search', query: '', source: 'modelscope', category: '', page: 1, pageSize: 24 }, timeoutMs));
@@ -329,7 +374,7 @@ export function render(report, asJson) {
   const L = String.fromCharCode(10);
   const out = ['live-verify port=' + report.port + ' fingerprint=' + report.fp];
   if (report.hint) out.push('hint: ' + report.hint);
-  for (const r of report.rows) out.push('  [' + r.verdict + '] ' + r.name + (r.kind === 'GAP' ? ' (GAP)' : r.kind === 'WARM' ? ' (冷态)' : '') + ' \u2014 ' + r.why);
+  for (const r of report.rows) out.push('  [' + r.verdict + '] ' + r.name + (r.kind === 'GAP' ? ' (GAP)' : r.kind === 'WARM' ? ' (冷态)' : r.kind === 'LOAD' ? ' (装载)' : '') + ' \u2014 ' + r.why);
   const bad = report.rows.filter((r) => r.verdict === 'LIVE-FAIL').length;
   const nt = report.rows.filter((r) => r.verdict === 'NOT-TESTED').length;
   const gp = report.rows.filter((r) => r.kind === 'GAP').length;

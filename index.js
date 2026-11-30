@@ -9,7 +9,7 @@
 //   mounted as a live `@deepseek-ai/dsh-mcp-client` plugin instance, whose tools register on
 //   `ctx.tools` immediately — also without restarting DSH.
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -42,6 +42,22 @@ import { installToolCallGuard } from "./src/toolcall-guard.js";
 import { readZip } from "./src/zip.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+// 0.5.214：进程装载自述。装机后宿主不重启，插件进程载的仍是旧码（本会话实测：0.5.212/0.5.213
+// 装完真 profile 仍无 modelscope_tail_v1.json，宿主 RPC 对「监控」稳定回 0 条而同一份缓存副本
+// 在全新进程里用装机码回 2 条）。live-verify 旧的版本指纹只认 hint 措辞，211/212/213 三批话术
+// 相同 ⇒ 分不开。这里在**模块装载期**读自己旁边那份 package.json：回的就是当前进程载的那份码；
+// 旧码没有 market.version 这个 op，unknown operation 本身就是「载的是旧码」的硬证据。
+// 刻意不在请求时读盘——盘上的 package.json 可能比进程载的码新，那会谎报装载版本。
+const MARKET_LOADED_AT = new Date().toISOString();
+const MARKET_SELF = (() => {
+  try {
+    const p = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8"));
+    return { package: String(p.name || ""), version: String(p.version || "") };
+  } catch {
+    return { package: "", version: "" };
+  }
+})();
 
 // listInstalledSkills 的 TTL 缓存（整进程共享一份）：面板轮询、登记回读、
 // 搜索结果标注 installed 都在同一批目录上反复全盘扫描，见 src/skills.js。
@@ -1179,6 +1195,14 @@ function needsConfirmFor(patch, current) {
       throw new Error(`操作 ${op} 不允许经由面板 HTTP 通道执行`);
     }
     switch (op) {
+      case "market.version": {
+        // 只读自述：面板/复验用来分辨「进程载的是哪份码」。不写任何东西，刻意不进 DESTRUCTIVE_OPS。
+        return {
+          ok: true,
+          ...MARKET_SELF,
+          loadedAt: MARKET_LOADED_AT,
+        };
+      }
       case "settings.get": {
         // 分类词表：只读缓存（readSkillsMpCategoryVocabulary），冷缓存或过期拿 null 时
         // void 触发一次后台抓取，下一次切 tab 就能带上。这里不做任何网络等待。

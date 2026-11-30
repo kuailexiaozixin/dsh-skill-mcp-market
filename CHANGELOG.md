@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.214 — 进程装载自述 op：装机没重载不再被误读成「取不到」
+
+- **起因（实测，非推测）**：0.5.212/0.5.213 装机完成后，真 profile 始终没有 `modelscope_tail_v1.json`，宿主 RPC 对「监控」分类稳定回 `total=0`（wall 仅 250–550ms＝命中进程内存结果缓存）；而同一份真缓存副本在**全新进程**里用装机码跑同一条查询回 `total=2 items=2`（sk114/sk115/sk116）。差的不是代码，是「进程载的是哪一份码」。live-verify 的判据①只认 hint 措辞（0.5.165 立的指纹），0.5.211/212/213 三批 modelscope 话术完全相同 ⇒ `fingerprint=new` 分不开这三版，更证明不了装载。
+- **修法（两处，插件自己的面，不动宿主协议）**：① `index.js` 模块装载期读**自己旁边**那份 `package.json`（`readFileSync(join(HERE,"package.json"))`，HERE 来自 `import.meta.url`）存进 `MARKET_SELF` + `MARKET_LOADED_AT`，新增只读 op `market.version` 回 `{ok,package,version,loadedAt}`——**刻意不在请求时读盘**：盘上的 package.json 可能比进程载的码新，那会谎报装载版本；旧码没有这个 op，`unknown operation` 本身就是「载的是旧码」的硬证据。② `test/live-verify.mjs` 新增 `loadVerdict(r,want)` 四形状（一致→PASS／不一致→STALE-LOAD／op 缺席→STALE-LOAD／连不上或无 version 字段→NOT-TESTED，绝不猜版本）、`expectedVersion()` 读同树 package.json、判据⓪ 装载自述行（kind=LOAD）、`summarize` 里 STALE-LOAD 与话术指纹同档先于行级结论、`hard` 取容排除 LOAD（装载态不是功能回归）。
+- **TDD**：新套件 `test/test-market-version-op.mjs`（V1 真 import index.js + apply + 走注册的 handler 调 `market.version`，0.5.148 教训——文本锁满足≠代码能跑；V2 default 分支未被顶掉；V3 静态面锁 HERE 形、禁 `process.cwd()`、禁 HTTP 屏蔽；V4 四形状八判据；V5 装载陈旧压过行级结论）。RED 13/20（红形＝`unknown operation "market.version"`、`loadVerdict 未导出`、`hard 取容含 LOAD`），GREEN 后 **34 passed, 0 failed**；变异五刀全抓（M1 op 返回不读自身 `...MARKET_SELF`→`...(process.env.DSH_MV_FAKE||{})` 3 红；M2 `if (w && got === w)`→`if (true)` 2 红；M3 `if (/unknown operation/i.test(err))`→`if (false)` 2 红；M4 `hard` 恢复含 LOAD 1 红；M5 STALE-LOAD 不再主导 summarize 2 红），`RESTORED_IDENTICAL=true`。
+- **姊妹锁件零回归**：test-live-verify 114/0、test-index-runtime 26/0、test-rpc-surface 6/0、test-unjudged-exports 118/0、test-dead-exports 69/0、test-shipped 80/0(1skip)、test-harvest 231/0、modelscope 四套件 42/19/31/21 全 0 红；test-suite-inventory 12/0（挂链后）。CI 门 `test:chain` 段数 93⇒**94**。
+- **口径**：本批改的是「可证性」，不改任何搜索取数逻辑。装载实况（宿主不重启则新码不生效）自此在 live-verify 里显形为 STALE-SERVER，而不是伪装成覆盖缺口或假 PASS——这是对第 4 条令「拒绝谎报」的补强：谎报既包括「没取全说成取全」，也包括「没验到说成验到」。
+
 ## 0.5.213 — ModelScope 泵：上游 TotalCount 谎报时不再把声明值当页数上界（消除静默漏行与假取尽）
 
 - 缺陷（取证 sk108/sk111/sk112/sk113，全部用装机生产码跑）：`pumpModelScopeCatalog` 的页循环把上游声明的 `TotalCount` 取整当页数上界（`needed = min(30, ceil(total/1000))`，取到声明界就标 `done`）。而那个计数会说谎：sk108 实测 `mai` 词普查回 `TotalCount=0`、正文页却真回 1,195 行；sk112 用说谎夹具三形坐实——真 3,000 行而声明 0 时旧码取 1 页即 `done=true`、目录**少 2,000 行**，声明 1,200（真 3,000）时停在 2,000 行、缺 1,000；且两种情形下 `modelScopeCatalogStats.done` 都回 `true`、`modelScopeCoverageNote` 回空串——**对外宣称取尽，内部静默漏行**（调度令第 4 条「拒绝谎报、除恶务尽」的镜像缺陷）。sk110 复测当前真表 136 词：七个 total=0 的子词（ma0/ma3/ma4/ma6/ma7/ma8/ma9）上游复测确为真空结果，今天没有漏行实例——但形状存在就必须堵死。
