@@ -2551,9 +2551,14 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
         ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果'
         // 行集已到全量（窗口 + 补取目录 = 目录总数）⇒ 没有「其余」可说，「暂时取不到」与
         // 「还在后台继续取」都是假话（0.5.201：live-verify 抓到 973/973 仍说有其余）。
-        : (msRowsFull
+        : (msBgDone && !msRowsFull
+          // 0.5.211 真机形（sk101e/sk101f）：分区表 done=true 之后上游还在持续上架，行集就
+          // 永远差最后几十条。此时「还在后台继续取」是假话（泵已取尽），「其余暂时取不到」
+          // 也是假话（没有任何机制会再取它——等 30 天重建不叫「暂时」）。如实说已取尽 + 差额来源。
+          ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）'
+          : (msRowsFull
           ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）'
-          : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`));
+          : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`)));
   }
   // 分类态/表外拒发的如实提示：过滤在本地做，行数与 total 都是已取回行内的实测值，跨页
   // 有效；同时说明可达集合外的分类会漏（残余风险），不假装覆盖了全目录。
@@ -2571,9 +2576,13 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
         ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果；本类实测 ' + catTotal.toLocaleString() + ' 条'
         // 行集已到全量 ⇒ 「其余暂时取不到」是假话（根本没有其余），「还在后台继续取」同样是假话
         // （没东西可取）——0.5.201 修的就是这一形。
-        : (msRowsFull
+        : (msBgDone && !msRowsFull
+          // 同排序态：真机 done 后每一页都播「其余暂时取不到」（sk101e 抓到 30,423/89,219 形），
+          // 那是假悬置。分类态还要保住「本类实测」口径（live-verify 判据①靠它）。
+          ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+          : (msRowsFull
           ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
-          : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条'));
+          : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条')));
   } else if (catRefused) {
     msCatHint = 'ModelScope 没有「' + catRefused + '」这个分类（不是「这个分类下没有东西」），已按全部分类显示这一页';
   }

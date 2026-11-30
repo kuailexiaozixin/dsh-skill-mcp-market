@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.5.211 — modelscope：后台目录已取尽时不再谎报「其余暂时取不到」
+
+- **正身**：`src/extra-sources.js` 的 modelscope 话术门只有三支（后台续取 /
+  `msRowsFull` 已到齐 / 终点断语「其余暂时取不到」）。`msRowsFull` 比的是
+  **本次搜索拿到的 rows 与上游 total**，而分区泵的取尽态记在 `msCover.done`
+  （`modelScopeCatalogStats:2283`，done = 全部词槽 `msSlotDone`）——两者互不相干，
+  于是出现**假悬置**：后台已经把整份目录取尽，页面仍每页播「其余暂时取不到」。
+- **真机取证**（`C:/Users/Public/dsh-scratch/sk101/`，探针 sk101 / sk101b / sk101c /
+  sk101f2 / sk101g，全部直连真上游）：
+  ①分区表终态 `{"done":true,"rows":89050,"unique":89050,"words":136,"pendingWords":0,
+    "cappedWords":0}`——唯一超窗母词 `ma`(32,766) 已分裂成 36 子词且**全部 done**
+    （最大子词 `maj` 25,165 < 30,000 未再超窗），capped=0 ⇒ done 属实；
+  ②上游无 Query `total=89219`，本地目录 89,050 ⇒ 差 **169 行**；无 Query 首页 1000 行里
+    5 行不在目录、done 词 `co`/`ma` 整页重取 0 缺、目录内 `maxGmtCreate=2026-11-29T09:59Z`
+    （早于探针时刻 ~22h）⇒ **差额定性＝done 之后上游新上架的行**，不是取不到；
+  ③真机话术逐字：`ModelScope 排序已覆盖能取回的 89,080 条（该源目录共 89,219 条，
+    其余暂时取不到）`（done=true 仍播终点断语）；分类态更糟——
+    `ModelScope 分类在已取回的 30,423 行里筛出（该源目录共 89,219 条，其余暂时取不到）；
+    本类实测 30,423 条`，本类已全量在手还说「取不到」。
+- **修法**（只改话术门，取数与泵零改动）：`msDepthHint` 与 `msCatHint` 各插一支
+  `msBgDone && !msRowsFull`，支序＝中断 → 后台续取 → 已到齐 → **新增 done 如实支** →
+  终点断语。新支措辞＝`（该源目录共 M 条，目录已取尽，差额是上游之后新上架的部分）`，
+  分类态保留 `；本类实测 K 条` 尾巴。**无后台态与「行不够且后台确实未完」两支持原样**：
+  `test-modelscope-partition.mjs` P7/P7b 的护栏（无后台且还有其余必须照旧说「取不到」）
+  一字未动，诚实声明没被放宽成空话。
+- **TDD**（新套件 `test/test-modelscope-stalled-coverage.mjs`，纯 LF，六组 19 判据）：
+  RED **13 passed, 6 failed**（红形逐字＝done 态仍播「其余暂时取不到」）⇒ GREEN
+  **19 passed, 0 failed**。夹具直写分区表 `modelscope:partition:v1` 与目录
+  `modelscope:catalog:v1`（`cache.put` 只交 value 本体——盘文件形是 `{at,value}`，
+  探针与夹具同坑，已写进套件注释）。判据含「pending>0 仍播还在后台继续取」
+  「rowsFull 不播差额形」「无缓存仍播取不到 + 已取回的」三条回归锁与零工程词锁。
+- **变异测试（`mut211b.mjs` 五刀）**：M1 撤排序 done 支 ⇒ 2 红；M2 撤分类 done 支 ⇒ 2 红；
+  M3 分类措辞退回「其余暂时取不到」⇒ 3 红；M4 排序措辞退谎 ⇒ 2 红；M5 分类支丢本类实测尾巴
+  ⇒ 1 红。`CAUGHT_SUMMARY=M1-depth-done-off:2red M2-cat-done-off:2red M3-cat-lying-wording:3red
+  M4-depth-lying-wording:2red M5-cat-drop-measured:1red RESTORED_IDENTICAL=true`。
+  （首版 `mut211.mjs` 两处脚本自身错：ESM 里 `require` 抛 ReferenceError 被 catch 伪装成
+  ESCAPED；`from` 串在两处新支里出现 2 次 ⇒ 锚必须带上下文行。）
+- **姊妹件 46 套全绿**（`S211_SUM ok=46 bad=0`，直连；full-sort 2 skip / global-sort 1 skip /
+  sort-server 3 skip / sort-options 1 skip / nocache 1 / paging 2 / modelscope-vocab 2 /
+  shipped 1 的软跳位与 s210.log 逐位一致＝上游不可达时的既有软跳，非回归）；
+  新套件已挂 `test:chain`
+  （SEG **90 → 91**，插在 unjudged-exports 之前），`test-suite-inventory` 复跑 **12/0**，
+  `DSH_GATE_ONLY=test-modelscope-stalled-coverage.mjs node test/run-gate.mjs` ⇒
+  `19 passed, 0 failed` `1/1 suites green`。
+- **后续候选（已坐实通路，本批不做）**：sk101g 实测上游 10 个排序参数里**只有
+  `{Sort:'GmtCreate', Order:'desc'}` 被理睬**（其余 9 个头行与默认序逐位相同＝IGNORED），
+  新品只浮到创建时间倒序的头部 ⇒ 0.5.212 可给泵加「取尽后按创建时间倒序追尾腿」，
+  把这 169 行差额真补进目录，而不是只在话术里如实说明。
+
 ## 0.5.210 — 宿主 OOM 崩溃归因：本插件的缓存 Map 是全仓唯一无界常驻容器
 
 - **正身**（用户令：崩溃截图 + `C:\Users\贺新\AppData\Roaming\@deepseek-ai\dsh-desktop\logs`
