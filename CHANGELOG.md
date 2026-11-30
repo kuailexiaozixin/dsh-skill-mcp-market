@@ -11,6 +11,10 @@
 - **改动面**：`src/extra-sources.js` +14/−0、`test/test-skillsmp-search.mjs` +62/−0。EOL 审计：src crlf=2756 loneLF=0、测试文件纯 LF（loneLF=744），双花括号占位符两处命中经 `git show HEAD:` 核实为既有缓存键字面、本批零新增（本段自身也不写那个字面，否则正中被拦的判据）。
 - **教训（恒效）**：**上游显式说「没有下一页」时，任何「继续翻页还能看到更多」的句子都成了反话**——收口话术必须按 `hasNext===false` 单独走一支；同时**沉默也是不诚实**（面板按钮消失却不解释），要么给终点、要么给出路，不能两头空。
 
+- **发布链（0.5.206）**：commit **3dce2eb40783f191325f203aca5d42824cccc486**（4 files +88/−1）、tag v0.5.206 同 sha（远端 tag 对象 a5a46b5e36721bee48dc511d88a4b5937a5e94e7）；push master try=1 直连通、tag try=1 直连 `* [new tag] v0.5.206`；registry **LATEST=0.5.206、shasum f6f42dd60f1d95df4cdf1f9322b79820e5bc50da**（try=10）；装机 `- 0.5.205 / + 0.5.206`、`Done in 4.7s using pnpm v11.28.5`、✓ 298 entries；`test-profile-sync` **7 passed, 0 failed**（✓ mirrors report 0.5.206）；装机包内 `src/extra-sources.js:1291/1292/1821` 三处新常量逐字在位；全量链 **SEG=87 CHAIN_SEGOK=87 CHAIN_FAILS=0**（本批不新增套件，段数不变）。
+- **live-verify 两趟定性（port 52446）**：首趟 `RESULT: NOT-WARM LV_EXIT=5`——「监控」类 items=0 且 wall=50494ms > 25000ms，脚本按双守护判为**冷缓存抖动非回归**（NOT-WARM=1、LIVE-FAIL=0）；同轮复跑 ⇒ **RESULT: PASS、LV_EXIT=0、rows=14、LIVE-FAIL=0、NOT-TESTED=0、GAP=1、NOT-WARM=0**，硬分类最慢 wall 由 55305ms 落到 **17ms**（印证首趟是冷取数）。判据① fp=new hint 逐字「ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，目录已到齐）；本类实测 574 条」；判据② 市场推广 516 / 开发工具 2198 / 科研工具 222 / 媒体处理 6063 / Skills管理 1502；判据③ 开发工具 574 vs 科研工具 58；判据④ total=246 win=32(333426) out=214(743) sum=334169。唯一 GAP＝服务端旧通路 `__cat_other`（信息项，历史在册）。**本版 skillsmp 死区话术不在 live-verify 判据面内（该脚本不覆盖 skillsmp 搜索态），其上屏凭据＝sk91 直引生产码的真上游复验；且装机只换盘上包，GUI 进程须重启后才跑新码（既有纪律）。**
+- **CI 凭据**：run **46349117176**（event=push、headBranch v0.5.206、headSha 3dce2eb、attempt=1）**一次 success**（watch206 job pwsh-911b544500b6449e，`TICK 11:53:38 => completed success`）。
+
 ## 0.5.205 — 词表在位判据改名单制（第六源缺席不再蒙绿）
 
 - **缺陷**：`test/live-verify.mjs` 的词表判据名写死「RPC 可达 + **五源**词表在位」，阈值是 `vsources.length >= 5`。0.5.204 把 skillhub 接成第六源后，这条判据同时犯两个错：**文案是假陈述**（现网已六源），**阈值太松**（skillhub 通路整个坏掉、只回五源，它照样判 PASS）——新接的通路没有任何判据守着。
