@@ -199,6 +199,12 @@ console.log('Test 8: 源码形状锁（淘汰必须真实发生在 get/put 两�
   check('put 仍写盘（不驻留也落盘，盘语义不变）', /const text = JSON\.stringify\(entry\);/.test(body) && /await writeFile\(file, text, "utf8"\)/.test(body), '(无)');
 }
 
+// 末行必须是裸「N passed, M failed」：gate-verdict.mjs 的 summary 正则是
+// /\n(\d+) passed, (\d+) failed…\s*$/，带前缀（本套件首版写成
+// "cache-memory-budget: 30 passed, 0 failed"）不匹配 ⇒ CI 判 NO-SUMMARY 红灯
+// （run 46417046900 实测，本地直跑却全绿——只有走 run-gate 才暴露）。
+// RED 明细必须排在 summary 之前：summary 之后不能再有任何行。
+if (REDS.length) console.log('RED| ' + REDS.join(' | '));
 console.log('');
-console.log(`cache-memory-budget: ${passed} passed, ${failed} failed${REDS.length ? ' | RED: ' + REDS.join(' | ') : ''}`);
+console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed === 0 ? 0 : 1);

@@ -52,6 +52,39 @@
 - **EOL/brace 审计**：`src/sources.js` crlf=1828 纯 CRLF、`test-cache-memory-budget.mjs`
   纯 LF loneLF=190、`test-harvest.mjs` crlf=1394 纯 CRLF、braces 全 0（消毒占位字面未引入）。
 
+
+### CI 首趟被 summary 形状拦（run 46417046900 failure，逐字）
+
+- **红灯逐字**：`[GATE] 89 suites, per-suite timeout 420s` ⇒ `[GATE] test-cache-memory-budget.mjs
+  NO-SUMMARY 0s  (no summary line)` ⇒ `::error::[GATE] publish blocked: 1/89 suites red →
+  test-cache-memory-budget.mjs(NO-SUMMARY)`。**其余 88 套全绿**（harvest 231/0、installed-cache 88/0、
+  panel-tail 198s 101/0、browse-category 36/0）。取日志：`gh run view --log` 走 results-receiver
+  端点 TLS handshake timeout（287 字节错误体）、代理此刻 connectex 拒接 ⇒ `gh run view --log-failed`
+  直连成功（14541 字节）。
+- **根因**：`test/gate-verdict.mjs:26` 的判定正则＝`/\n(\d+) passed, (\d+) failed(?:, (\d+) skipped)?\s*$/`
+  ——**要求 summary 是输出末行且不带任何前缀**。新套件末行写成
+  ``console.log(`cache-memory-budget: ${passed} passed, ${failed} failed…`)``（带套件名前缀）⇒ 不匹配 ⇒
+  `gate-verdict.mjs:41` 走 `if (!counts) return { verdict: 'NO-SUMMARY' }`。**本地 `node test/x.mjs` 全绿
+  不代表过门**：run-gate 用 `spawn(process.execPath, [绝对路径])` 跑同一份码、同一份输出，差异纯在
+  判定正则。一次复现法（不靠猜）：`$env:DSH_GATE_ONLY="test-cache-memory-budget.mjs"; node test/run-gate.mjs`
+  ⇒ 同样 NO-SUMMARY。
+- **修复**：末行改裸形 `console.log(passed + " passed, " + failed + " failed");`，RED 明细行移到
+  summary **之前**。复跑门 ⇒ `[GATE] test-cache-memory-budget.mjs PASS 0s 30 passed, 0 failed`、
+  `1/1 suites green`。
+- **新锁套件 `test/test-gate-summary-shape.mjs`（七判据，纯 LF）**：Test1 锁红灯本体（gateVerdict
+  对裸形判 PASS、对带前缀形判 NO-SUMMARY、本套件 summary 行裸形）；Test2 锁 family 约定——从
+  `pkg.scripts['test:chain']` 取全部 90 套，逐套找「最后一条 summary 行」，判①含 `passed` 的字面量
+  之前不得有非空白前缀（字面量扫描带引号态＋模板串 `${}` 深度跳过）②summary 之后不得有**无条件**打印
+  （`if (…)`／`for (…)`／REDS／failures.length 的红路径输出合法，空行 `console.log("")` 被正则 `\s*$`
+  容忍）；Test3 run-gate 端到端自证（DSH_GATE_ONLY 注入本套件 ⇒ PASS + 1/1 green）。⇒ **7 passed, 0 failed**。
+  判据三处自身错都已修（恒效）：①拿「文件最后一个非注释行」当 summary ⇒ 那是 `process.exit(...)`；
+  ②拿「最后一条 console.log」当 summary ⇒ 三家合法地在 summary 后打 REDS；③按行首硬卡 `console.log(passed`
+  ⇒ 把 `\n` 前导形、模板串形、`failures.length` 计数形共 12 家合法族全判红（实测族谱 9 形）。
+  **教训：形状类锁必须先把被测族的真实多样性枚举出来（sumforms210.mjs 数出 9 形），再决定容许集合，
+  否则锁会误伤自己人；且这类锁的正解是「按 gate-verdict 的同一判定入口自证」，不是「按我以为的写法」。**
+- **挂链**：`hook210b.mjs` ⇒ SEG **89 → 90**（插在 unjudged-exports 之前，DUP=[]），
+  `test-suite-inventory` 复跑 **12/0**；新套件自身经 `DSH_GATE_ONLY` 走门 **PASS**（这次先过门再提交）。
+
 ## 0.5.209 — browse.sh 每一行都带真分类，却被登记成「不提供分类」
 
 - **正身**：`src/sources.js` 的 `searchBrowseSh` 签名里**连 category 入参都没有**，而它的行映射
