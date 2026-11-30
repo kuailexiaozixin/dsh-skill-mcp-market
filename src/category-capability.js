@@ -12,8 +12,17 @@
 //                dev-programming=23695；表外 slug 回 HTTP 400（上游自己校验词表，
 //                所以「带类且行集自证」的声明不会为谎话背书）→ declared
 //   modelscope   分类由本地词表过滤得出（可达集合内实测），服务端不参与 → local-filter
-//   skills.sh    handler 签名里没有 category 入参：逐类调用等于把同一份全目录重取 N 次，
-//                白烧上游 → false
+//   skills.sh    支持分类但理由从严（sk105/sk106/sk107，探针 C:/Users/Public/dsh-scratch/sk101/ 可复跑）：
+//                ① 上游搜索 API 的十四个候选分类参数名（category/categories/tag/tags/topic/…
+//                facetFilters/index）逐一实测全被无视（同 q 同 limit 头部逐位相同），行键
+//                ["id","source","skillId","name","installs"] 里没有任何分类字段， facet 类端点全 404；
+//                ② 页面上确有 8 值精选 topic 轴（react 6 / nextjs 7 / design 16 / mobile 6 /
+//                agent-workflows 20 / databases 15 / testing 5 / marketing 21，合计 96 条，成员数=
+//                单类页内链接数，七种分页参数与 RSC/flight 通路都不多给一条），但 96 条只覆盖
+//                约 2 万条目录的 ~0.5% —— 是策展精选不是全量标注，按 local-filter 逐类筛会让
+//                无标注的 19,900 条在每个 chip 下被静默丢掉（test-category-info-declaration
+//                立的罪形）；③ 逐类调用等于把同一份全目录重取 N 次，白烧上游 ⇒ false
+//                （「有精选轴」≠「有全量分类轴」，chip 口径只能吃全量轴）。
 //   browse.sh    0.5.209 实测改判（sk99/sk99b，探针 C:/Users/Public/dsh-scratch/sk99 可复跑）：
 //                每行自带真 category（479/479 非空、184 个不同值），上游不认 category/tags 参数
 //                （四种带参请求全回同一份 479 行）、也没有词表端点（/api/categories 等 404）；

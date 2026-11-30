@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.213 — ModelScope 泵：上游 TotalCount 谎报时不再把声明值当页数上界（消除静默漏行与假取尽）
+
+- 缺陷（取证 sk108/sk111/sk112/sk113，全部用装机生产码跑）：`pumpModelScopeCatalog` 的页循环把上游声明的 `TotalCount` 取整当页数上界（`needed = min(30, ceil(total/1000))`，取到声明界就标 `done`）。而那个计数会说谎：sk108 实测 `mai` 词普查回 `TotalCount=0`、正文页却真回 1,195 行；sk112 用说谎夹具三形坐实——真 3,000 行而声明 0 时旧码取 1 页即 `done=true`、目录**少 2,000 行**，声明 1,200（真 3,000）时停在 2,000 行、缺 1,000；且两种情形下 `modelScopeCatalogStats.done` 都回 `true`、`modelScopeCoverageNote` 回空串——**对外宣称取尽，内部静默漏行**（调度令第 4 条「拒绝谎报、除恶务尽」的镜像缺陷）。sk110 复测当前真表 136 词：七个 total=0 的子词（ma0/ma3/ma4/ma6/ma7/ma8/ma9）上游复测确为真空结果，今天没有漏行实例——但形状存在就必须堵死。
+- 修法（`src/extra-sources.js` 泵段）：① 声明界算式 `const needed = min(30, ceil(total/1000))` 从泵里**根除**，两处「取到声明界就 done」的早退一并删除；② 收口凭据只剩实测形状——空页或短页（`list.length < 1000`）；越过声明界后多打的那一页上游回空表（sk113 真站实测 cl p11/p12、mar p4、co p22、mai p3 全 HTTP 200 + 空 SkillList），成本一页、换零漏行；③ 新增 `slot.hitWindow` 触硬窗（第 31 页）记号：触顶且还能分裂（depth < MS_SPLIT_MAX_DEPTH）时**绝不写 done**，下一轮由 `overWindow = total > 30000 || slot.hitWindow === true` 判定超窗分裂、换子词视图接着取；④ 已到底深（分无可分）才按「窗口内已取尽」收口，与既有 capped+done 口径一致，不留永久 pending。
+- 面板可见变化：此后遇到上游计数漏报，台词会停在「剩下的还在后台继续取，取到会自动并进结果」而不会直接播「目录已取尽」；取尽后的行数会比旧码多出被静默截断的那部分。
+- TDD：新套件 `test/test-modelscope-total-guard.mjs`（21 判据六组：G1 该取尽取尽／G2 少报不许截断 3,000 行／G3 真短页不误伤／G4 超窗词触顶后分裂并取满窗口／G5 每轮一页也绝不提前收口／G6 源码形状锁——`hitWindow` 在场、`overWindow` 同认两形、触顶分支只给「可再分」留活口、声明界从泵的控制流根除（锁 `const needed` 声明与 `> needed` 比较，不误伤 sk65 历史注释里的字面））。RED 8/13 → GREEN 21/0；变异 mut213 五刀全抓（hitWindow 永不置位 3 红／overWindow 不认触顶 3 红／不分深度直接 done 4 红／pagesDone 即 done 4 红／短页不凭信改只认空页 3 红）且还原逐字节一致。
+- 姊妹锁件零回归：modelscope-partition 42/0、modelscope-tail-chase 31/0、modelscope-stalled-coverage 19/0、modelscope-category-vocab 181/0（2 软跳）、catalog-pump 40/0、warm-budget 17/0、total-pages 48/0、harvest 231/0、panel-tail 101/0、category-info-declaration 30/0、ux-honesty 62/0；CI 门 92⇒93 段。
+- 配套文档（无行为变化）：`src/category-capability.js` 里 skills.sh 维持 `supportsCategory:false`，但补全理由——旧注释只写「handler 无 category 入参」不完备。sk105 坐实上游搜索 API 十四个候选分类参数名全被无视、行里无任何分类字段、facet 端点全 404（Next 站的 catch-all 会把假端点渲染成 200 HTML，判 404 必须看 content-type）；sk106/sk107 又发现上游确有 8 值精选 topic 轴（react 6／nextjs 7／design 16／mobile 6／agent-workflows 20／databases 15／testing 5／marketing 21，合计 96 条；成员＝单类页内链接数，七种分页参数与 RSC/flight 通路都不多给一条），但 96 条只覆盖约 2 万条目录的 ~0.5%，是策展精选不是全量标注——按 local-filter 逐类筛会让 19,900 条无标注行在每个 chip 下静默丢失，正是 `test-category-info-declaration.mjs` 立的罪形 ⇒ **有精选轴 ≠ 有全量分类轴**，chip 口径只能吃全量轴。
+- 本批同时否掉一条候选：sk104 报的「双序并集 12,618／desc 净增 5,618」被 sk108 推翻——六词 default+desc 各 3 页相对真目录的净新增只有 4 行（且都是 0.5.212 追尾腿已补的新品），双序扩集合无收益、不做。恒效教训：扩集合类改动必须先测「相对本地已有集合的净新增」，并集与重叠率会严重高估收益。
+
 ## 0.5.212 — ModelScope 取尽后的「新品追尾腿」：目录不再停在 done
 
 - **正身**：0.5.211 之后目录已整份取尽（真机 `modelScopeCatalogStats` done=true、89,050 行），

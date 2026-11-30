@@ -2216,7 +2216,10 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
       slot.lastAt = Date.now();
     }
     const total = Number(slot.total) || 0;
-    const overWindow = total > MS_PARTITION_PAGE_SIZE * MS_PARTITION_MAX_PAGES;
+    // 0.5.213：分裂的触发不只信上游声明的 total —— sk108/sk112 实测 TotalCount 会谎报
+    // （mai 词普查 0、正文页真回 1,195 行）。声明漏报的词取到触顶（hitWindow）时同样按超窗
+    // 处理：分裂成子词换视图接着取，绝不让「声明的界」把窗口外的行静默截断。
+    const overWindow = total > MS_PARTITION_PAGE_SIZE * MS_PARTITION_MAX_PAGES || slot.hitWindow === true;
     const depth = Number(slot.depth) || 0;
     if (overWindow && slot.split !== true && depth < MS_SPLIT_MAX_DEPTH) {
       // 超窗 ⇒ 母词自己只看得到窗口内那 30,000 行，剩下的交给子词（词+一个字符）继续取。
@@ -2251,11 +2254,16 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
       slot.capped = true;
       slot.nextAt = Date.now() + MS_RETRY_MS;
     }
-    const needed = Math.max(1, Math.min(MS_PARTITION_MAX_PAGES, Math.ceil(Math.max(1, total) / MS_PARTITION_PAGE_SIZE)));
     for (let k = 0; k < pagesPerWord; k += 1) {
       if (slot.split === true ? slot.pagesDone === true : slot.done === true) break;
       if (pages >= maxPagesRound || Date.now() - roundStartedAt >= roundBudgetMs) break;
-      if (Number(slot.page) > needed) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
+      // 0.5.213 触硬窗：还能再分（未到底深）时绝不写 done —— 声明漏报的词正是靠这个记号在
+      // 下一轮被判超窗分裂，换子词视图取窗口外的行。已到底深（分无可分）才按「窗口内已取尽」
+      // 收口，与旧码 capped+done 的既有口径一致，不留永久 pending。
+      if (Number(slot.page) > MS_PARTITION_MAX_PAGES) { slot.hitWindow = true; slot.pagesDone = true; if (slot.split !== true && depth >= MS_SPLIT_MAX_DEPTH) slot.done = true; break; }
+      // 收口凭据只剩实测形状：空页或短页（list < 1,000）。旧写法在此按上游声明的条数早退，
+      // 而声明会谎报（sk108/sk112）⇒ 漏行。越界后多打的那一页上游回空表（sk113 真站实测
+      // cl p11/p12、mar p4、co p22、mai p3 全 HTTP 200 + 空 SkillList），成本一页、换零漏行。
       let res = null;
       try {
         res = await msFetchPage(transport, { query: word, pageNumber: Number(slot.page), pageSize: MS_PARTITION_PAGE_SIZE, timeoutMs: MS_PAGE_FETCH_TIMEOUT_MS });
@@ -2277,7 +2285,6 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
       slot.page = Number(slot.page) + 1;
       slot.lastAt = Date.now();
       if (list.length < MS_PARTITION_PAGE_SIZE) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
-      if (Number(slot.page) > needed) { slot.pagesDone = true; if (slot.split !== true) slot.done = true; break; }
     }
   }
   await msSaveTable(cache, table);
