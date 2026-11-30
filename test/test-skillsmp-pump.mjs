@@ -201,5 +201,62 @@ console.log('Test 10: 生产接线（源码锁）');
   check('泵预算常量在场', /SKILLSMP_PUMP_ROUNDS/.test(srcExt) && /SKILLSMP_PUMP_GAP_MS/.test(srcExt));
 }
 console.log('');
+// 0.5.207 关键词态入泵（第 4 条令 m48493「绝对不能存在提示未取全后就暂停继续取全的情形」）：
+// 用户搜过的词此前根本不入队（:1753 那道 cache && !q 闸门），后台永远不替它续链；现在词与面
+// 同样占席、同样受单飞/续链/中毒复位三条腿约束。取证 sk92/sk92b：游标端点吃 search（filters
+// 回显即服务端生效）、四十跳累积唯一 1920 零重复、无 maxResults 窗、上游不给 totalAll。
+console.log('Test 11: 关键词也是一个席位（入队/键隔离/泵按词续链/单飞）');
+{
+  const q = createSkillsMpDemand();
+  q.note('', 'pdf'); q.note('', 'pdf'); q.note('debugging');
+  check('同一词重复 note 不双份入队，词与面各占一席', q.size() === 2, JSON.stringify(q.peek()));
+  const s1 = q.next(); const s2 = q.next();
+  check('next() 把词带回来（泵才知道要续哪条链）', s1.query === 'pdf' && s2.facet === 'debugging', JSON.stringify([s1, s2]));
+  const q2 = createSkillsMpDemand();
+  q2.note('pdf-tools', 'pdf'); q2.note('pdf-tools', '');
+  check('同面不同词是两个席位（链彼此独立）', q2.size() === 2, JSON.stringify(q2.peek()));
+  const q3 = createSkillsMpDemand();
+  q3.note('', 'pdf'); q3.done('', 'pdf');
+  check('done 按 (面,词) 二元组退场', q3.size() === 0, q3.size());
+}
+{
+  // 泵真推一条关键词链：带 search、不带 category、行数续到 rounds×48
+  const store = mkStore();
+  const fn = mkCursorFn();
+  const r = await warmSkillsMpCatalog(store, { query: 'pdf', fetchJson: fn, rounds: 4, sleep: async () => {} });
+  const u = new URL(fn.reqs[0]);
+  check('关键词链发 search', u.searchParams.get('search') === 'pdf', fn.reqs[0]);
+  check('关键词链不发 category（实测三者同带被上游硬拒）', u.searchParams.get('category') === null, fn.reqs[0]);
+  check('关键词链也发 cursor=start 起链', u.searchParams.get('cursor') === 'start', fn.reqs[0]);
+  check('泵推满 4 跳 = 192 行', r.rows === 192 && fn.reqs.length === 4, r.rows + '/' + fn.reqs.length);
+  // 键隔离：同一 store 上「浏览面」与「词面」各自进度，互不覆盖
+  const fn2 = mkCursorFn();
+  await warmSkillsMpCatalog(store, { facet: 'debugging', fetchJson: fn2, rounds: 2, sleep: async () => {} });
+  const keys = [...store.map.keys()];
+  check('词面与面各占一个进度键（不共用 rows）', keys.length === 2 && keys.some((k) => /:q:pdf$/.test(k)) && keys.some((k) => !/:q:/.test(k)), keys.join(' | '));
+  const qkey = keys.find((k) => /:q:pdf$/.test(k));
+  check('词面进度独立续到 192 行（没被浏览面 96 行盖掉）', store.map.get(qkey).rows.length === 192, store.map.get(qkey).rows.length);
+  // 单飞：同一个词并发两条请求只许打一条链
+  const fn3 = mkCursorFn();
+  const before = fn3.reqs.length;
+  const [a, b] = await Promise.all([
+    warmSkillsMpCatalog(store, { query: 'pdf', fetchJson: fn3, rounds: 3, sleep: async () => {} }),
+    warmSkillsMpCatalog(store, { query: 'pdf', fetchJson: fn3, rounds: 3, sleep: async () => {} }),
+  ]);
+  check('同一词并发只跑一条链（joined 语义对词同样生效）', fn3.reqs.length - before === 3 && (a.joined === true || b.joined === true), (fn3.reqs.length - before) + '/' + a.joined + '/' + b.joined);
+}
+{
+  // 翻页驱动的词也要能被泵接上（队列轮转 → 该词续链，不是只推分类面）
+  const store = mkStore();
+  const fn = mkCursorFn();
+  const queue = createSkillsMpDemand();
+  queue.note('', 'pdf');
+  const seen = [];
+  await skillsMpPumpLoop(store, { queue, rounds: 2, maxRounds: 1, sleep: async () => {}, fetchJson: fn, onRound: (f) => seen.push(f) });
+  check('一轮泵就把该词的链推进（不是空转）', fn.reqs.length === 2 && fn.reqs.every((x) => new URL(x).searchParams.get('search') === 'pdf'), fn.reqs.length);
+  check('取到的行落在那个词的进度键上', [...store.map.keys()].some((k) => /:q:pdf$/.test(k) && store.map.get(k).rows.length === 96), JSON.stringify([...store.map.keys()]));
+}
+
+console.log('');
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

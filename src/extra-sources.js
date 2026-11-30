@@ -1441,13 +1441,25 @@ function skillsMpItemOf(raw, catSlug) {
 }
 
 /**
- * 顺着上游 nextCursor 把「一面分类目录」往本地攒。返回 probed（是否真取到过一包响应）、legacy
+ * 顺着上游 nextCursor 把「一面目录」往本地攒。返回 probed（是否真取到过一包响应）、legacy
  * （上游这一包不带游标 ⇒ 整条通路退回页码口径）、lastData（legacy 时那包响应，供调用方就地复用，
  * 不许为同一页再打第二次）。state.rows 按 id 去重：实测同一游标重复取回的是同一批行，而链上零重复。
+ *
+ * 0.5.207 起这条链也服务「带关键词」的搜索态（query 非空时作为服务端 search 发出，且不得再带
+ * category——sk92b B2 腿实测 search+category+cursor 三者同带被上游硬拒两次）。此前链只服务浏览/
+ * 分类两面，关键词态被 `cache && !q` 那道闸门挡在外面，只能走那条被上游钳死「只许浏览前 1000 条」
+ * 的页码通路（sk89b：page≥21 恒回同一批 40 行）＝有通路不走。取证 sk92/sk92b（真上游）：
+ *   A/E 腿 cursor 端点吃 search（filters 回显 {"search":"pdf","matchingStrategy":"all"}，48/48 命中）；
+ *   C 腿 游标态 pagination 无 maxResults/无 isCapped ⇒ 页码那个 1000 窗在游标态不存在；
+ *   G 腿 四十跳累积唯一 1920、零重复、上游不给 totalAll（其自报 total 是「已扫过+1」的移动下界）；
+ *   F 腿 同词两趟各三跳逐位相同 ⇒ 链是稳定序列，按 index 切片可靠。
+ * 链按 (facet, sort, query) 各自记账，互不污染进度。
  */
-async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, options, rounds = SKILLSMP_CHAIN_ROUNDS) {
+async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, options, rounds = SKILLSMP_CHAIN_ROUNDS, query = "") {
+  const needle = String(query || "").trim();
   const chain = async (f) => {
-    const catKey = `${SKILLSMP_CATALOG_KEY}${f || "any"}${sort ? ":" + sort : ""}`;
+    // 关键词态不带 facet（上游会拒），键里也不叠 facet 后缀。
+    const catKey = `${SKILLSMP_CATALOG_KEY}${needle ? "any" : f || "any"}${sort ? ":" + sort : ""}${needle ? ":q:" + needle : ""}`;
     let state = await cache.get(catKey, SKILLSMP_PROGRESS_TTL);
     if (!state || !Array.isArray(state.rows)) state = { rows: [], cursor: null, done: false, totalAll: 0 };
     // 中毒终态自愈（sk31/sk32 真机实证）：0.5.188 的局部 replaying bug 把「追赶页整页重复」
@@ -1472,7 +1484,10 @@ async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, option
       try {
         // 起链发 cursor=start 且不带 page（实测 page+cursor 同带被上游拒）。
         const sp = new URLSearchParams({ limit: String(SKILLSMP_MAX_LIMIT), cursor: String(state.cursor || "start") });
-        if (f) sp.set("category", f);
+        // 关键词态（0.5.207）：search 交给上游（sk92 E 腿 filters 回显即服务端真生效），此时绝不能
+        // 再带 category——sk92b B2 腿实测 search+category+cursor 三者同带两次全被上游硬拒。
+        if (needle) sp.set("search", needle);
+        else if (f) sp.set("category", f);
         if (sort === "stars") sp.set("sortBy", "stars");
         else if (sort === "updated") sp.set("sortBy", "recent");
         data = await fetchJson(`https://skillsmp.com/api/skills?${sp.toString()}`, options);
@@ -1544,23 +1559,29 @@ const defaultSleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); i
  * 需求队列：用户翻过哪面、词表里有哪面，哪面就排队等补。note 去重（同一面不双份）；
  * next 取队首并放回队尾（轮转，一面卡住不会饿死其余面）；done 退场（取满/上游明说到底）。
  * 空串 facet ＝ 全库面，同样占一个席位。
+ *
+ * 0.5.207 起队列也吃关键词（第二参）：用户搜过哪个词，后台泵就按这个词续链取全（第 4 条令
+ * m48493——「绝对不能存在提示未取全后就暂停继续取全的情形」）。席位键是 facet+query 二元组；
+ * query 省略 ⇒ 视为浏览/分类面（与旧单参调用逐字兼容）。
  */
 export function createSkillsMpDemand() {
   const order = [];
   const norm = (f) => String(f == null ? "" : f).trim().toLowerCase();
+  const normQ = (qq) => String(qq == null ? "" : qq).trim();
+  const seat = (f, qq) => `${norm(f)}\u0000${normQ(qq)}`;
   return {
-    note(f) { const facet = norm(f); if (!order.includes(facet)) order.push(facet); },
-    next() { if (!order.length) return null; const facet = order.shift(); order.push(facet); return { facet }; },
-    done(f) { const i = order.indexOf(norm(f)); if (i >= 0) order.splice(i, 1); },
-    peek() { return order.slice(); },
+    note(f, qq) { const k = seat(f, qq); if (!order.includes(k)) order.push(k); },
+    next() { if (!order.length) return null; const k = order.shift(); order.push(k); const [facet, query] = k.split("\u0000"); return { facet, query }; },
+    done(f, qq) { const i = order.indexOf(seat(f, qq)); if (i >= 0) order.splice(i, 1); },
+    peek() { return order.map((k) => k.split("\u0000")[0]); },
     size() { return order.length; },
   };
 }
 
 const skillsMpDemandQueue = createSkillsMpDemand();
 
-/** searchSkillsMp 翻到哪面就把哪面记进需求队列（后台泵因此知道用户在意什么）。 */
-export function noteSkillsMpDemand(facet) { skillsMpDemandQueue.note(facet); }
+/** searchSkillsMp 翻到哪面/搜过哪个词就把哪面记进需求队列（后台泵因此知道用户在意什么）。 */
+export function noteSkillsMpDemand(facet, query) { skillsMpDemandQueue.note(facet, query); }
 
 /**
  * 推一面的一轮链：need=Infinity，预算只由 rounds 定；链实现复用 extendSkillsMpCatalog
@@ -1570,9 +1591,11 @@ export function noteSkillsMpDemand(facet) { skillsMpDemandQueue.note(facet); }
 export async function warmSkillsMpCatalog(store, options = {}) {
   const facet = String(options.facet || "").trim().toLowerCase();
   const sort = String(options.sort || "").trim().toLowerCase();
+  const needle = String(options.query || "").trim();
   const fetchJson = options.fetchJson || getJsonEscalating;
   const rounds = Math.max(1, Number(options.rounds) || SKILLSMP_PUMP_ROUNDS);
-  const key = `${SKILLSMP_CATALOG_KEY}${facet || "any"}${sort ? ":" + sort : ""}`;
+  // 键算法必须与链内 catKey 逐字一致，否则单飞表与落盘进度错位（两条链打同一面）。
+  const key = `${SKILLSMP_CATALOG_KEY}${needle ? "any" : facet || "any"}${sort ? ":" + sort : ""}${needle ? ":q:" + needle : ""}`;
   const running = SKILLSMP_PUMP_FLIGHTS.get(key);
   if (running) {
     const st = await running;
@@ -1583,7 +1606,7 @@ export async function warmSkillsMpCatalog(store, options = {}) {
       headers: { referer: "https://skillsmp.com/" },
       timeoutMs: 20000,
       pythonFirst: true,
-    }, rounds);
+    }, rounds, needle);
     return r.state;
   })();
   SKILLSMP_PUMP_FLIGHTS.set(key, flight);
@@ -1615,8 +1638,8 @@ export async function skillsMpPumpLoop(store, options = {}) {
     const item = queue.next();
     if (!item) break;
     try {
-      const r = await warmSkillsMpCatalog(store, { facet: item.facet, fetchJson: options.fetchJson, rounds });
-      if (r && r.done) queue.done(item.facet);
+      const r = await warmSkillsMpCatalog(store, { facet: item.facet, query: item.query, fetchJson: options.fetchJson, rounds });
+      if (r && r.done) queue.done(item.facet, item.query);
     } catch {
       // 瞬时失败：不标 done，队列轮转稍后再接；死游标/中毒态由链内三条腿自愈。
     }
@@ -1669,18 +1692,29 @@ export function startSkillsMpPump(store, options = {}) {
  * 没泵推过 ⇒ 只能说「翻页会继续往后取」，不许凭空谎称后台在跑。
  */
 const SKILLSMP_PUMP_FRESH_MS = 2 * SKILLSMP_PUMP_GAP_MS;
-function skillsMpProgressHint(all, taken, done, pumpedAt, now = Date.now) {
+function skillsMpProgressHint(all, taken, done, pumpedAt, now = Date.now, query = "") {
   const at = Number(typeof now === "function" ? now() : now) || Date.now();
+  const fresh = Boolean(pumpedAt) && at - Number(pumpedAt) <= SKILLSMP_PUMP_FRESH_MS;
+  const q = String(query || "").trim();
+  if (q) {
+    // 0.5.207 搜索态（用户 m48465 点名「什么叫已经翻到末尾」：那句是人话不了的行话）。搜索链上
+    // 游标态上游一律不给 totalAll（sk92b G 腿四十跳仍无该字段），所以没有「共多少条」可报，
+    // 只能报已取到的条数 + 还在取这件事本身。到底只在上游明说没有后继游标时成立。
+    if (done) return `skillsmp 说「${q}」这一面没有更多了，已按顺序取到 ${taken} 条`;
+    return fresh
+      ? `skillsmp「${q}」已按顺序取到 ${taken} 条，后台正在继续取，翻页会接着给你更靠后的`
+      : `skillsmp「${q}」已按顺序取到 ${taken} 条，接着翻页会继续往后取，直到这一面取完`;
+  }
   if (all <= 0) {
     // 上游没自报 totalAll（实测 language=zh 与纯浏览态不给该字段）：没有「共多少」可报，
     // 只能报已取到的条数；泵推过与否同样决定后半句。
-    return pumpedAt && at - Number(pumpedAt) <= SKILLSMP_PUMP_FRESH_MS
+    return fresh
       ? `skillsmp 这个分类已按顺序取到 ${taken} 条，后台正在继续补取`
       : `skillsmp 这个分类已按顺序取到 ${taken} 条，接着翻页会继续往后取`;
   }
   if (done && taken >= all) return `skillsmp 这个分类已全部取回 ${all} 条`;
-  if (done) return `skillsmp 这一面上游没有更多了（到这就没有后继了），已取到 ${taken} 条，该分类自报共 ${all} 条`;
-  if (pumpedAt && at - Number(pumpedAt) <= SKILLSMP_PUMP_FRESH_MS)
+  if (done) return `skillsmp 这个分类上游没有更多了（到这就没有后继了），已取到 ${taken} 条，该分类自报共 ${all} 条`;
+  if (fresh)
     return `skillsmp 这个分类共有 ${all} 条，后台正在继续补取，已取到前 ${taken} 条`;
   return `skillsmp 这个分类共有 ${all} 条，正按顺序取回，已取到前 ${taken} 条；接着翻页会继续往后取，直到 ${all} 条取完`;
 }
@@ -1711,16 +1745,16 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
     pythonFirst: true,
   };
   const refusedNote = `skillsmp 没有「${facet}」这个分类，已按全部分类显示这一页`;
-  // 有缓存且没有关键词 ⇒ 先试顺序游标目录（分类/浏览态取全，见上方取证）。没缓存（旧调用方、
-  // 单测直接注入 fetchJson 的页码形状）照旧走下面那条页码通路，一字不改。
+  // 有缓存 ⇒ 先试顺序游标取全链（浏览/分类态自 0.5.190，关键词态自 0.5.207——见上方取证）。
+  // 没缓存（旧调用方、单测直接注入 fetchJson 的页码形状）照旧走下面那条页码通路，一字不改。
   let seedData = null;
   let seedUsed = facet;
   let seedRefused = false;
-  if (cache && !q) {
-    // 翻到哪面就把哪面记进后台补链队列（0.5.190，m41100 令：目录进度不能只靠翻页驱动，
-    // 但用户翻过的面优先补——泵按这个队列轮转推进）。
-    noteSkillsMpDemand(facet);
-    const cat = await extendSkillsMpCatalog(cache, size * p, facet, sort, fetchJson, options);
+  if (cache) {
+    // 翻到哪面/搜过哪个词就把哪面记进后台补链队列（0.5.190，m41100 令：目录进度不能只靠翻页
+    // 驱动，但用户翻过的面优先补——泵按这个队列轮转推进；0.5.207 起关键词同样入队持续取全）。
+    noteSkillsMpDemand(facet, q);
+    const cat = await extendSkillsMpCatalog(cache, size * p, facet, sort, fetchJson, options, SKILLSMP_CHAIN_ROUNDS, q);
     // 只要上游没退回页码形状就用目录切片——包括「本地目录已攒够、这一轮根本不需要再链」的深页
     // （真机 0.5.188 首测第 22 页就撞在这里：链没跑 ⇒ probed=false ⇒ 误落页码通路，
     // 上游把 page=22 钳回第 20 页，把已经破掉的「只剩 480 窗口」旧 hint 又报了一遍）。
@@ -1732,16 +1766,17 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
       const payload = {
         source: "skillsmp",
         items: citems,
-        // total 报上游自报的整面目录数（chip 与 hint 同源）；上游没给 totalAll 才退回已取到的条数。
-        total: all > 0 ? all : crows.length,
-        // 取全链没有「窗口」这个概念：没到底就一直有下一页。
+        // total 报上游自报的整面目录数（chip 与 hint 同源）；搜索态上游不给 totalAll（sk92b G 腿
+        // 四十跳仍无该字段，其自报 total 是「已扫过+1」的移动下界）⇒ 只报已取到的条数，不冒充总数。
+        total: all > 0 && !q ? all : crows.length,
+        // 取全链没有「窗口」这个概念：没到底就一直有下一页（旧页码通路那道 1000 窗在游标态不存在）。
         hasMore: done ? p * size < crows.length : true,
         totalPages: undefined,
-        serverFacet: facet !== "" && !cat.facetRefused,
+        serverFacet: facet !== "" && !q && !cat.facetRefused,
         facetUsed: cat.facetUsed,
         windowed: false,
         catalogProgressive: true,
-        hint: cat.facetRefused ? refusedNote : skillsMpProgressHint(all, crows.length, done, cat.state.pumpedAt),
+        hint: cat.facetRefused ? refusedNote : skillsMpProgressHint(all, crows.length, done, cat.state.pumpedAt, Date.now, q),
       };
       // 空页不落页缓存：一次上游抖动不该把这页钉死十分钟（与下面 legacy 通路同一口径）。
       if (citems.length) await cache.put(key, payload);
