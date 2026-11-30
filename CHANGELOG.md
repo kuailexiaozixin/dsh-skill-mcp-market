@@ -82,6 +82,21 @@
   ⇒ 把 `\n` 前导形、模板串形、`failures.length` 计数形共 12 家合法族全判红（实测族谱 9 形）。
   **教训：形状类锁必须先把被测族的真实多样性枚举出来（sumforms210.mjs 数出 9 形），再决定容许集合，
   否则锁会误伤自己人；且这类锁的正解是「按 gate-verdict 的同一判定入口自证」，不是「按我以为的写法」。**
+- **第二趟（run 46423659669）又红两条，都不是生产缺陷**：
+  ① `test-cache-memory-budget.mjs FAIL 28 passed, 2 failed`，逐字红形
+  `FAIL 过期 get 交 undefined（前提） :: {"p":"bbbb…"}`——判据用 `ttlMs = 0` 表示「必然过期」，
+  而盘腿的比较是 `Date.now() - stored.at > ttlMs`：**put 与 get 落在同一毫秒时差值恰为 0，
+  判不过期、把值当新鲜返回**。本地跑得慢跨了毫秒所以绿，CI 机器快就红＝时间竞态，不是淘汰逻辑错。
+  修＝改 `ttl = -1`（任何时钟差值含 0 都稳定判过期），并在全仓 grep 出同类写法（只有这一处判「必然过期」
+  用 0；`test-installed-cache.mjs:262` 的 `>= 0` 是变异桩不算）。
+  ② `test-gate-summary-shape.mjs FAIL run-gate 判本套件 PASS :: [GATE] test-cache-memory-budget.mjs FAIL …`
+  ——Test 3 原本借别家套件（红灯本体）的绿来佐证门能解析 summary，于是 ①的红级联成我的红，
+  一条根因报两条。修＝Test 3 拆两半：**自证**用本套件自己走门（PASS + 1/1 green），
+  **因果锁**只判「门能解析该套件的 summary（PASS 或 FAIL 带条数、且不再 NO-SUMMARY）」而不判绿；
+  并加 `DSH_SUMSHAPE_CHILD=1` 递归护栏（本套件自己也在门里，门跑我时不得再往下 spawn）。
+  ⇒ 本地复跑 budget **30/0**、gate-summary-shape **8/0**。
+  **恒效教训：判「必然过期」不许用 ttl=0（同毫秒差值为 0）；判据不许借别家套件的绿自证——
+  级联红会把一条根因报成两条，归因反而更难。**
 - **挂链**：`hook210b.mjs` ⇒ SEG **89 → 90**（插在 unjudged-exports 之前，DUP=[]），
   `test-suite-inventory` 复跑 **12/0**；新套件自身经 `DSH_GATE_ONLY` 走门 **PASS**（这次先过门再提交）。
 

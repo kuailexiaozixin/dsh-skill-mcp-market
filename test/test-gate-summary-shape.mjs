@@ -107,16 +107,32 @@ console.log('Test 2: test:chain 上每套的 summary 行形状（family 约定�
 }
 
 console.log('');
-console.log('Test 3: run-gate 端到端自证（DSH_GATE_ONLY 注入本批红灯样本）');
+console.log('Test 3: run-gate 端到端自证（DSH_GATE_ONLY 注入本套件）');
 {
-  const env = { ...process.env, DSH_GATE_ONLY: 'test-cache-memory-budget.mjs' };
-  try {
-    const out = execFileSync(process.execPath, [path.resolve(import.meta.dirname, 'run-gate.mjs')], { encoding: 'utf8', env });
-    check('run-gate 判本套件 PASS', /\[GATE\] test-cache-memory-budget\.mjs\s+PASS/.test(out), out.split(/\r?\n/).filter((l) => /cache-memory/.test(l)).join(' | ').slice(0, 200));
-    check('1/1 green', /1\/1 suites green/.test(out), out.split(/\r?\n/).slice(-4).join(' | '));
-  } catch (e) {
-    const out = String(e.stdout || '') + String(e.stderr || '');
-    check('run-gate 判本套件 PASS', /\[GATE\] test-cache-memory-budget\.mjs\s+PASS/.test(out), out.split(/\r?\n/).filter((l) => /cache-memory|green|RED/.test(l)).join(' | ').slice(0, 300));
+  // 递归护栏：本套件自己就是门里的一员，门跑我时不能再往下 spawn。
+  const insideGate = process.env.DSH_SUMSHAPE_CHILD === '1';
+  const gate = (only) => {
+    const env = { ...process.env, DSH_GATE_ONLY: only, DSH_SUMSHAPE_CHILD: '1' };
+    try {
+      return { out: execFileSync(process.execPath, [path.resolve(import.meta.dirname, 'run-gate.mjs')], { encoding: 'utf8', env }), code: 0 };
+    } catch (e) {
+      return { out: String(e.stdout || '') + String(e.stderr || ''), code: Number(e.status || 1) };
+    }
+  };
+  if (insideGate) {
+    check('子进程（门内）不再 spawn 第二层门', true, 'guarded');
+  } else {
+    // 自证＝门必须认我这份输出（本套件的 summary 形状）。不依赖别家套件的绿。
+    const self = gate('test-gate-summary-shape.mjs');
+    check('run-gate 判本套件 PASS', /\[GATE\] test-gate-summary-shape\.mjs\s+PASS/.test(self.out), self.out.split(/\r?\n/).filter((l) => /gate-summary/.test(l)).join(' | ').slice(0, 200));
+    check('1/1 green', /1\/1 suites green/.test(self.out), self.out.split(/\r?\n/).slice(-4).join(' | '));
+
+    // 红灯本体（run 46417046900）的因果锁：门必须能解析 test-cache-memory-budget 的
+    // summary 行。这里只判「解析出来了（PASS 或 FAIL 带条数）」，不判绿——否则别家套件
+    // 的无关红会级联成两条红，把归因搅浑（CI run 46423659669 正是这样多报一条）。
+    const other = gate('test-cache-memory-budget.mjs');
+    const parsed = /\[GATE\] test-cache-memory-budget\.mjs\s+(?:PASS|FAIL)\s+\d+s\s+\d+ passed, \d+ failed/.test(other.out);
+    check('run-gate 能解析红灯套件的 summary（不再 NO-SUMMARY）', parsed && !/NO-SUMMARY/.test(other.out), other.out.split(/\r?\n/).filter((l) => /cache-memory/.test(l)).join(' | ').slice(0, 240));
   }
 }
 

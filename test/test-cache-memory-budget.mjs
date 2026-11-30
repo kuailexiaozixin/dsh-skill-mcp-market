@@ -146,7 +146,12 @@ await (async () => {
   const c = makeCache(dir, { retainBytes: one * 2 + 8, entryBytes: 100000 });
   await c.put('a1', { p: 'a'.repeat(110) });
   await c.put('a2', { p: 'b'.repeat(110) });
-  const gone = await c.get('a2', 0); // 过期的是最新那条：腾位后预算应只剩 a1
+  const gone = await c.get('a2', -1); // 过期的是最新那条：腾位后预算应只剩 a1
+  // 恒效：判「必然过期」不能用 ttl=0。CI run 46423659669 逐字红形＝
+  // `FAIL 过期 get 交 undefined（前提） :: {"p":"bbbb…"}`——put 与 get 落在同一毫秒时
+  // 盘腿的 `Date.now() - stored.at > 0` 为 false（差值恰为 0），值被当成仍新鲜返回。
+  // 本地跑得慢跨了毫秒所以绿，这是时间竞态不是生产缺陷。ttl=-1 让两条腿在任何
+  // 时钟差值（含 0）下都稳定判过期。
   check('过期 get 交 undefined（前提）', gone === undefined, JSON.stringify(gone));
   await c.put('a3', { p: 'c'.repeat(110) });
   for (const k of ['a1', 'a2', 'a3']) drop(fileFor(dir, k));
