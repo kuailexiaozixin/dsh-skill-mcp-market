@@ -1284,6 +1284,12 @@ const SKILLSMP_TTL = 10 * 60 * 1000;
 // 所以取证必须走 getJsonEscalating/python 传输。旧实现钳到 50 = 每页宽 48~50 的请求都会被拒。
 const SKILLSMP_MAX_LIMIT = 48;
 const SKILLSMP_UNBOUNDED_NOTE = "skillsmp 没有给出总数，先显示这一页；继续翻页或换个关键词都能看到更多";
+// 0.5.206 两条收口话术（取证 sk86/sk87/sk89b，日志 C:\Users\Public\dsh-scratch\sk86\sk86.log、
+// sk87\sk87.log、sk89\sk89b.log；形状见 test-skillsmp-search Test 30 上方注释）。
+// 两句都不许出现「继续翻页/看到更多」——上游此刻已自报 hasNext:false；也不许出现任何数字：
+// 死区里那个 total=1000 是会随页码移动的窗口深度（:96/:113 的既有口径），不是命中总数。
+const SKILLSMP_DEAD_END_NOTE = "skillsmp 这一面已经翻到末尾，再往后每一页返回的都是同一批结果；它不报命中总数，所以一共多少条说不准";
+const SKILLSMP_END_NOTE = "skillsmp 说这一面没有更多了，后面没有下一页；它没报命中总数，别处还有多少条说不准";
 // 0.5.188 顺序游标目录（用户 m40394 点名「480 取不全必须解决」）。取证见 test-skillsmp-search Test 16–21
 // 与探针日志 sk20/22/23/24/25b/26/27.log：
 //   · /api/skills?category=<slug>&limit=48&cursor=start 回 pagination{cursorPagination:true, nextCursor,
@@ -1805,6 +1811,14 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
       totalPages = depth;
       if (pg.hasNext === false) hasMore = false;
       hint = `skillsmp 这个分类共有 ${upstreamAll} 条，上游只让浏览前 ${window} 条（约 ${depth} 页），剩下的没有翻页入口；换关键词能搜到别的结果，但那样就不按这个分类筛了`;
+    } else if (pg.hasNext === false && !Number.isFinite(upstreamAll)) {
+      // 0.5.206 死区（sk89b 逐字形状：hasNext:false + 无 totalAll）。分两形：
+      //   · maxResults 在场（搜索态真死区，window>0）：前面 1..N 页那句「继续翻页能看到更多」
+      //     在这里已经变成假话（第 22 页起每页都是同一批 40 行，sk87 定量 22 页起零新增），
+      //     必须收口说清「翻到末尾、再往后是同一批」，而不是沉默停手（旧码两个分支都不进
+      //     ＝hint 根本不赋值＝sk86 实测 hint=""）。窗口深度照旧不冒充总数。
+      //   · maxResults 不在场：同一条「承诺翻页」的反话更直白，收口句同源不同措辞。
+      hint = window > 0 ? SKILLSMP_DEAD_END_NOTE : SKILLSMP_END_NOTE;
     } else if (window === 0) {
       // 只有「连窗口多大都不知道」才需要那句话。窗口自报过 maxResults 时不再对用户念
       // 科普（用户 2026-11-23 点名那条说明已失效）：总数与页数照旧留未知（上面不赋

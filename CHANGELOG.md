@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.206 — skillsmp 搜索态翻到死区不再沉默（也不再反话承诺翻页）
+
+- **缺陷**（两条话术缺陷，同一段代码 `src/extra-sources.js` 的 windowed 分支）：①**死区沉默**——真上游 `skillsmp` 搜索态把窗口钳在第 21 页（sk89b 逐字凭据：page=21 起 pagination 恒为 `{"limit":48,"total":1000,"totalPages":21,"hasNext":false,"isCapped":true,"maxResults":1000,"totalIsExact":false}`，page=22/30/60/200 与它逐字相同），这个形状既没有 `totalAll` 又不是 `maxResults` 缺位 ⇒ 两个赋 hint 的分支都不进 ⇒ **hint 根本不赋值**。sk86 实测第 30/50/80/120 页 `hint=""`：面板上翻页按钮消失、一个字都不解释，而前面十几页一直在说「继续翻页…都能看到更多」。②**反话**——`hasNext:false` 且上游没回 `maxResults` 时（既有夹具的形状）走 `window === 0` 分支照抄 `SKILLSMP_UNBOUNDED_NOTE`＝**明知没有下一页，还承诺「继续翻页能看到更多」**。
+- **取证**：sk86（生产码直引、八页采样）坐实沉默形状；sk87（32 页连翻）定量死区——首次零新增页=22、名义 1352 行只有 683 唯一；sk89 首版裸 fetch 撞 Cloudflare 挑战页（`Unexpected token '<'`）⇒ 改走生产 `getJsonEscalating` 才拿到真上游；sk89b 拿到上游原始 pagination（正身凭据）；sk90 试「一次取整窗」的 0.5.202 修法 ⇒ limit=200/500/1000/2000 全被上游拒（读实 `:1282-1285` 注释：搜索态 limit 上限就是 48、page 与 cursor 不可同带）⇒ **跨页重行属上游能力所限，记依赖边界不改码**，本版只修话术。
+- **修复**：`SKILLSMP_UNBOUNDED_NOTE` 之后新增两个常量 `SKILLSMP_DEAD_END_NOTE`（窗口钳死、后面是重放）与 `SKILLSMP_END_NOTE`（上游说没有下一页），并在 windowed 支里插在 `} else if (window === 0) {` **之前**加一支 `pg.hasNext === false && !Number.isFinite(upstreamAll)` ⇒ 按 `window` 有无取其一。两句均零数字、零「继续翻页」承诺；**不赋 total/totalPages**（窗口深度不冒充总数，总数未知就说未知）；`facetRefused` 的覆盖仍排在其后（优先级不破）。
+- **TDD**：`test/test-skillsmp-search.mjs` 新增 Test 30 十五条（死区不得沉默 / 要讲清「末尾·重放·没有更多」/ 不得再承诺翻页 / hasMore 仍 false / total 与 totalPages 仍 undefined / windowed 仍声明 / 无 maxResults 形也不得出现翻页承诺 / 该形仍给说明 / 说明零数字 / 守门 hasNext=true 的出路句不误伤 / browse 窗口态 :110 口径不破 / `refusedNote` 顺序锁 / 带 totalAll 的窗口末页那条话术不破 / 死区分支存在且排在 `window === 0` 之前）。RED **160 passed, 5 failed**（红形含 `hint=undefined` 两条、旧承诺句原文一条、`iDead=-1` 两条）⇒ GREEN **165 passed, 0 failed**（基线 150 + 十五条）。判据自身一错已修：初版用 `fetchJson` throw 模拟 facet 被拒会崩全套——facet 拒绝实际由 **filters 回显**判定，改成源码顺序锁不重跑夹具。
+- **真上游复验**：`sk91`（cache:null 每腿现打上游、pageSize=48）⇒ P1–P20 每页 48 行、累积唯一=1000；**P21 rows=40、hasMore=false、hint 逐字＝新死区收口句**；三问自证＝仍承诺翻页 NO、沉默 NO、冒充总数 NO。本轮 P1–P20 零重行（sk87 的 ≈50% 重叠未再现 ⇒ 重叠是负载相关、非稳定分片，只作观测事实，不进判据）。
+- **姊妹件**：test-skillsmp-search 165/0、test-harvest 230/0、test-ux-honesty 62/0、test-total-pages 48/0、test-search-fanout-latency 211/0、test-panel-harvest 81/0、test-skillsmp-category-vocab 71/0、test-skillsmp-pump 35/0、test-suite-inventory 12/0、test-temp-hygiene 7/0、test-anchor-lib 44/0、test-dead-exports 69/0、test-unjudged-exports 118/0、test-paging-verdict 60/0、test-clawhub-quality 97/0。
+- **改动面**：`src/extra-sources.js` +14/−0、`test/test-skillsmp-search.mjs` +62/−0。EOL 审计：src crlf=2756 loneLF=0、测试文件纯 LF（loneLF=744），双花括号占位符两处命中经 `git show HEAD:` 核实为既有缓存键字面、本批零新增（本段自身也不写那个字面，否则正中被拦的判据）。
+- **教训（恒效）**：**上游显式说「没有下一页」时，任何「继续翻页还能看到更多」的句子都成了反话**——收口话术必须按 `hasNext===false` 单独走一支；同时**沉默也是不诚实**（面板按钮消失却不解释），要么给终点、要么给出路，不能两头空。
+
 ## 0.5.205 — 词表在位判据改名单制（第六源缺席不再蒙绿）
 
 - **缺陷**：`test/live-verify.mjs` 的词表判据名写死「RPC 可达 + **五源**词表在位」，阈值是 `vsources.length >= 5`。0.5.204 把 skillhub 接成第六源后，这条判据同时犯两个错：**文案是假陈述**（现网已六源），**阈值太松**（skillhub 通路整个坏掉、只回五源，它照样判 PASS）——新接的通路没有任何判据守着。

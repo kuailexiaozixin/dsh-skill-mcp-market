@@ -678,5 +678,67 @@ console.log('Test 29: 上游说到底但行数没到 totalAll ⇒ 两个数都�
 }
 
 console.log('');
+// 0.5.206 正身（两条，都以真上游逐字坐实；探针 sk86/sk87/sk89b，日志
+// C:\Users\Public\dsh-scratch\sk86\sk86.log、sk87\sk87.log、sk89\sk89b.log）：
+//   死区形状（sk89b 逐字，page=21 起、page 22/30/60/200 与它一模一样）：
+//     {"page":21,"limit":48,"total":1000,"totalPages":21,"hasNext":false,"hasPrev":true,
+//      "totalIsExact":false,"isCapped":true,"maxResults":1000}      ← 没有 totalAll
+//   现文 :1794-1814 的 windowed 支里：`Number.isFinite(upstreamAll)` 不进（无 totalAll）、
+//   `window === 0` 也不进（maxResults=1000）⇒ **hint 根本不赋值**＝sk86 实测 page=30/50/80/120
+//   的 hint="" 空串。面板看到的是「翻页按钮消失、一个字都没解释」，而前面 1–20 页那句
+//   「继续翻页…都能看到更多」在这一刻已经变成假话（第 22 页起每页都是同一批 40 行）。
+//   第二条更直白：上游明说 hasNext:false（没有任何下一页）时，:1808 `window === 0` 那条
+//   还是照抄 UNBOUNDED_NOTE＝对着用户承诺「继续翻页能看到更多」——这是反话，不是未知。
+console.log('Test 30: 上游自报没有下一页时不得沉默停手，更不得反过来承诺还能翻页');
+{
+  // ① 真上游死区形状（sk89b 逐字）
+  const dead = { page: 21, limit: 48, total: 1000, totalPages: 21, hasNext: false, hasPrev: true, totalIsExact: false, isCapped: true, maxResults: 1000 };
+  const rDead = await searchSkillsMp({ query: 'pdf', page: 21, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, dead) });
+  console.log('   实测(死区 page=21): hasMore=' + String(rDead.hasMore) + ' total=' + String(rDead.total) + ' hint=' + String(rDead.hint));
+  check('死区不得沉默（必须有收口说明）', typeof rDead.hint === 'string' && rDead.hint.length > 0, 'hint=' + String(rDead.hint));
+  check('死区说明要讲清「翻到末尾/再往后是重放」', /末尾|重放|同一批|没有更多/.test(String(rDead.hint)), String(rDead.hint));
+  check('死区说明不得再承诺继续翻页', String(rDead.hint).indexOf('继续翻页') === -1 && String(rDead.hint).indexOf('看到更多') === -1, String(rDead.hint));
+  check('死区 hasMore 仍是 false（不骗用户去点空页）', rDead.hasMore === false, String(rDead.hasMore));
+  // 撞窗口的数字只允许引用上游自报的 maxResults，绝不许把它冒充成目录总数
+  check('死区仍不得把窗口深度当总数上报', rDead.total === undefined && rDead.totalPages === undefined, String(rDead.total) + '/' + String(rDead.totalPages));
+  check('死区仍声明 windowed（窗口事实照旧透出）', rDead.windowed === true, String(rDead.windowed));
+
+  // ② 上游说到底、但连窗口多大都没自报（:99 那个既有夹具形状）：不许照抄「继续翻页能看到更多」
+  const rEnd = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 1000, hasNext: false, totalIsExact: false }) });
+  console.log('   实测(hasNext=false 且无 maxResults): hint=' + String(rEnd.hint));
+  check('hasNext=false 且无 maxResults 时不得出现翻页承诺', String(rEnd.hint).indexOf('继续翻页') === -1 && String(rEnd.hint).indexOf('看到更多') === -1, String(rEnd.hint));
+  check('该形状仍要给说明（不沉默）', typeof rEnd.hint === 'string' && rEnd.hint.length > 0, String(rEnd.hint));
+  // 上游没自报任何窗口尺寸 ⇒ 说明里不许凭空出现数字（沿用 :96 的口径）
+  check('无 maxResults 时说明不得引用会移动的 total 数字', !/\d/.test(String(rEnd.hint)), String(rEnd.hint));
+
+  // ③ 守门：还有下一页时那句「继续翻页能看到更多」照旧成立，不许被新分支误伤
+  const rGoing = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 25, hasNext: true, totalIsExact: false }) });
+  console.log('   实测(hasNext=true 无 maxResults): hasMore=' + String(rGoing.hasMore) + ' hint=' + String(rGoing.hint));
+  check('hasNext=true 时仍给「总数未知」说明且保留翻页出路', typeof rGoing.hint === 'string' && rGoing.hint.length > 0 && /继续翻页/.test(rGoing.hint), String(rGoing.hint));
+  check('hasNext=true 时 hasMore 仍为 true', rGoing.hasMore === true, String(rGoing.hasMore));
+
+  // ④ 守门：browse 窗口态（hasNext=true + maxResults）此前被点名撤掉说明，不许因为新分支又冒出数字
+  const rBrowseWin = await searchSkillsMp({ query: '', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: '', sortBy: 'stars' }, { page: 1, limit: 24, total: 4242, totalPages: 6, hasNext: true, totalIsExact: false, isCapped: true, maxResults: 777 }) });
+  check('browse 窗口态（hasNext=true）仍不显示任何说明', rBrowseWin.hint === undefined || rBrowseWin.hint === '', String(rBrowseWin.hint));
+
+  // ⑤ 守门（顺序锁，不重跑夹具）：facet 被拒时的 refusedNote 覆盖必须仍排在死区分支之后，
+  //    否则「上游不接受该分类」这条更重要的信息会被本页话术抢掉（现文 :1815）。
+  const src2 = fs.readFileSync(path.join(REPO, 'src', 'extra-sources.js'), 'utf8');
+  const iRefused = src2.indexOf('if (facetRefused) hint = refusedNote;');
+  const iDead2 = src2.indexOf('pg.hasNext === false && !Number.isFinite(upstreamAll)');
+  check('refusedNote 覆盖仍排在死区分支之后（分类被拒优先于本页话术）', iRefused > 0 && iDead2 > 0 && iRefused > iDead2, 'iRefused=' + iRefused + ' iDead=' + iDead2);
+
+  // ⑥ 守门：有 totalAll 的窗口末页仍走那条「共有 N 条、只让浏览前 M 条」的既有说明
+  const rFacetEnd = await searchSkillsMp({ query: '', page: 10, pageSize: 48, category: 'debugging', cache: null, fetchJson: async () => mkData(48, { search: '', sortBy: 'stars' }, { page: 10, limit: 48, total: 480, totalPages: 20, hasNext: false, totalIsExact: true, isCapped: true, maxResults: 480, totalAll: 532411 }) });
+  check('带 totalAll 的窗口末页仍报目录条数那条说明（不被新分支抢走）', /532411/.test(String(rFacetEnd.hint)) && /480/.test(String(rFacetEnd.hint)), String(rFacetEnd.hint));
+
+  // ⑦ 顺序锁：新分支必须排在 `window === 0` 之前，否则 maxResults 在场时永远轮不到它
+  const src = fs.readFileSync(path.join(REPO, 'src', 'extra-sources.js'), 'utf8');
+  const iDead = src.indexOf('pg.hasNext === false && !Number.isFinite(upstreamAll)');
+  const iZero = src.indexOf('} else if (window === 0) {');
+  check('源码里死区分支存在且排在 window===0 之前', iDead > 0 && iZero > 0 && iDead < iZero, 'iDead=' + iDead + ' iZero=' + iZero);
+}
+
+console.log('');
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
