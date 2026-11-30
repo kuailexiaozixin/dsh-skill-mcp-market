@@ -31,6 +31,10 @@
 - **夹具三处自身错（已修，记档）**：T2 首版把 `#newest` 掺 700 未知行 ⇒ 测不到「零新行一页就收」；
   T3 一行冗余三元表达式；T8 判据名缺前缀。形状锁一律配行为锁（不驻留/真打页），避免等价实现误伤。
 
+- **收口链（0.5.212）**：registry try=10 见 LATEST=0.5.212（shasum **8edbe0f6f6a6f4b57f1781d7fc44b1ceacf4c805**，job pwsh-be0ea1398f0e4105）；装机 try=1 直连 `- 0.5.211 / + 0.5.212` INSTALLED=0.5.212（job pwsh-fcff5db247004863）；profile-sync **7/0**；装机包锚点核实 VER=0.5.212 TAIL_KEY/TAIL_INTERVAL/TAIL_PAGES/FETCH_SORT/RETURN_SHAPE 全 true、CHAIN_SEG=92 HAS_TAIL=true（verify212.mjs）；**链 92/92 全绿**＝批 1–46 BATCH_SEGOK=46 FAILS=0（job pwsh-8952e9961c6a4c4a）+ 批 47–92 BATCH_SEGOK=46 FAILS=0（job pwsh-4e1c0ba506f94493，段 91=test-modelscope-tail-chase）；live-verify（job pwsh-72dc49284b0a42a5 → lv212.json，--port 61326）⇒ **RESULT=PASS rows=14 byClass={"HARD":12,"GAP":2}、fingerprint=new**；判据① 进程内指纹播「已取回的 973 行…目录已到齐」；2 GAP＝`监控` 该类 0 条（与 0.5.211 的同一缺口，本批追尾腿只补无 Query 倒序头部的新品、不改 Query 态可达集合 ⇒ 未收窄，归 0.5.213 双序扩集合）、服务端旧通路 `__cat_other`（0.5.165 已在客户端修，信息项）。台账脚本 mk212ledger.py 插入后 `fix212cr.py` 清掉 2 处 `\r\r\n`（nl 取文件形又二次 replace 换行所致）⇒ crlf=2728 loneLF=0 loneCR=0 braces=0。
+
+- **CI 凭据（0.5.212）**：run **46499762967**（event=push、headSha 4ddc57a、attempt=1）——`watch212.ps1`（绝对 gh 路径 `$env:USERPROFILE\AppData\Local\Programs\gh\bin\gh.exe`） job pwsh-fad99f0171584c9e：TICK 03:59:05 => completed success，**一次绿（92 段门无拦）**。
+
 ## 0.5.211 — modelscope：后台目录已取尽时不再谎报「其余暂时取不到」
 
 - **正身**：`src/extra-sources.js` 的 modelscope 话术门只有三支（后台续取 /
