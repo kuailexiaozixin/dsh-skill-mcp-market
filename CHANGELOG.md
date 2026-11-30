@@ -57,6 +57,9 @@
   panel-tail 101/0、skillhub-source 21/0、suite-inventory 12/0、temp-hygiene 7/0、
   unjudged-exports 118/0、dead-exports 69/0、index-runtime 26/0 —— 全绿。
 
+- 版本 0.5.203⇒0.5.204（commit 38cc06f + 夹具守卫合规 e15b391 / tag v0.5.204 peel e15b3915ec89bb982e444780d9f0cf8cda578ae3、远端 tag 对象 6bd60912eb573a08a6d9de13ef6214232c1d50f8 / push master try=1 直连 `38cc06f..e15b391`、tag 强移 try=1 `d1f45d8...6bd6091 (forced update)`；首 commit 38cc06f 的 master push 曾连红 8 次后 try=1 直连通 `e101145..38cc06f`）；registry try=7 到 0.5.204 shasum 4d7f807cd41855f91e30863994c5faf5762cccc0；装机 `- 0.5.203 / + 0.5.204` Done 5.7s（298 entries 供应链过）；profile-sync 7 passed 0 failed；全量链 chain204.ps1 **87/87**（SEG_COUNT=87、CHAIN_FAILS=0，链段数因新套件挂入由 86⇒87）；live-verify --port 58006 **RESULT: PASS** rows=14 LIVE-FAIL=0 NOT-TESTED=0 **GAP=1** NOT-WARM=0（GUI /api/plugins 返 401＝在场）。判据① hint 逐字仍 0.5.201 新形「ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，目录已到齐）；本类实测 574 条」，「监控」1 条——skillhub 分类词表是服务端码，需宿主重启后才在面板 chip 上屏（装机只换盘上包）。注：本版无新增客户端改动，故面板 chip 凭据与重启后画面同批验收。
+- CI run **46324230613**（workflow publish、event=push、headBranch v0.5.204、headSha e15b3915ec89bb982e444780d9f0cf8cda578ae3、attempt=1）**一次 success**（✓ Run tests (gates the publish) → ✓ Publish package (trusted publishing)；gh run watch WATCH_EXIT=0）。首趟 CI run **46322952929**（sha 38cc06f）failure＝`test-anchor-lib.mjs` 门拦下 0.5.204 新套件，红形逐字 `FAIL 无纯标识符的裸子串否定断言  [test-skillhub-category-vocab.mjs → !…includes(douyin)]`：那条判据本意是数组成员判定，但守卫把「! 与 .includes( 之间接收者是裸标识符」一律当散文式假断言抓 ⇒ 改 `vals.indexOf('douyin') === -1`（追加 commit e15b391，不改写已 push 历史）⇒ 本地 anchor-lib 44/0、skillhub-category-vocab 39/0、temp-hygiene 7/0。教训（恒效）：成员判定别写 `!arr.includes(x)`，用 `indexOf(…) === -1`。
+
 ## 0.5.203 — clawhub 撞顶支接目录并集（0.5.202 同形，第二条「有通路不走」）
 
 - **缺陷**：`clawhub` 搜索撞上游 100 条硬窗后，话术唯一给的出路是「换关键词继续找」——但同文件
