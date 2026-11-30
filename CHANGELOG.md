@@ -49,6 +49,10 @@
   新品只浮到创建时间倒序的头部 ⇒ 0.5.212 可给泵加「取尽后按创建时间倒序追尾腿」，
   把这 169 行差额真补进目录，而不是只在话术里如实说明。
 
+- **CI 凭据（0.5.211）**：run **46486403355**（event=push、headBranch v0.5.211、headSha 0779e5e、attempt=1）——`watch211b.ps1`（绝对 gh 路径 `$env:USERPROFILE\AppData\Local\Programs\gh\bin\gh.exe`，v2.101.0，本会话环境 PATH 不含 gh——裸 `gh` 报 CommandNotFoundException）job pwsh-3ce9a93d3ed54346，TICK 02:51:26 => completed success，**一次绿（91 段门无拦）**。
+- **0.5.211 收口链**：registry try=1 即绿（LATEST=0.5.211、shasum b146af435f5f7da5745e0269ec100b9e760a3281）；装机 0.5.210⇒0.5.211 一次成（直连、4.9s，INSTALLED=0.5.211）；profile-sync **7/0**（✓ mirrors report 0.5.211）；装机包锚点逐项核实（VER=0.5.211、新支 BRANCH_COUNT=2、CHAIN_SEG=91 含新套件）；全量链分两批跑（宿主随时重启，BSTART/BEND 控段，job job pwsh-767ded01f96142c9 与 pwsh-49daddeadc124ff3）⇒ **91/91 SEGOK、FAILS=0**；live-verify（port 61326，401 在场）**RESULT: PASS rows=14 byClass HARD=12 GAP=2**、fingerprint=new（判据① 认到新 done 支措辞）——两条 GAP 均非回归：`监控` 软报 0 条＝该类在可达集合外的覆盖缺口（wall=216ms 无中断措辞，归 0.5.212 追尾腿），服务端旧通路 `__cat_other` 是既有信息项。
+
+
 ## 0.5.210 — 宿主 OOM 崩溃归因：本插件的缓存 Map 是全仓唯一无界常驻容器
 
 - **正身**（用户令：崩溃截图 + `C:\Users\贺新\AppData\Roaming\@deepseek-ai\dsh-desktop\logs`
