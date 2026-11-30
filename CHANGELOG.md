@@ -63,6 +63,9 @@
   在聚合层判它必假红（sk100 首版据此报「脏类=10」）。真机复验必须分两层：聚合层判话术/条数/集合，
   handler 层判 facetUsed 与筛后 total。
 
+- **发布链（0.5.209）**：commit **2c90af5c1f2080ee870864d516c45c67730725c1**（6 files +320/−13，含新套件 `test/test-browse-category.mjs` create mode）、tag v0.5.209 peel 到同 sha（远端 tag 对象 17f8ab09e6896bec113efa61e9e66539918c2ad8）；push master **try=1 直连通 `9b8c359..2c90af5`**、tag **try=1 直连通 `* [new tag] v0.5.209`**（两条引用各自重试，本批一次即过）；registry **LATEST=0.5.209、shasum 2e99c4cf766887739fcee5ef95b1e5efe18273a7**（直连轮询 try=4）；装机 `- 0.5.208 / + 0.5.209`、`Done in 6.6s using pnpm v11.28.5`、✓ Lockfile passes supply-chain policies (298 entries in 4.6s)；`test-profile-sync` **7 passed, 0 failed**（✓ mirrors report 0.5.209）；装机包内锚逐项核实（`VER=0.5.209`、签名收 category、`const scoped = catActive`、`facetUsed` 出现 7 次、`if (matched.length === 0 && q)`、表行 `local-filter`、链 **88 段**含 test-browse-category）。
+- **CI 凭据**：run **46392336913**（event=push、headBranch v0.5.209、headSha 2c90af5、attempt=1）**一次 success**（watch209 job pwsh-445b9d0a64b44cfa，`TICK 17:45:34 => completed success`，17:38:24 起跑 ≈7m10s）；本批新套件已前置自证（anchor-lib 44/0、temp-hygiene 7/0、suite-inventory 12/0 游离清除、browse-category 36/0）⇒ 88 段门一次无拦。
+- **全量链与真机凭据**：`chain209.ps1`（段数从 `pkg.scripts['test:chain']` 抽 ⇒ **SEG_COUNT=88**，本批新挂的 `test-browse-category.mjs` 已入链）⇒ **CHAIN_SEGOK=88 CHAIN_FAILS=0**、一次全绿无重跑（job pwsh-2fd72bacc0b248ec → chain209.out，带代理）。`node test/live-verify.mjs --port 51958 --json`（GUI 401 在场、装机 0.5.209 已上屏）⇒ **RESULT: PASS rows=14 PASS=13 GAP=1 NOT-TESTED=0 LIVE-FAIL=0**、`fingerprint=new`；词表行逐字「RPC 可达 + 6 源词表在位（读 categories） — port=51958 sources=skillsmp,clawhub,lobehub,skillhub,trusttools,modelscope modelscope=20 lobehub=246」；判据① hint 逐字「modelscope：ModelScope 分类在已取回的 973 行里筛出（该源目录共 973 条，目录已到齐）；本类实测 574 条」；唯一 GAP 仍是服务端旧通路 `__cat_other` 信息项（0.5.165 已在客户端修、不构成回归）。
 ## 0.5.208 — trusttools 的页宽参数名找错了：limit 被写成死参数 pageSize
 
 - **正身**：`src/extra-sources.js` 两处（GET 查询串与 POST 请求体）都把页宽写成 `pageSize`，
