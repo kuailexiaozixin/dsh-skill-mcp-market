@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.5.209 — browse.sh 每一行都带真分类，却被登记成「不提供分类」
+
+- **正身**：`src/sources.js` 的 `searchBrowseSh` 签名里**连 category 入参都没有**，而它的行映射
+  一直在读 `raw.category`；`src/category-capability.js` 因此把它记成
+  `{supportsCategory:false, facetProof:"none"}`。三条后果全部可量化：①逐类补取在
+  `sources.js:1552` 判 `!tailSourceName` ⇒ browse.sh 的 **184 个分类整批
+  `tailRejected("unsupported")`，一次上游都不打**；②面板分类 chip 只能从当页派生
+  （32 个窗口截断、无条数）；③聚合层走「分类为面板本地过滤（仅当前页）」那段兜底话术——
+  对它这句话是**假陈述**：browse.sh 的整份目录（479 行）本来就一次给全，本地筛就是取全。
+- **取证（sk99 / sk99b，`C:/Users/Public/dsh-scratch/sk99`，带代理走生产 transport）**：
+  `GET /api/skills` 回 479 行、顶层只有 `{skills:[…]}` 无任何分页元数据；limit/page/offset/cursor
+  六种参数逐一对照 ⇒ **全部回同一份 479 行**（参数被静默忽略）；sitemap.xml 的 /skills/ 461 条、
+  官方 CLI `browse skills list --json` 479 条，与 API 交叉**零差异** ⇒ 目录完整性无缺陷；
+  **category 非空 479/479、distinct=184**（real-estate:32、travel:28、government:25…大量 1 条长尾）；
+  带 `category=` / `tags=` 的四种请求仍回同一份 479 行 ⇒ 上游不认筛选参数；
+  `/api/categories`、`/api/skills/categories`、`/api/tags` 全 404 ⇒ 没有词表端点。
+- **改判 = local-filter 形**（与 modelscope 同形，数据源不同：那边靠词表映射、这边行内直读）：
+  表行改 `{supportsCategory:true, facetProof:"local-filter", chipWindow:32, tailExhaustive:true}`
+  （tailExhaustive 为真——整份在手，逐类筛就是穷尽）；handler 新增 `category` 入参，
+  在**整份 matched** 里按行内 category 归一小写筛（`scoped`），排序与分页都改用 `scoped`；
+  三条返回腿（正常腿 / CLI 命中腿 / 两通道皆空腿）一律带 `facetUsed: catNeedle` +
+  `categoryInfo: true`——tail 正证门（`sources.js:1511`）读的就是 `facetUsed`，
+  空集合那条腿也必须带，因为「这个类里确实没有」与「筛子没生效」是两件事。
+- **total 口径同时修**：正常腿旧写法报 `matched.length`，分类态等于把整份 479 冒充成该类总数；
+  现报 `scoped.length`（本地筛出来的真集合数），`hasMore` 同按筛后集合算。
+- **顺带修掉的隐藏浪费**：CLI 兜底触发条件是 `items.length === 0 && q`——**第 4 屏越界**
+  （整份命中集合有货、只是这一屏没有）也会被当成「API 无结果」，白烧一次 120 秒的子进程；
+  且 CLI 的 `find` 不认 category（实测），「词有命中、这个类没有」必须如实交空集合，
+  不能拿备用通道冒充该类有货。判据改为 `matched.length === 0 && q`。
+- **TDD**（新套件 `test/test-browse-category.mjs`，纯 LF 家族约定）：RED **6 passed, 23 failed**
+  （红形逐字含 `{"supportsCategory":false,"facetProof":"none"}`、`capableSources` 六源无 browse.sh、
+  `facetUsed 出现 0 次`、聚合层 `n=12` +「仅当前页」话术）⇒ GREEN **36 passed, 0 failed**。
+  七组判据＝handler 收 category 筛整份 / 分类态翻页且越界不打 CLI / CLI 腿同样吃 category /
+  能力表行与注释旧断语已改写 / 聚合层端到端「仅当前页」消失且 filteredOut=0 / 源码形状锁 /
+  **Test 7 空集合腿的正证**（变异 M6 首版没被抓，补的就是这一组）。新套件已挂 `test:chain`
+  （SEG **87 → 88**，插在 unjudged-exports 之前），`test-suite-inventory` 的「游离套件」门复跑 12/0。
+- **锁面同步**（改表必红，按实测改期望而不是改代码就绿）：`test-harvest.mjs` wantK2 的 browse.sh 行
+  改 `[true,'local-filter']`、派生名单改七源 `clawhub,skillsmp,trusttools,browse.sh,lobehub,
+  skillhub,modelscope`、新增一行 `isLocalFilterSource('browse.sh') && isTailExhaustiveSource('browse.sh')`
+  ⇒ harvest **231/0**（原 230）。`test-category-info-declaration` 的 Test 8 用注入 handler 锁聚合层，
+  与表行无关，未改判据即 **30/0**；clawhub/modelscope/skillsmp 三套词表件的「browse.sh 无词表⇒走派生
+  不串味」判据同样未破（62/0、181/0、71/0）。
+- **变异测试（`mut209.mjs` 七刀）**：M1 撤分类筛（scoped=matched）⇒ 9 红；M2 CLI 触发退回
+  `items.length` ⇒ 4 红；M3 正常腿丢 facetUsed ⇒ 2 红；M4 CLI 行不吃 category ⇒ 2 红；
+  M5 表行退回 false/none ⇒ 8 红（browse-category 5 + harvest 3）；M6 两空腿丢 facetUsed ⇒ 首版
+  **NOT_CAUGHT**，补 Test 7 后 1 红；M7 CLI 腿 total 退回未筛集合 ⇒ 1 红。
+  `CAUGHT_SUMMARY=M1:9 M2:4 M3:2 M4:2 M5:8 M6:1 M7:1 NOT_CAUGHT=0 RESTORED_IDENTICAL=true`。
+  **教训：变异没被抓＝判据有洞，补判据而不是改说辞。**
+- **姊妹件 42 套全绿**（`S209_SUM ok=42 bad=0`，直连）：含 live-verify 114/0、panel-tail 101/0、
+  skillsmp-search 189/0、trusttools-hint 47/0、search-fanout-latency 211/0、anchor-lib 44/0、
+  unjudged-exports 118/0、shipped 80/0 —— 既有判据零破坏。
+- **真上游复验（sk100 / sk100b，带代理）**：聚合层 S1 十类逐类取数**类外行=0**
+  （real-estate 32 / travel 28 / government 25 / marketplace 24 / ecommerce 23 / finance 15 /
+  browser 12 / developer-tools 11 / research 11 / docs 0），脏类=0；S1b real-estate 连翻
+  `名义=32 唯一=32 重复=0`；S2 聚合 note 为**空**（「仅当前页」「不提供分类信息」都不再出现）、
+  `filteredOut=0`；S3 越界屏 `n=0 hasMore=false` 且 `cliCalls=0`。handler 层（sk100b，
+  extractFnBody + 真 fetchText）逐字：`B real-estate n=24 total=32 facetUsed=real-estate
+  categoryInfo=true 类外行=0 cli=0`、`B pay-skill-does-not-exist n=0 total=0
+  facetUsed=pay-skill-does-not-exist`。
+  **踩到的坑（恒效）**：`facetUsed` 是 handler 级出参，`searchSkills → foldFanResults` 不回传它——
+  在聚合层判它必假红（sk100 首版据此报「脏类=10」）。真机复验必须分两层：聚合层判话术/条数/集合，
+  handler 层判 facetUsed 与筛后 total。
+
 ## 0.5.208 — trusttools 的页宽参数名找错了：limit 被写成死参数 pageSize
 
 - **正身**：`src/extra-sources.js` 两处（GET 查询串与 POST 请求体）都把页宽写成 `pageSize`，

@@ -14,7 +14,11 @@
 //   modelscope   分类由本地词表过滤得出（可达集合内实测），服务端不参与 → local-filter
 //   skills.sh    handler 签名里没有 category 入参：逐类调用等于把同一份全目录重取 N 次，
 //                白烧上游 → false
-//   browse.sh    同上 → false
+//   browse.sh    0.5.209 实测改判（sk99/sk99b，探针 C:/Users/Public/dsh-scratch/sk99 可复跑）：
+//                每行自带真 category（479/479 非空、184 个不同值），上游不认 category/tags 参数
+//                （四种带参请求全回同一份 479 行）、也没有词表端点（/api/categories 等 404）；
+//                handler 加了 category 入参在整份目录（479 行一次给全）里本地筛 ⇒ local-filter，
+//                与 modelscope 同形（数据源不同：那边靠词表映射，这边行内直读）。
 // 缺表键一律按 false 处理（保守）：宁可计失败，也不把全目录当某一类塞进「其他」分类。
 
 const CATEGORY_CAPABILITY = {
@@ -27,7 +31,7 @@ const CATEGORY_CAPABILITY = {
   "clawhub": { supportsCategory: true, facetProof: "declared", chipWindow: 32, tailExhaustive: true },
   "skillsmp": { supportsCategory: true, facetProof: "declared", chipWindow: 0, tailExhaustive: false },
   "trusttools": { supportsCategory: true, facetProof: "declared", chipWindow: 32, tailExhaustive: true },
-  "browse.sh": { supportsCategory: false, facetProof: "none", chipWindow: 32, tailExhaustive: false },
+  "browse.sh": { supportsCategory: true, facetProof: "local-filter", chipWindow: 32, tailExhaustive: true },
   "lobehub": { supportsCategory: true, facetProof: "declared", chipWindow: 32, tailExhaustive: true },
   "skillhub": { supportsCategory: true, facetProof: "declared", chipWindow: 32, tailExhaustive: true },
   "modelscope": { supportsCategory: true, facetProof: "local-filter", chipWindow: 32, tailExhaustive: true },

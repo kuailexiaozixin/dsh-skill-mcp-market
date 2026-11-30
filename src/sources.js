@@ -438,7 +438,12 @@ export async function resolveSkillsShInstall(url, cache) {
 
 // ------------------------------------------------------------------ browse.sh
 /** browse.sh exposes the whole catalogue with title, description, category and tags. */
-async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort = "" }) {
+// 0.5.209（sk99/sk99b 实测）：每行都带真 category（479/479 非空、184 个不同值），而上游
+// 完全不认 category/tags 参数（四种带参请求全回同一份 479 行）、也没有词表端点。分类只能
+// 由本 handler 在**整份目录**里本地筛（local-filter，同 modelscope 形）。旧签名连 category
+// 入参都没有 ⇒ 面板点分类 chip 时这里交回的是未按类筛的全目录，聚合层只能在「当前 24 行」
+// 里再筛一遍并写下「仅当前页」——对 browse.sh 那是假陈述：整份目录就在手里。
+async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "" }) {
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Number(pageSize) || 24);
   let rows = cache ? await cache.get("browse_sh_api", 30 * 60 * 1000) : undefined;
@@ -474,7 +479,14 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
       note: "通过官方 browse CLI 安装（npx browse skills add）",
     });
   }
-  // 排序在完整 matched 集合上做（不是窗口）：这就是真实全盘排序。
+  // 分类本地筛（0.5.209）：整份 matched（479 行一次给全）里按行内 category 精确匹配筛。
+  // 上游 category/tags 参数实测被忽略（sk99b W2），所以服务端不会替我们筛；但目录是全的，
+  // 本地筛整份＝取全，与 modelscope 的 local-filter 同形。表外/无分类一律不谎称筛过。
+  const catNeedle = String(category || "").trim().toLowerCase();
+  const catActive = Boolean(catNeedle) && catNeedle !== "all";
+  // 行内 category 大小写与上游一致（实测 docs/tools/… 小写 slug），按归一小写比对。
+  const scoped = catActive ? matched.filter((it) => String(it.category || "").toLowerCase() === catNeedle) : matched;
+  // 排序在完整集合上做（不是窗口）：这就是真实全盘排序。
   // 479 条一次全给 → 本地排 = 真实全盘排（不是窗口近似）。
   // 上游原生字段：installCount、updated（实测 2026-05-19 等）。
   // 0.5.200（sk74 D 腿实测）：排序口径抽成一个函数，Web API 集合与 CLI 兜底集合共用同一份。
@@ -490,10 +502,14 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
     }
     return list;
   };
-  applyBrowseSort(matched);
-  const items = pageSlice(matched, p, size);
+  applyBrowseSort(scoped);
+  const items = pageSlice(scoped, p, size);
   // Web API 无结果且带查询词 → 用官方 browse CLI（真 JSON）复核；仅 API 故障/无结果时启用。
-  if (items.length === 0 && q) {
+  // 0.5.209：判据从 items.length 改成 matched.length。旧写法把「本页越界」（第 4 屏，整份
+  // 命中集合明明有货）也当成 API 无结果，白烧一次 120 秒的子进程；分类态无命中同理——CLI
+  // 的 find 不认 category（实测），带回来的还是同一批词命中，绝不会多出该类的行，所以
+  // 「词有命中、这个类没有」必须如实交空集合，不能拿兜底通道冒充。
+  if (matched.length === 0 && q) {
     let cliErrText = "";
     try {
       const isWin = process.platform === "win32";
@@ -538,23 +554,37 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
           note: "通过官方 browse CLI 安装（npx browse skills add）；本次结果来自 CLI 备用通道",
         }));
         applyBrowseSort(cliItems);
+        // 0.5.209：备用通道回来的行同样吃 category（CLI 的 find 不认分类参数，筛只能在这边做）。
+        const cliScoped = catActive ? cliItems.filter((it) => String(it.category || "").toLowerCase() === catNeedle) : cliItems;
         // 0.5.200：CLI 结果**不回写** browse_sh_api —— 那是 Web API 整份目录的缓存键，
         // 用备用通道的行去填它，30 分钟内后续搜索会把「一次查询的命中」当成整份目录。
         // CLI 给的也是完整命中集合（sk71/sk73 实测与 API 本地过滤逐词同数、479/479 互覆盖），
         // 所以 total 如实给、不再谎称「单次上限 / 窗口之外取不到」（sk67：Web API 本就整份返回）。
-        return { source: "browse.sh", items: cliItems, total: cliItems.length, hasMore: false, hint: "browse.sh Web API 这次没有命中，结果来自官方 CLI（同一条整份目录，命中集合与 API 一致）" };
+        return {
+          source: "browse.sh", items: cliScoped, total: cliScoped.length, hasMore: false,
+          ...(catActive ? { facetUsed: catNeedle, categoryInfo: true } : {}),
+          hint: "browse.sh Web API 这次没有命中，结果来自官方 CLI（同一条整份目录，命中集合与 API 一致）",
+        };
       }
     } catch (e) {
       cliErrText = String((e && e.message) || e || "").slice(0, 120);
     }
     // 0.5.200：旧形把 hint 赋在 matched（数组）上＝死代码，界面对空表与失败给同一个「无结果」，
     // 用户分不清「这条目录里没有」和「两条通道都没打通」。这里如实带出话与 CLI 错误。
+    // 0.5.209：分类态这条腿同样带 facetUsed——它交的是「这个类里确实没有」的空集合，
+    // 正证门（sources.js:1511）认的是「这个类的筛子生效过」，与有没有行无关。
     return {
       source: "browse.sh", items: [], total: 0, hasMore: false,
+      ...(catActive ? { facetUsed: catNeedle, categoryInfo: true } : {}),
       hint: "browse.sh 的 Web API 没有命中，官方 CLI 这次也没取回结果" + (cliErrText ? "（CLI：" + cliErrText + "）" : "（该查询词在整份目录里没有匹配项）"),
     };
   }
-    return { source: "browse.sh", items, total: matched.length, hasMore: p * size < matched.length };
+    // 0.5.209：total/hasMore 一律按筛后集合 scoped 算（旧写法按 matched，分类态会把「整份目录
+    // 479 条」当成这一类的总数报上去）。
+    return {
+      source: "browse.sh", items, total: scoped.length, hasMore: p * size < scoped.length,
+      ...(catActive ? { facetUsed: catNeedle, categoryInfo: true } : {}),
+    };
 }
 
 // 没带 cache 时（例如 agent 直接调 skill_market_search 工具）退回进程级临时目录缓存。

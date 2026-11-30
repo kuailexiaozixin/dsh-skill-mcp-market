@@ -983,9 +983,12 @@ console.log('Test 10: ModelScope 大源逐页推入 harvest（渐进式加载）
   check('K1 能力表覆盖 ALL_SOURCES 八源逐字（一份表，零名单抄写）', ['skills.sh', 'clawhub', 'skillsmp', 'trusttools', 'browse.sh', 'lobehub', 'skillhub', 'modelscope'].every((n) => cc15Body.includes('"' + n + '"')), '');
 
   // K2 逐源能力判读：八源各自的能力与口径，与实测记录一致（改表先重新实测）。
+  // 0.5.209：browse.sh 由 [false,'none'] 改判 [true,'local-filter']（sk99/sk99b 实测：
+  // 479/479 行带真 category、184 类；上游不认 category/tags 参数、无词表端点；handler
+  // 新增 category 入参在整份目录里本地筛 ⇒ 与 modelscope 同形）。
   const wantK2 = [
     ['skills.sh', false, 'none'], ['clawhub', true, 'declared'], ['skillsmp', true, 'declared'],
-    ['trusttools', true, 'declared'], ['browse.sh', false, 'none'], ['lobehub', true, 'declared'],
+    ['trusttools', true, 'declared'], ['browse.sh', true, 'local-filter'], ['lobehub', true, 'declared'],
     ['skillhub', true, 'declared'], ['modelscope', true, 'local-filter'],
   ];
   for (const pair of wantK2) {
@@ -993,8 +996,9 @@ console.log('Test 10: ModelScope 大源逐页推入 harvest（渐进式加载）
     check('K2 ' + pair[0] + ' => supportsCategory=' + pair[1] + ' facetProof=' + pair[2], got.supportsCategory === pair[1] && got.facetProof === pair[2], JSON.stringify(got));
   }
   const capList15 = cc15.categoryCapableSources(['skills.sh', 'clawhub', 'skillsmp', 'trusttools', 'browse.sh', 'lobehub', 'skillhub', 'modelscope']);
-  check('K2 categoryCapableSources 派生名单 = 旧硬名单逐字（不存在第二份名单）', capList15.join(',') === 'clawhub,skillsmp,trusttools,lobehub,skillhub,modelscope', capList15.join(','));
+  check('K2 categoryCapableSources 派生名单 = 七源逐字（不存在第二份名单；browse.sh 0.5.209 入列）', capList15.join(',') === 'clawhub,skillsmp,trusttools,browse.sh,lobehub,skillhub,modelscope', capList15.join(','));
   check('K2 modelscope 属 local-filter（合计口径写 hint，不冒充服务端已筛）', cc15.isLocalFilterSource('modelscope') === true && cc15.isLocalFilterSource('clawhub') === false && cc15.isLocalFilterSource('') === false, '');
+  check('K2 browse.sh 属 local-filter（本地筛整份目录，tail 选源不再跳过它）', cc15.isLocalFilterSource('browse.sh') === true && cc15.isTailExhaustiveSource('browse.sh') === true, JSON.stringify(cc15.categoryChipPolicy('browse.sh')));
 
   // K3 保守回落 + 注入谓词的自证通路。
   check('K3 表外源 github 保守 false（unknown 不是 capability）', cc15.categoryCapability('github').supportsCategory === false && cc15.categoryCapability('github').known === false, JSON.stringify(cc15.categoryCapability('github')));
