@@ -18,6 +18,11 @@
 - **Release 补账（用户常令 m54264「更新 Release」）**：GitHub Releases 此前停在 **v0.5.218**，本次一次补齐 **v0.5.219 / v0.5.220 / v0.5.221 / v0.5.222 / v0.5.223 / v0.5.224 / v0.5.225** 七条，说明正文一律由 CHANGELOG 对应段自动抽取（rel225.mjs → relnotes/vX.md），逐条 `gh release create` exit=0。publish.yml 的触发子只有 `push` 与 `workflow_dispatch`（不含 `release`），建 Release 不多烧 CI——已现场核过 workflows。
 - **0.5.226 候选（本批取证带出的新面，未开工）**：trusttools 的 GET 腿抖动已被整页重试压住，但 **sk177 显示 escalating 三层全败的那一次耗时 91s**，而 fanOut 的单源预算由 `DEFAULT_BUDGET_MS=12000` 与空表 `SOURCE_BUDGET_OVERRIDES` 决定——重试后的最坏路径（3 次 × 25s 超时 + 退避）远超一屏预算，面板侧会由 fanOut 先超时、重试在后台继续跑完但结果被丢弃。下一批要么给 trusttools 单独预算并把重试次数与单请求超时一起收敛（使最坏路径 ≤ 预算），要么让重试结果能落到缓存供下一屏命中；两者都要先用真机计时定形，不许凭感觉调数。**已知锁面**：`test/test-search-latency-recovery.mjs:271` 逐字锁「默认可配置表必须是空表（非空就是改变用户可见行为，需另立版本与口径）」⇒ 走单独预算那条路必须同时改这条判据并写明理由，不能当回归悄悄改掉。
 
+- **0.5.225 全量链与真机复验（台账第二段）**：chain225 分批 **1–52**（job **pwsh-a06cd9ee2d9649c6**）`BATCH_SEGOK=52 BATCH_FAILS=0`、**53–103**（job **pwsh-6319ad22483145ca**）`BATCH_SEGOK=51 BATCH_FAILS=0` ⇒ **103/103 全绿**（段日志 `D:\dsh-scratch\c225-<n>-<suite>`；末段形状 …view-sweep | stalled-coverage | tail-chase | total-guard | market-version-op | cache-root-parity | skillhub-bundle-retry | browse-native-install | probe-honesty | trusttools-resilience | unjudged-exports）。
+- **真机复验（06:15，宿主仍载 0.5.219）**：live-verify **LV_EXIT=4 RESULT=STALE-SERVER rows=15**＝13 PASS + 判据⓪ **STALE-LOAD**「进程载的是 0.5.219，期望 0.5.225 ⇒ 宿主未重载装机后的码，本轮服务端半边未验到（不是取不到）」+ 1 GAP（`__cat_other` 服务端残留）。**「监控」分类态 2 条无谎文案＝PASS**（0.5.215 修复在装载码里已兑现）。sk180 四源实点：trusttools 首屏 11072ms 24 行、后续三屏全 0–2ms 命中缓存；modelscope/skillhub/browse.sh 各 1–2ms。⇒ **本机当前唯一未验到的半边是「0.5.220–225 的新码在宿主进程内生效」，等宿主自然重启**（禁杀宿主）。
+- **探针自伤记档（教训 54）**：sk179 把响应截到 400 字符再 `JSON.parse` ⇒ 长响应必得 null，一度误报「四源 total 全 null」；sk180 全量 parse 后四源全健康。**判读上游响应前先确认探针没截断**。
+- **STATUS 交接文件已全量重写**（`D:\dsh-scratch\STATUS-4ea69e75-to-d47527ee.md`，06:20 版）：版本表 0.5.219–0.5.225 + 台账 a5ed47a、当前装载实况、面板凭据 6 项进度（skillhub chip/modelscope 目录已到齐 已兑现；skillsmp pdf、trusttools 深翻、browse.sh chip、tail 缓涨 待面板实点）、0.5.226 立项与 `SOURCE_BUDGET_OVERRIDES` 空表锁、教训 49–56、需配合三项。
+
 ## 0.5.224 — browse.sh 安装：逐段编码 slug 与目录列表取真 GitHub 出处
 
 - **browse.sh 安装两处真缺陷修根（真机 sk168–sk173 逐形钉死）**：
