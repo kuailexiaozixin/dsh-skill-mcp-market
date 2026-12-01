@@ -156,5 +156,5 @@ async function rpc(op, payload) {
 check('stub fetch 被调用过（证明走的是真通路）', fetchCalls > 0, 'calls=' + fetchCalls);
 globalThis.fetch = realFetch;
 
-console.log((passed) + ' passed, ' + (failed) + ' failed');
+console.log(passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed > 0 ? 1 : 0;
