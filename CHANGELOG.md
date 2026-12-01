@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.220 — ModelScope 视图腿的声明总数只认无 Query 的视图（缺口不再被洗成零）
+
+- **缺陷来源＝真机而非夹具**：0.5.219 的视图腿在真缓存副本上跑满一轮（sk142：14 轮、`covPages=99`、`covNew=112`，目录 89,074 → 89,186），行确实补上了，但 `modelScopeCatalogStats` 回的是 `{"rows":89186,"swept":true,"declared":788,"gap":0}`，四类分类话术随即退回 0.5.219 想消灭的那句谎——`ModelScope 分类在已取回的 89,186 行里筛出（该源目录共 89,235 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 2 条`。**差额明明落在上游分页深度之外（sk139 实测那些欠账行最老的是 2026-03-13），话术却在谎称新品**＝调度令第 4 条直指的逃避形，只是这次逃得比旧版更隐蔽。
+- **根因一行**：视图腿里 `if (Number(cres.total) > 0) state.declared = Number(cres.total);` 对三类视图一视同仁。而上游的 `TotalCount` 语义是分叉的——**不带 Query 的视图（A 默认序窗口、B 创建时间升序窗口）回的是全集合数，带 Query 的 C 段单字符 token 回的是该 token 自己的条数**（sk114/sk138 实测：`Query="agent-health"` 回 `total=8`、`Query="监控"` 回 `total=1512`，绝不是 89,234）。C 段是步骤表的最后一段，于是**最后一个 token 的 788 把全集合声明值整个覆盖掉**，`gap` 归零、诚实支不再生效。
+- **0.5.219 为什么没测到**：夹具 `makeViewTransport` 对每个视图一律回 `DECLARED`，恰好把这条语义分叉抹平了——**假绿来自夹具不忠实，不是断言写少了**。本轮把夹具改成按上游语义分叉回包（`Query==='ab'`→`BASE.length`、`'z'`→`C_ONLY.length`、其余 token→0、无 Query→`DECLARED`），S6 立刻 4 条转红且红形与 sk142 真机逐字一致（`{"rows":1512,…,"swept":true,"declared":5,"gap":0}`）。
+- **修法**：声明值只认无 Query 的视图——`if (!s.query && Number(cres.total) > 0) state.declared = Number(cres.total);`，并把「为什么必须分叉」写进源码注释（带 Query 的页覆盖声明值＝把缺口洗成零）。其余逻辑不动：视图腿的门、游标、间隔、steady 转化、三态 `swept`、`gap` 计算、话术两支全保持 0.5.219 原形。
+- **TDD**：`test/test-modelscope-view-sweep.mjs` 忠实夹具下 RED **30 passed, 4 failed**（红形即真机形）→ 加守卫后 **34 passed, 0 failed**。变异 `mut219.mjs` 增第九刀 **M9-单字符token覆盖声明值**（把守卫行改回无差别覆盖）⇒ **九刀全抓** `M1:17red M2:1red M3:1red M4:1red M5:2red M6:2red M7:1red M8:3red M9:4red RESTORED_IDENTICAL=true CLEAN=0red`。
+- **姊妹锁件零回归（12 套）**：stalled-coverage 19/0、catalog-fastpath 26/0、tail-chase 31/0、partition 42/0、total-guard 21/0、category-vocab 181/0（2 skip）、total-pages 48/0、warm-budget 17/0、catalog-pump 40/0、cache-root-parity 15/0、live-verify 114/0、harvest 231/0。链段数不变（SEG=99，本批无新套件）。
+- **真机复验（sk144，仓库码 + 真缓存 temp 副本）**：扫完一轮后 `declared` 应为全集合数（≈89,2xx）而非 788、`gap>0`、四类话术走「可枚举的视图已各扫一轮，还差 G 条落在上游分页深度之外」。
+
 ## 0.5.219 — ModelScope 视图补取腿：可枚举视图扫一轮，缺口如实给条数
 
 - 取证（只读真缓存 + 直连上游，绝不写缓存）：

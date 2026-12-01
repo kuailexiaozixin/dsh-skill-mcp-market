@@ -2391,7 +2391,10 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
           // 抛错 ⇒ 游标原地不动，下一轮从同一页重试（跳页＝漏行，与 0.5.213 的窗口页同一纪律）。
           try { cres = await msFetchPage(transport, { query: s.query, pageNumber: s.pageNumber, pageSize: MS_PARTITION_PAGE_SIZE, timeoutMs: MS_PAGE_FETCH_TIMEOUT_MS, sort: s.sort, order: s.order }); } catch { break; }
           const list = Array.isArray(cres.rows) ? cres.rows : [];
-          if (Number(cres.total) > 0) state.declared = Number(cres.total);
+          // 只有**无 Query 的视图**（A 默认序、B 升序）回的全集合数才算声明值：带 Query 的 C 段
+          // 回的是该 token 自己的条数（sk140 实测），拿它覆盖声明值会把缺口洗成零——sk142 真机上
+          // declared 被打成 788、gap=0，话术随即回到「差额是上游之后新上架的部分」那句谎。
+          if (!s.query && Number(cres.total) > 0) state.declared = Number(cres.total);
           let fresh = 0;
           for (const raw of list) {
             const id = msCatalogIdent(raw);

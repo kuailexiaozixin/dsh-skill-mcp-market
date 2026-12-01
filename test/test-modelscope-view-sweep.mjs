@@ -46,18 +46,22 @@ function makeViewTransport(opts = {}) {
     if (opts.failView && body.Query === opts.failView) throw new Error('ModelScope HTTP 500');
     if (body.PageSize === 1) return { ok: true, json: async () => ({ Data: { SkillList: [BASE[0]], TotalCount: DECLARED } }) };
     let list = [];
+    // TotalCount 的语义按上游实测分开（sk140/sk142）：**带 Query 的回包是该 query 自己的条数**，
+    // 不是全集合数。夹具若一律回 DECLARED，就会把「视图页覆盖声明总数」这个真缺陷洗掉——
+    // sk142 真机上正是 C 段单字符 token 的 788 把 declared 打没，gap 归零、话术回到谎称新品。
+    let total = DECLARED;
     if (body.Sort === 'GmtCreate' && body.Order === 'asc') {
       const ascAll = [...BASE, ...A_ONLY, ...B_ONLY, ...C_ONLY].slice().sort((a, b) => a.GmtCreate - b.GmtCreate);
       list = ascAll.slice((body.PageNumber - 1) * body.PageSize, (body.PageNumber - 1) * body.PageSize + body.PageSize);
     } else if (body.Query) {
-      if (body.Query === 'ab') list = body.PageNumber === 1 ? BASE.slice(0, body.PageSize) : [];
-      else if (body.Query === 'z') list = body.PageNumber === 1 ? C_ONLY.slice(0, body.PageSize) : [];
-      else list = [];
+      if (body.Query === 'ab') { list = body.PageNumber === 1 ? BASE.slice(0, body.PageSize) : []; total = BASE.length; }
+      else if (body.Query === 'z') { list = body.PageNumber === 1 ? C_ONLY.slice(0, body.PageSize) : []; total = C_ONLY.length; }
+      else { list = []; total = 0; }
     } else {
       const aAll = [...BASE, ...A_ONLY];
       list = aAll.slice((body.PageNumber - 1) * body.PageSize, (body.PageNumber - 1) * body.PageSize + body.PageSize);
     }
-    return { ok: true, json: async () => ({ Data: { SkillList: list, TotalCount: DECLARED } }) };
+    return { ok: true, json: async () => ({ Data: { SkillList: list, TotalCount: total } }) };
   };
   transport.calls = calls;
   return transport;
