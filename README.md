@@ -22,11 +22,21 @@ DSH 的**技能市场**与 **MCP 连接器市场**：浏览实时技能源、装
   DSH 的「技能目录」扫描会把它列进去，`/` 浮窗随之更新，**无需重启 DSH**。
   卸载时不自动清理这份 junction（避免误删用户手工放置的），但 `skill_market_uninstall` 会额外扫描 `$AGENTS_HOME/skills/` 并移除对应条目。
 
-- 详情面板：`detailUrlFor` 对 `skills.sh` / `clawhub` / `browse.sh` / `lobehub` 返回空串（不设详情按钮），
-其余源用 `homepage` 或 `upstreamUrl`，
-  不允许时显示友好提示面板（含「复制 URL」「在浏览器中打开」按钮），不显示空白 iframe。
-  可嵌入时在 iframe 上方加一条 URL 工具条（复制 URL + 在浏览器中打开）。
+- 详情按钮（0.5.217 恢复）：**八个源的每张技能卡 / MCP 卡都有可点的「详情」**，`detailUrlFor` 给出该条目的详情页地址，
+  点击后在 **DSH 内置浏览器**里打开——从右侧侧边栏进入市场时开成侧边栏的一个停靠 tab（留在当前窗口，不跳回对话页）；
+  从左侧菜单进入市场时该视图没有侧边栏，退到系统浏览器打开。不搞弹窗，也不做 iframe 内嵌。
+  地址口径：`modelscope` 用 `modelscope.cn/skills/<owner>/<name>`（逐技能，不给站点根）；
+  `skillsmp` 优先用上游精确 `homepage`（`github.com/owner/repo/tree/<branch>/.agents/skills/<name>`），拿不到才退回仓库地址；
+  `trusttools` 上游只有仓库级页面（无逐技能详情），如实给仓库地址。
+  0.5.141 曾按「内置浏览器是框架承载」把五个源置灰，该前提只在 Web 模式成立（Desktop 用 `<webview>`，不受页面 CSP 约束），已勘正。
 - trusttools 技能市场：该 API 固定返回 10 行/页（`pageSize` 参数被忽略），面板默认要 24 行 → 自动拼 3 页；搜索词命中后走 10 分钟缓存，不重复打上游。
+
+## 最近版本要点（节选）
+
+- **0.5.217**：恢复所有源的「详情」按钮（0.5.141 起被按源置灰；其依据「内置浏览器以框架承载页面」只在 Web 模式成立，Desktop 用 `<webview>` 不受页面 CSP 约束）；详情页主路走 DSH 内置浏览器停靠 tab，无侧栏视图退系统浏览器；`modelscope` 详情给逐技能地址、`skillsmp` 优先精确 homepage；修复 skillhub 安装身份——`installRefOf` 不再优先 `upstreamUrl`（常是别站页面），CLI 失败回退也必须过 GitHub 形状守卫 `githubRefOf`，否则如实报 CLI 原始错误（此前会出现 `cannot resolve a branch for https:/clawhub.ai`）。
+- **0.5.216**：ModelScope 分类快路——目录取尽（`modelScopeCatalogStats.done`）后分类查询直接读本地目录行集，不再重打上游 30 页窗口（真机 wall 从 21.6–49.8s 降到 2.8–3.9s）；目录总数改用一次 `PageSize=1` 轻探测的上游声明值。
+- **0.5.215**：统一搜索路径缓存根——`skills.search`/agent 工具/`harvestStore.start`/`warmMarketCache` 全部传入 `marketCache`（此前后台泵写 `~/.dsh/market/cache`、搜索读临时目录副本，导致「目录里有行、接口 0 条」）。
+- **0.5.214**：新增自述装载版本 op `market.version`（模块装载期读自身 package.json），live-verify 判据⓪用它判「装机≠装载」。
 
 ## 截图
 

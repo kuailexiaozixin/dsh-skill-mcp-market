@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Skill and MCP market",
-    "description": "Browse, install and use plain SKILL.md skills and plain MCP connectors without restarting DeepSeek Harness. Install paths are yours to choose."
+    "description": "Browse 8 live skill sources and 2 MCP registries, install plain SKILL.md skills and MCP connectors without restarting DeepSeek Harness. Install paths are yours to choose. Categories are paged to the end, and anything not fully fetched is reported with its gap and resume point instead of a dead-end notice."
   }
 }
