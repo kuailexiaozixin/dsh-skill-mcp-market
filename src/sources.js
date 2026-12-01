@@ -1332,7 +1332,9 @@ export async function warmMarketCache(cache = fallbackCache) {
   const results = await Promise.allSettled([
     searchBrowseSh({ query: "", page: 1, pageSize: 24, cache }),
     searchLobeHubSkills({ query: "", page: 1, pageSize: 24, cache }),
-    searchModelScope({ query: "", page: 1, pageSize: 24 }),
+    // 0.5.215：预热读的必须就是传入的那份 cache 根（与后台泵同一份），
+  // 否则预热落进 fallbackCache、目录并入与 5 分钟结果缓存全都走错根。
+  searchModelScope({ query: "", page: 1, pageSize: 24, cache }),
     skillsShCatalog(cache),
     warmClawHubCatalog(cache),
   ]);

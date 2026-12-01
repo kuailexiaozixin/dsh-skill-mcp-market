@@ -812,12 +812,14 @@ export async function apply(ctx, config = {}) {
       additionalProperties: false,
     },
     handler: async (args) => {
+      // 0.5.215：agent 工具与面板同一缓存根（marketCache）。
       const result = await searchSkills({
         query: args.query || "",
         source: args.source || "all",
         category: args.category || "",
         page: args.page || 1,
         pageSize: args.pageSize || 20,
+        cache: marketCache
       });
       const installed = await installedCache.list(settings.skillDirs);
       const installedSlugs = new Set(installed.map((item) => item.slug));
@@ -1296,6 +1298,9 @@ function needsConfirmFor(patch, current) {
         return applyPaths(body);
       case "skills.search": {
         const wantedSource = String(body.source || "all");
+        // 0.5.215：缓存根统一——后台泵写在 marketCache（$DSH_HOME/market/cache），
+        // 搜索必须读同一份根，否则 P7 目录并入恒为空（「监控」类在宿主里 total=0
+        // 而盘上明明有 2 行，sk118/sk122 取证）。
         const result = await searchSkills({
           query: body.query || "",
           source: wantedSource,
@@ -1303,6 +1308,7 @@ function needsConfirmFor(patch, current) {
           page: body.page || 1,
           pageSize: body.pageSize || 24,
           sort: body.sort || "",
+          cache: marketCache,
         });
         const installedNow = await installedCache.list(settings.skillDirs);
         const taken = new Set(installedNow.map((item) => item.slug));
@@ -1931,6 +1937,7 @@ function needsConfirmFor(patch, current) {
         // tailCategories（C1）：面板点「其他」标签时下发的其他分类 slug 列表。口径只在
         // src/sources.js 的 normalizeTailCategories 一处（数组、逐项 String+trim、去空、去重、上限 400），
         // 这里只做透传，避免两侧各写一份归一化。
+        // 0.5.215：harvest 逐页取数同样读 marketCache 根（与 skills.search 一致）。
         const firstPackage = await harvestStore.start({
           query: body.query || "",
           source: String(body.source || "all"),
@@ -1938,7 +1945,8 @@ function needsConfirmFor(patch, current) {
           page: body.page || 1,
           pageSize: body.pageSize || 24,
           sort: body.sort || "",
-          tailCategories: normalizeTailCategories(body.tailCategories),
+          cache: marketCache,
+          tailCategories: normalizeTailCategories(body.tailCategories)
         });
         const harvestedTaken = new Set((await installedCache.list(settings.skillDirs)).map((item) => item.slug));
         // final 随 spread 原样透传（只有收口包才有这个键）：面板契约 —— 看到 final:true 就把
