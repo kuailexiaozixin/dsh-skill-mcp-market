@@ -2474,6 +2474,8 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   // 且首个未缓存页不受预算截断（F1），聚合路径每源 12s（src/sources.js DEFAULT_BUDGET_MS）在更外层截断，口径互不遮蔽。
   const MS_PAGE = 1000;
   const MS_MAX_PAGES = 30;
+  // 快路只问一次「目录现在共多少条」（PageSize=1 的极轻探测），与整窗重打无关。
+  const MS_CENSUS_PROBE_TIMEOUT_MS = 15000;
   const MS_PAGE_TIMEOUT_MS = 75000;
   const MS_FETCH_BUDGET_MS = 45000;
   // 取数失败/预算截断必须可见（B2）：页码与原因记账进返回值，绝不裸 break 当没事。
@@ -2481,6 +2483,16 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   let msBudgetStop = false;
   let msDone = false;
   let msNextPage = 0;
+  // 0.5.216 目录快路预判（sk126/sk127 真机取证）：整份目录已取尽后，分类态查询不许再把
+  // 「可预取的差额」推迟到请求里现场重打 30 页——那 30 页相对已取回目录只多 67/30,000 行
+  // （0.22%），却要烧完 45s 预算再播「取数中断…下次从第 N 页接着取」（live-verify 实测
+  // 「市场推广」wall=49805ms）。范围只有「分类态 + 空词 + 非排序 + 非 harvest」：排序态
+  // 依赖上游默认序（实测既非下载序也非创建序，不可本地复现），harvest 旁路依赖逐页增量推送。
+  let msCoverEarly = null;
+  if (useFull && cache && catActive && !sortMode && q === "" && !harvestBypass) {
+    try { msCoverEarly = await modelScopeCatalogStats(cache); } catch { msCoverEarly = null; }
+  }
+  const catalogFast = Boolean(msCoverEarly && msCoverEarly.done === true && Number(msCoverEarly.rows) > 0);
   if (useFull) {
     // 全量目录缓存 6 小时：排序与分类都是对已取回集合做的，翻页只是切片，不再重复拉取。
     const fullKey = `modelscope:full:${q.toLowerCase()}`;
@@ -2493,6 +2505,24 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
     const cachedPages = rows.length ? Math.ceil(rows.length / MS_PAGE) : 0;
     let next = fullHit && fullHit.done ? 0 : cachedPages + 1;
     msDone = next === 0;
+    if (catalogFast) {
+      // 行集单一口径：目录就是行集，不与窗口行集拼接（拼了就会有两份谓词口径，撞 G1/G3 锁）。
+      // 这里少的只是本轮追尾，泵跑完立刻跟上——不是「未定义的以后」。
+      rows = await msLoadCatalog(cache);
+      // 目录总数只认上游自己的声明（一次 PageSize=1 探测）。分区表词与词之间命中重叠，
+      // 求和会虚高；拿不到声明时只承诺实测行数，绝不虚报一个更大的总数。
+      total = rows.length;
+      try {
+        const probe = await fetchOne(1, 1, MS_CENSUS_PROBE_TIMEOUT_MS);
+        if (Number(probe.total) > 0) total = Number(probe.total);
+      } catch {
+        // 探测失败不影响交付：行集就是目录全集，话术按实测走，绝不写「取数失败」掩盖已取尽。
+      }
+      next = 0; // 让下面的窗口循环整段跳过；fullKey 也就不被目录行污染
+      msDone = true;
+      msNextPage = 0;
+      msPushPartial(rows);
+    }
     if (next > 0) {
       // 断点续暖：缓存里已有的前 N 页立刻推给会话（冷启动时这里是空集，逐页推在循环里）。
       msPushPartial(rows);
@@ -2551,7 +2581,7 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   // 这里并进的是 raw 行，不产生第二份展示口径。
   let msCover = null;
   if (useFull && cache) {
-    if (q === "") {
+    if (q === "" && !catalogFast) {
       const catRows = catActive ? await modelScopeCatalogCategoryRows(cache, catActive) : await msLoadCatalog(cache);
       if (catRows.length) {
         const seen = new Set(rows.map(msCatalogIdent));
@@ -2567,7 +2597,7 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
         if (extra.length) rows = rows.concat(extra);
       }
     }
-    try { msCover = await modelScopeCatalogStats(cache); } catch { msCover = null; }
+    try { msCover = catalogFast ? msCoverEarly : await modelScopeCatalogStats(cache); } catch { msCover = null; }
   }
   // 「有后台可指望」＝词表已普查过（words>0）；「已取尽」＝所有词（含子词）都翻到底。
   // 两者的差别决定了话术能不能下「暂时取不到」的终点断语：有后台且没取尽时**绝不下**，
