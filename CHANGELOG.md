@@ -10,6 +10,16 @@
 - **姊妹锁件零回归**：test-nocache 14/0（NO-CACHE CHECKS PASSED——无 cache 直调路径完好）、test-harvest 231/0、test-index-runtime 26/0、test-installed-cache 88/0、test-cache-memory-budget 30/0（`:378` 逐字锁未动）、test-live-verify 114/0、test-market-version-op 34/0、test-rpc-surface 6/0、modelscope 四套件 42/19/31/21 全 0 红、category-vocab 181/0(2skip)、panel-tail 101/0、total-pages 48/0、unjudged-exports 118/0。`test:chain` 段数 94⇒**95**（新增 test-cache-root-parity）。
 - **顺带记档（本批不改）**：盘上缓存无任何过期清理（全仓 grep unlinkSync/rmSync/prune/evict/trimCache NONE），临时根已积 232 文件/62.1MB（含 55.9MB 的 `modelscope_full_` 窗口件）；marketCache 根 131MB 目录件超 2MB 单条内存上限、每次分类请求重读盘（wall≈0.5–2.8s）。两条都是真实成本，列入后续批候选。skills.sh 的 8 值精选 topic 轴维持「不做 chip」判定（sk105/106/107 在册）。
 
+- **收口凭据**：commit `fd95ddf`（含 0.5.215 主体 `d232470` 与总结行修复）、tag `v0.5.215`（对象 `39a26852`，peel→`fd95ddf`，经 `git push -f` 重指）、CI run **46566977475** completed success（首趟 46562711657 因门链契约正则判红，见下条）；npm registry `LATEST=0.5.215`，tarball shasum `08376ef2451e5be3365cf07a4dde7e790ab492a2`；装机 `- 0.5.214 / + 0.5.215`，profile-sync 7/0，verify215 六锁全 true（VER/CHAIN_SEG=95/SEARCH_CACHE/HARVEST_CACHE/TOOL_CACHE/WARM_THREADS_CACHE/DEFAULT_KEPT）。
+
+- **首趟 CI 红的根因（诚实记账）**：门链 94/95 段绿，唯一红是 `test-gate-contract.mjs` Test3——新套件总结行写成 `console.log((passed) + ' passed, ' + (failed) + ' failed')`，多余括号让契约正则 `console\.log\([^)]*passed` 失配 ⇒ 整套件被判 NO-SUMMARY。这是 0.5.212 就记过的坑再踩；`fd95ddf` 改回裸形后 parity 15/0、gate-contract 54/0，强推 tag 复绿。
+
+- **真机复验（决定性）**：宿主自然重启后（GUI 端口 65074→50734）`market.version` 自述 `0.5.215 / loadedAt 2026-12-01T03:40:47.669Z`；`live-verify --port 50734` ⇒ **RESULT=PASS，15 行 14 PASS 1 GAP**，其中**判据⓪ PASS**、**判据② 软报「监控」由恒 0 条转为「分类态 2 条、无谎文案」（wall=1886ms）**，市场推广 5818／开发工具 30421／媒体处理 10996／Skills管理 4505／科研工具 1142 全 PASS；唯一 GAP 仍是服务端旧通路 `__cat_other` 信息项。这与仓库码+真缓存副本的 sk123 对照（同一份码，真根 total=2、空根 total=0）因果闭合：0 条的来源确为缓存根分裂，不是分类谓词或话术分支。
+
+- **0.5.216 立项依据（同批 live-verify 顺带曝光）**：目录已 `done`（89,059/89,219，pendingWords=0）时分类浏览仍先重打上游——判据②「市场推广」wall=**49805ms**、「开发工具」21619ms，命中 45s 预算截断后播「取数中断…下次从第 N 页接着取」。措辞诚实，但属「以提示代替取全」的可避免浪费面：修复＝`useFull && q===""` 且 `msCover.done===true` 时直接走目录并复用既有「目录已到齐」支，**RED 必须断言上游调用数 = 0**。
+
+- **全量链（SEG=95，分两批）**：批 1–48（job **pwsh-dbdee8132e35499f**）`BATCH_SEGOK=48 BATCH_FAILS=0`；批 49–95（job **pwsh-44cf38ee1e604ba9**）`BATCH_SEGOK=47 BATCH_FAILS=0`；末段形状 `90=stalled-coverage | 91=tail-chase | 92=total-guard | 93=market-version-op | 94=cache-root-parity | 95=unjudged-exports`，即 `95/95`。首启的批 1 随一次宿主重启丢失（`unknown job`）⇒ 原地重派，非回归。
+
 ## 0.5.214 — 进程装载自述 op：装机没重载不再被误读成「取不到」
 
 - **起因（实测，非推测）**：0.5.212/0.5.213 装机完成后，真 profile 始终没有 `modelscope_tail_v1.json`，宿主 RPC 对「监控」分类稳定回 `total=0`（wall 仅 250–550ms＝命中进程内存结果缓存）；而同一份真缓存副本在**全新进程**里用装机码跑同一条查询回 `total=2 items=2`（sk114/sk115/sk116）。差的不是代码，是「进程载的是哪一份码」。live-verify 的判据①只认 hint 措辞（0.5.165 立的指纹），0.5.211/212/213 三批 modelscope 话术完全相同 ⇒ `fingerprint=new` 分不开这三版，更证明不了装载。
