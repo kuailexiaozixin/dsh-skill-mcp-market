@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.221 — SkillHub 文件取回带重试与限流并发（一次抖动不再报废整单）
+
+- **缺陷来源是真机，不是夹具**：用户在面板点 `self-improving agent`（@clawhub_pskoett/self-improving-agent）安装，报「SkillHub 文件取回失败 README.md（The operation was aborted due to timeout）」（m56430 截图）。宿主 `market.version` 自述 0.5.219（loadedAt 2026-12-01T15:14:11.359Z）⇒ 进程载的已是含 0.5.218 原生文件通路的码，这次失败是真代码缺陷，不是装载滞后。
+- **逐件耗时实测（sk156/sk157）**：该条目清单 17 件、合计 62,737 B；`README.md` 连打五次 797/842/870/1436/**4128**ms（首件吃冷连接罚时），`SKILL.md` 最慢 3,266ms，串行全量 26.7s，4 路并发墙钟 14.3s。⇒ 单件 30s 上限本身够用，**致命的是旧写法每件只发一次请求、抛错即止**：README.md 作为清单第一件抖一次，用户就装不上；串行遍历又把墙钟推到接近上限。这正是调度令第 4 条的反面——用一次失败代替持续取全。
+- **修法（`src/skillhub.js`）**：①`SKILLHUB_ATTEMPTS = 4` / `SKILLHUB_BACKOFF_MS = 250` / `SKILLHUB_CONCURRENCY = 4`；②`fetchWithRetry(url, timeoutMs, fetchImpl, label)`——传输层失败或非 2xx 重打、退避翻倍，用尽后把末次错因与「已重试 4 次」如实带出；③清单端点也走重试（旧写法清单一次失败即整单报废）；④逐件取回改成共享游标的 worker 池（`Math.min(SKILLHUB_CONCURRENCY, list.length)`），路径自净提到发请求之前；⑤**内容校验（sha256/长度）绝不重试**——坏字节重打多少次还是坏的，必须直接拒装；任一件最终取不到或校验不过都整单抛错，绝不拿部分文件冒充已取全。
+- **TDD**：新套件 `test/test-skillhub-bundle-retry.mjs`（R1–R9，28 判据，纯 LF）。夹具 `fakeUpstream` 逐轴忠实记录 `attempts{path:n}`、`listAttempts`、`peakInFlight`——**README.md 首次 fetch failed 后必须仍取回成功且该件请求数 >=3**；清单第一次抛错第二次成功必须整体成功；任一件坏字节整单抛；并发峰值 >1。RED 首跑 12 passed / 16 failed（逐字红形含 `README.md 首次连接失败后仍取回成功 [SkillHub 文件取回失败 README.md（fetch failed）]`、`并发确实在跑 [peak=1]`），GREEN 28 passed / 0 failed。
+- **变异自证（mut221，六刀全抓）**：`M1-attempts-one:9red M2-serial-only:1red M3-list-no-retry:2red M4-partial-success:5red M5-sha-not-checked:1red M6-no-attempt-count:1red RESTORED_IDENTICAL=true CLEAN=28 passed, 0 failed`。
+- **姊妹锁件零回归**：skillhub-source 21/0、skillhub-install-ref 26/0、skillhub-native-install 34/0、install-progress 19/0、ux-honesty 59/0、gate-contract 54/0、dead-exports 69/0、unjudged-exports 118/0、shipped 80/0(1skip)、temp-hygiene 7/0、harvest 231/0、live-verify 114/0、gate-summary-shape 8/0。
+- 门链段数 99⇒100（新增 `test/test-skillhub-bundle-retry.mjs`）。本批只动 SkillHub 取回容错，不动任何源目录的取数逻辑。
+
 ## 0.5.220 — ModelScope 视图腿的声明总数只认无 Query 的视图（缺口不再被洗成零）
 
 - **缺陷来源＝真机而非夹具**：0.5.219 的视图腿在真缓存副本上跑满一轮（sk142：14 轮、`covPages=99`、`covNew=112`，目录 89,074 → 89,186），行确实补上了，但 `modelScopeCatalogStats` 回的是 `{"rows":89186,"swept":true,"declared":788,"gap":0}`，四类分类话术随即退回 0.5.219 想消灭的那句谎——`ModelScope 分类在已取回的 89,186 行里筛出（该源目录共 89,235 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 2 条`。**差额明明落在上游分页深度之外（sk139 实测那些欠账行最老的是 2026-03-13），话术却在谎称新品**＝调度令第 4 条直指的逃避形，只是这次逃得比旧版更隐蔽。

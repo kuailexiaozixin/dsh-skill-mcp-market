@@ -119,6 +119,34 @@ function splitCanonical(reference) {
   return { owner: raw.slice(0, slash), slug: raw.slice(slash + 1) };
 }
 
+// 取回通路的容错口径（sk157 实测：用户点的 @clawhub_pskoett/self-improving-agent
+// 17 件 62,737 B，单件 851–3,266ms、串行合计 26.7s；README.md 连打 5 次 797–4,128ms，
+// 首件吃冷连接罚时）。单件 30s 上限本身够用，真正致命的是**一次抖动就整单报废**：
+// 旧写法每件只发一次请求、抛错即止，README.md 作为清单第一件抖一次用户就装不上，
+// 而串行遍历又把墙钟推到接近上限。所以这里带重试 + 件级限流并发；内容校验
+// （sha256/长度）绝不重试——坏字节重打多少次还是坏的，必须直接拒装。
+const SKILLHUB_ATTEMPTS = 4;
+const SKILLHUB_BACKOFF_MS = 250;
+const SKILLHUB_CONCURRENCY = 4;
+
+/** 传输层容错取回：连接抛错或非 2xx 都重打，退避翻倍；用尽后把末次错因如实带出。 */
+async function fetchWithRetry(url, timeoutMs, fetchImpl, label) {
+  let lastError = "";
+  for (let attempt = 1; attempt <= SKILLHUB_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, { headers: UA, signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) return { response, attempt };
+      lastError = "HTTP " + response.status;
+    } catch (e) {
+      lastError = String((e && e.message) || e);
+    }
+    if (attempt < SKILLHUB_ATTEMPTS) {
+      await new Promise((r) => setTimeout(r, SKILLHUB_BACKOFF_MS * 2 ** (attempt - 1)));
+    }
+  }
+  throw new Error(label + "（" + lastError + "，已重试 " + SKILLHUB_ATTEMPTS + " 次）");
+}
+
 /** 取回一个 SkillHub 条目的全部文件（含嵌套路径），逐件按清单 sha256/size 自证。 */
 export async function skillhubBundleFetch({ reference, version = "", fetchImpl = fetch } = {}) {
   const { owner, slug } = splitCanonical(reference);
@@ -127,43 +155,62 @@ export async function skillhubBundleFetch({ reference, version = "", fetchImpl =
   const listUrl = V1_BASE + "/api/v1/skills/" + encodeURIComponent(slug) + "/files?namespace=" + ns;
   let payload;
   try {
-    const r = await fetchImpl(listUrl, { headers: UA, signal: AbortSignal.timeout(25000) });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    payload = await r.json();
+    const listed = await fetchWithRetry(listUrl, 25000, fetchImpl, "SkillHub files 清单端点取回失败");
+    payload = await listed.response.json();
   } catch (e) {
-    throw new Error("SkillHub files 清单端点取回失败（" + String((e && e.message) || e) + "）");
+    throw new Error(String((e && e.message) || e));
   }
   const list = payload && Array.isArray(payload.files) ? payload.files : [];
   if (!list.length) throw new Error("SkillHub files 清单为空：该条目上游没有给出任何可取回的文件");
-  const files = {};
-  let totalBytes = 0;
+  // 路径自净必须在发请求之前：越界条目一件都不该被取。
   for (const row of list) {
     const p = String((row && row.path) || "").trim();
     if (!p) throw new Error("SkillHub 清单出现空路径条目，整单拒收");
     if (p.includes("..") || p.startsWith("/") || p.includes("\\") || /^[A-Za-z]:/.test(p)) {
       throw new Error("SkillHub 清单路径越界，整单拒收：" + p);
     }
-    const fileUrl = V1_BASE + "/api/v1/skills/" + encodeURIComponent(slug) + "/file?namespace=" + ns + "&path=" + encodeURIComponent(p) + tail;
-    let fr;
-    try {
-      fr = await fetchImpl(fileUrl, { headers: UA, signal: AbortSignal.timeout(30000) });
-    } catch (e) {
-      throw new Error("SkillHub 文件取回失败 " + p + "（" + String((e && e.message) || e) + "）");
-    }
-    if (!fr.ok) throw new Error("SkillHub 文件取回失败 " + p + "（HTTP " + fr.status + "）");
-    const buf = Buffer.from(await fr.arrayBuffer());
-    const want = String((row && row.sha256) || "").toLowerCase();
-    const got = crypto.createHash("sha256").update(buf).digest("hex");
-    if (want && want !== got) {
-      throw new Error("SkillHub 内容 sha256 与清单不符，拒绝落盘：" + p + "（实取 " + got.slice(0, 12) + "… ≠ 清单 " + want.slice(0, 12) + "…）");
-    }
-    const declared = Number(row && row.size);
-    if (Number.isFinite(declared) && declared >= 0 && buf.length !== declared) {
-      throw new Error("SkillHub 文件长度与清单不符，拒绝落盘：" + p + "（" + buf.length + " ≠ " + declared + "）");
-    }
-    files[p] = buf.toString("utf8");
-    totalBytes += buf.length;
   }
+  const files = {};
+  let totalBytes = 0;
+  let firstError = null;
+  let cursor = 0;
+  const grab = async () => {
+    while (cursor < list.length) {
+      const row = list[cursor++];
+      const p = String((row && row.path) || "").trim();
+      const fileUrl = V1_BASE + "/api/v1/skills/" + encodeURIComponent(slug) + "/file?namespace=" + ns + "&path=" + encodeURIComponent(p) + tail;
+      let fetched;
+      try {
+        fetched = await fetchWithRetry(fileUrl, 30000, fetchImpl, "SkillHub 文件取回失败 " + p);
+      } catch (e) {
+        if (!firstError) firstError = e;
+        continue;
+      }
+      const buf = Buffer.from(await fetched.response.arrayBuffer());
+      const want = String((row && row.sha256) || "").toLowerCase();
+      const got = crypto.createHash("sha256").update(buf).digest("hex");
+      if (want && want !== got) {
+        if (!firstError) {
+          firstError = new Error("SkillHub 内容 sha256 与清单不符，拒绝落盘：" + p + "（实取 " + got.slice(0, 12) + "… ≠ 清单 " + want.slice(0, 12) + "…）");
+        }
+        continue;
+      }
+      const declared = Number(row && row.size);
+      if (Number.isFinite(declared) && declared >= 0 && buf.length !== declared) {
+        if (!firstError) {
+          firstError = new Error("SkillHub 文件长度与清单不符，拒绝落盘：" + p + "（" + buf.length + " ≠ " + declared + "）");
+        }
+        continue;
+      }
+      files[p] = buf.toString("utf8");
+      totalBytes += buf.length;
+    }
+  };
+  const workers = [];
+  for (let i = 0; i < Math.min(SKILLHUB_CONCURRENCY, list.length); i += 1) workers.push(grab());
+  await Promise.all(workers);
+  // 任何一件最终取不到/校验不过都整单抛错：绝不拿部分文件或坏字节冒充「已取全」。
+  if (firstError) throw firstError;
   if (typeof files["SKILL.md"] !== "string") {
     throw new Error("SkillHub 清单里没有 SKILL.md，无法作为技能安装（清单 " + list.length + " 件）");
   }
