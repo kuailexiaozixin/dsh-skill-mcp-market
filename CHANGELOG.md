@@ -9,6 +9,9 @@
 - **变异自证 `mut218.mjs` 六刀全抓**：`M1-native-path-never:5red M2-no-sha-verify:1red M3-skillmd-not-required:1red M4-missing-file-skipped:1red M5-guard-bypassed:3red M6-wrong-base-host:20red`，`RESTORED_IDENTICAL=true`。
 - **姊妹锁件零回归**：skillhub-source 21/0、skillhub-category-vocab 39/0、ux-honesty 59/0、harvest 231/0、install-progress 19/0、manage-states 36/0、skill-subpanel-ui 34/0、unjudged-exports 118/0、dead-exports 69/0、temp-hygiene 7/0、suite-inventory 12/0。门链段数 97⇒**98**。
 - **两处自伤记档**：①`patch218.py` 对 `src/skills.js` 的替换块漏了换行归一（该文件全 CRLF），落码后多出 41 行 lone LF，且变异脚本因锚落在 LF 区而报 `SKIP(anchor=0)`——**EOL 审计必须在变异之前**；②sk135 曾在仓库 cwd 留下 `.clawhub/lock.json` 探针残留，被 suite-inventory 的「无未跟踪临时点文件」判据抓红，删除后复绿（守卫有效）。
+- **收口凭据**：commit `850479c`（7 files +361/−53，含新套件）+ tag 对象 `b44c6a0`（peel 850479c）；push try=1 直连 `d03543d..850479c`、`[new tag] v0.5.218`（job pwsh-df47c8ee148a4380）。CI run **46638674080** completed success。registry LATEST=0.5.218 shasum `2e8aec9b1281c440da693493b19e94a730637031`（try=15）；装机 try=1（`dsh.cmd plugin --profile desktop add dsh-skill-mcp-market@0.5.218`，- 0.5.217 / + 0.5.218）；profile-sync 7/0；verify218 十六锁 ALL_OK（含装机包内 skills.js/skillhub.js/cli-install.js 三文件形状与 EOL 干净）；链 98 段两批全绿（批 1–49 job pwsh-2637aafe61754b75，批 50–98 job pwsh-0e341c27446042c5）。
+- **装载实况与面板复核指引**：装机完成后宿主仍载旧码（`market.version` 报的 loadedAt 早于装机时刻）＝「装机≠装载」第 4 次；待宿主自然重启（禁杀宿主）后，在面板 SkillHub 搜 self-improving 再点安装，预期：不再出现 GitHub 404 文案，改为走 SkillHub 原生端点取回 5 件并落盘；同一搜索里 community/enterprise 源条目同法可装。
+- **0.5.219 候选**（取证在册）：①modelscope owner 欠账腿——sk130 已证 67 行欠账分属 41 个 owner、`Query=owner` 41 次即可取全，sk131 采样外推约 370 行是词表/追尾腿永远到不了的；②live-verify `:110` 旧「落在可达集合外」GAP 文案改口径（该归因已被 sk114–sk116 推翻）；③临时结果缓存根 62MB 无淘汰、131MB 目录件每请求重读盘（entryLimit 2MB 常量在 `src/sources.js:64`）。
 
 ## 0.5.217 — 恢复「详情」按钮对所有源可用 + SkillHub 安装身份纠偏
 
