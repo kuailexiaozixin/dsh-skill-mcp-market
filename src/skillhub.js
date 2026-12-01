@@ -1,4 +1,6 @@
 // SkillHub community source adapter (public, unauthenticated JSON API).
+import crypto from "node:crypto";
+
 const BASE = "https://api.skillhub.cn/api/skills";
 const UA = { "User-Agent": "dsh-skill-mcp-market/0.1 (+skill market)", accept: "application/json" };
 
@@ -94,6 +96,80 @@ export async function evaluation(slug) {
     updatedAt: Number(data && data.updatedAt) || 0,
   };
 }
+// 0.5.218 SkillHub 自己的文件端点就是完整取回通路（sk136/sk137 真上游实测钉死）：
+//   GET /api/v1/skills/<slug>/files?namespace=<@handle> → {count,files:[{path,sha256,size}]}
+//   GET /api/v1/skills/<slug>/file?namespace=<@handle>&path=<p>[&version=] → 原文件字节
+// 实测三类 source（community 60 / enterprise 25 / clawhub 35 行）逐文件 sha256 全对、
+// 长度全等 declared；嵌套路径存在（references/…、examples/中文目录/…）；清单外路径与
+// ../ 一律 404；缺 path 参数 400。而 skillhub CLI 的 install 只吃 GitHub 仓库形
+// owner/repo[/skill-name]，上游三类条目的 githubRepo 字段**全为 null** ⇒ 它对任何
+// SkillHub 条目都必然失败（用户三次实测 m54326/m55125/m55393 同一句
+// "Failed to connect to GitHub"）。所以安装走这里，不走 CLI。
+// 口径：清单驱动、逐件核验；任何一件取不到 / 校验不符 / 路径越界都整单抛错——
+// 绝不拿部分文件或坏字节冒充「已取全」。
+const V1_BASE = "https://api.skillhub.cn";
+
+/** 拆 @handle/slug（canonicalName）。拆不出作者就拒绝：同名 slug 属于多人。 */
+function splitCanonical(reference) {
+  const raw = String(reference || "").trim().replace(/^skillhub:/i, "");
+  const slash = raw.lastIndexOf("/");
+  if (slash <= 0 || slash === raw.length - 1) {
+    throw new Error("SkillHub 安装需要 @handle/slug 形标识，收到 " + JSON.stringify(raw));
+  }
+  return { owner: raw.slice(0, slash), slug: raw.slice(slash + 1) };
+}
+
+/** 取回一个 SkillHub 条目的全部文件（含嵌套路径），逐件按清单 sha256/size 自证。 */
+export async function skillhubBundleFetch({ reference, version = "", fetchImpl = fetch } = {}) {
+  const { owner, slug } = splitCanonical(reference);
+  const ns = encodeURIComponent(owner);
+  const tail = version ? "&version=" + encodeURIComponent(version) : "";
+  const listUrl = V1_BASE + "/api/v1/skills/" + encodeURIComponent(slug) + "/files?namespace=" + ns;
+  let payload;
+  try {
+    const r = await fetchImpl(listUrl, { headers: UA, signal: AbortSignal.timeout(25000) });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    payload = await r.json();
+  } catch (e) {
+    throw new Error("SkillHub files 清单端点取回失败（" + String((e && e.message) || e) + "）");
+  }
+  const list = payload && Array.isArray(payload.files) ? payload.files : [];
+  if (!list.length) throw new Error("SkillHub files 清单为空：该条目上游没有给出任何可取回的文件");
+  const files = {};
+  let totalBytes = 0;
+  for (const row of list) {
+    const p = String((row && row.path) || "").trim();
+    if (!p) throw new Error("SkillHub 清单出现空路径条目，整单拒收");
+    if (p.includes("..") || p.startsWith("/") || p.includes("\\") || /^[A-Za-z]:/.test(p)) {
+      throw new Error("SkillHub 清单路径越界，整单拒收：" + p);
+    }
+    const fileUrl = V1_BASE + "/api/v1/skills/" + encodeURIComponent(slug) + "/file?namespace=" + ns + "&path=" + encodeURIComponent(p) + tail;
+    let fr;
+    try {
+      fr = await fetchImpl(fileUrl, { headers: UA, signal: AbortSignal.timeout(30000) });
+    } catch (e) {
+      throw new Error("SkillHub 文件取回失败 " + p + "（" + String((e && e.message) || e) + "）");
+    }
+    if (!fr.ok) throw new Error("SkillHub 文件取回失败 " + p + "（HTTP " + fr.status + "）");
+    const buf = Buffer.from(await fr.arrayBuffer());
+    const want = String((row && row.sha256) || "").toLowerCase();
+    const got = crypto.createHash("sha256").update(buf).digest("hex");
+    if (want && want !== got) {
+      throw new Error("SkillHub 内容 sha256 与清单不符，拒绝落盘：" + p + "（实取 " + got.slice(0, 12) + "… ≠ 清单 " + want.slice(0, 12) + "…）");
+    }
+    const declared = Number(row && row.size);
+    if (Number.isFinite(declared) && declared >= 0 && buf.length !== declared) {
+      throw new Error("SkillHub 文件长度与清单不符，拒绝落盘：" + p + "（" + buf.length + " ≠ " + declared + "）");
+    }
+    files[p] = buf.toString("utf8");
+    totalBytes += buf.length;
+  }
+  if (typeof files["SKILL.md"] !== "string") {
+    throw new Error("SkillHub 清单里没有 SKILL.md，无法作为技能安装（清单 " + list.length + " 件）");
+  }
+  return { files, skillText: files["SKILL.md"], count: list.length, totalBytes, owner, slug };
+}
+
 function toItem(raw) {
   const namespace = raw.namespace || {};
   const canonical = namespace.canonicalName || raw.slug || "";

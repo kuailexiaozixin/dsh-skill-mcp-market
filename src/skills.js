@@ -9,11 +9,11 @@ import { scanSkillBundle, shouldBlockInstall } from "./verify.js";
 import { writeJson } from "./home.js";
 import { locateSkillRoot, readZip, stripCommonPrefix } from "./zip.js";
 import { clawhubResolve, lobehubAgentSkill, modelScopeSkill, modelScopeGitHubSkill } from "./extra-sources.js";
+import { skillhubBundleFetch } from "./skillhub.js";
 import { ensureDir, expandPath } from "./home.js";
 import {
   installViaSkillsShCli,
   installViaClawHubCli,
-  installViaSkillHubCli,
   installViaBrowseShCli,
   installViaTrustToolsCli,
 } from "./cli-install.js";
@@ -334,19 +334,25 @@ export async function installSkill({ source = "github", reference = "", skillDir
   }
 
   if (source === "skillhub") {
-    // Fast path: install via the official `skillhub` CLI (npx auto-downloads it).
-    // 身份必须是 canonicalName（installRefOf 已改为取 reference/namespace）——
-    // CLI 吃的是 skillhub 自己的 skill-id，给它别站页面地址只会白跑一趟。
+    // 0.5.218：走 SkillHub 自己的文件端点取全（清单驱动 + 逐件 sha256 自证），
+    // 不再调 skillhub CLI —— 它只吃 GitHub 仓库形 owner/repo，而上游三类 source 的
+    // githubRepo 字段全为 null（sk136 扫 120 行），等于每条必败；用户三次实测
+    // （m54326/m55125/m55393）都是同一句 "Failed to connect to GitHub"。
+    // 取回真失败时才谈 GitHub 回退，且只认真 GitHub 形地址（别站页面绝不进仓库通路）。
     const skillId = String(reference || "").trim();
     if (skillId) {
       try {
-        return await installViaSkillHubCli({ slug: skillId, reference: skillId, targetRoot, dir, name, force, skillDirs });
-      } catch (cliError) {
-        // 回退只认真 GitHub 形地址（upstreamUrl 字段）。旧写法把 reference 直接当
-        // GitHub repo 用，而 reference 可能是 clawhub 之类的页面地址（用户实测
-        // m54326：cannot resolve a branch for https:/clawhub.ai）；形状不过关时
-        // 就如实抛 CLI 的原始错误——那是真正发生的事，不拿一条解析错盖掉它。
-        console.log(`[dsh-market] skillhub CLI install failed: ${cliError.message}`);
+        const bundle = await skillhubBundleFetch({ reference: skillId });
+        const baseName = skillId.split("/").pop();
+        const meta = skillMetaFromText(bundle.skillText, kebab(baseName) || "skill");
+        return await writeSkill({
+          slug: meta.name || name || baseName,
+          files: bundle.files,
+          skillText: bundle.skillText,
+          origin: { source: "skillhub", reference: skillId, files: bundle.count, sha256Verified: true },
+        });
+      } catch (nativeError) {
+        console.log(`[dsh-market] skillhub native file fetch failed: ${nativeError.message}`);
         const ghRef = githubRefOf(upstreamUrl);
         if (ghRef) {
           console.log(`[dsh-market] skillhub falling back to GitHub ${ghRef}`);
@@ -356,7 +362,8 @@ export async function installSkill({ source = "github", reference = "", skillDir
             console.log(`[dsh-market] skillhub GitHub fallback failed: ${ghError.message}`);
           }
         }
-        throw cliError;
+        // 原生端点与 GitHub 回退都失败：抛原生错——那才是真正发生的事。
+        throw nativeError;
       }
     }
     // 没有 canonicalName 时，只有真 GitHub 形 upstreamUrl 才值得走仓库通路。

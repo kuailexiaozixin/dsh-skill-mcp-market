@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.218 — SkillHub 安装改走原生文件端点，撤下必败的 CLI 通路
+
+- **用户三次实测同一句失败**（m54326 / m55125 / m55393，逐字「安装失败：skillhub CLI failed: - Parsing skill ID... × Failed to connect to GitHub × Installation failed Not Found - https://docs.github.com/rest/repos/repos#get-a-repository」）。0.5.217 撤掉「把别站页面当仓库地址喂给 GitHub」之后，剩下的病形是**整条安装通路建在不可能成立的前提上**。
+- **取证钉死（sk133–sk137，全部真上游/真 CLI）**：skillhub CLI 的 install 只认 GitHub 仓库形 `owner/repo[/skill-name]`，给它 canonicalName 就去 GitHub 取仓库→404，给裸 slug 报 `Invalid skill ID format`（sk133/sk134）；sk136 扫三类 source（community 60 / enterprise 25 / clawhub 35 行）**githubRepo 字段全为 null**、行结构 28 键完全同构，⇒ **CLI 对任何 SkillHub 条目都必然失败**，「CLI 优先 + GitHub 回退」等于每条都只能抛 CLI 原文，面板上的安装按钮是假可用入口。clawhub CLI 反过来只吃裸 slug（sk135 实测能装出 5 文件，但带命名空间两形受拒，同名 slug 多作者会串归属，不能拿来当万能回退）。真正的通路是 SkillHub 自己的文件端点（sk137 钉死）：`GET /api/v1/skills/<slug>/files?namespace=<@handle>` 给 `{count,files:[{path,sha256,size}]}`，`GET .../file?namespace=&path=[&version=]` 给字节；三类 source 各一条**逐文件 sha256 全对、长度全等声明值**，嵌套路径原样存在（`references/…`、`examples/中文目录/课时1_….md`），清单外路径与 `../` 一律 404、缺 path 参数 400。
+- **修法**：`src/skillhub.js` 新增 `skillhubBundleFetch()`——清单驱动逐件取回、每件按清单 `sha256` 与 `size` 自证，清单为空 / 缺 `SKILL.md` / 清单内出现越界路径 / 任一件取不到或校验不符，**整单抛错，绝不落部分文件或坏字节**（宁可失败也不谎称取全）；`src/skills.js` 的 skillhub 支改为原生取回优先，取回失败才谈 GitHub 回退且仍只认真 GitHub 形（`githubRefOf` 守卫），最终抛的是原生错因；`src/cli-install.js` 里那条必败的 `installViaSkillHubCli` 整段删除，不留死码。
+- **TDD**：新套件 `test/test-skillhub-native-install.mjs` 34 判据（零真实网络，本地 stub 冒充两端点；覆盖取全/嵌套保留/sha 拒装/无 SKILL.md 拒装/少一件抛错/越界整单拒/三种命名空间形同构/真落盘含 `.market-install.json` 记 origin/安装过程一次 GitHub 请求都不发/静态锁 CLI 已撤），RED 4 passed, 13 failed ⇒ 修夹具两处自伤（`m[1]`→`m[2]` 分组误用、`readdirSync(recursive)` 把目录本身计入）后 GREEN **34 passed, 0 failed**；`test/test-skillhub-install-ref.mjs` Test 3 同步改锁（错因变量 `cliError`→`nativeError`，新增「不再引用必败 CLI」负锁）⇒ 26/0。
+- **变异自证 `mut218.mjs` 六刀全抓**：`M1-native-path-never:5red M2-no-sha-verify:1red M3-skillmd-not-required:1red M4-missing-file-skipped:1red M5-guard-bypassed:3red M6-wrong-base-host:20red`，`RESTORED_IDENTICAL=true`。
+- **姊妹锁件零回归**：skillhub-source 21/0、skillhub-category-vocab 39/0、ux-honesty 59/0、harvest 231/0、install-progress 19/0、manage-states 36/0、skill-subpanel-ui 34/0、unjudged-exports 118/0、dead-exports 69/0、temp-hygiene 7/0、suite-inventory 12/0。门链段数 97⇒**98**。
+- **两处自伤记档**：①`patch218.py` 对 `src/skills.js` 的替换块漏了换行归一（该文件全 CRLF），落码后多出 41 行 lone LF，且变异脚本因锚落在 LF 区而报 `SKIP(anchor=0)`——**EOL 审计必须在变异之前**；②sk135 曾在仓库 cwd 留下 `.clawhub/lock.json` 探针残留，被 suite-inventory 的「无未跟踪临时点文件」判据抓红，删除后复绿（守卫有效）。
+
 ## 0.5.217 — 恢复「详情」按钮对所有源可用 + SkillHub 安装身份纠偏
 
 - **缺陷一（用户实测 m54599/m54611/m54626/m54658：八个源 100+ 卡片「详情」全无响应）。**

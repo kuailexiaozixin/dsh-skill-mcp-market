@@ -108,8 +108,12 @@ console.log('Test 3: skillhub 分支静态锁 —— 回退必须过守卫，且
     (seg.match(/const ghRef = githubRefOf\(/g) || []).length);
   check('GitHub 回退仅在守卫给值时发生', /const ghRef = githubRefOf\([^)]*\);\s*\r?\n\s*if \(ghRef\)/.test(seg), '');
   check('别站页面不得裸进 GitHub 通路', !/const upstream = String\(reference \|\| ""\);\s*\r?\n\s*if \(upstream\) \{\s*\r?\n\s*return installSkill\(\{\s*\r?\n?\s*source: "github"/.test(seg), '');
-  check('CLI 失败且无可回退形时抛出的是 CLI 错（不是空转）',
-    /cliError/.test(seg) && /(throw|return).{0,160}cliError/.test(seg), seg.slice(0, 300));
+  // 0.5.218：通路换成原生文件端点，失败时抛的必须是「原生取回的错」而非空转——
+  // 名字从 cliError 改成 nativeError，锁的是同一个语义（不许吞错）。
+  check('取回失败且无可回退形时抛出的是原生错（不是空转）',
+    /nativeError/.test(seg) && /(throw|return).{0,200}nativeError/.test(seg), seg.slice(0, 300));
+  check('安装通路不再引用必败的 skillhub CLI',
+    !/installViaSkillHubCli/.test(seg), (seg.match(/installViaSkillHubCli/g) || []).length);
   check('守卫在文件里被真实引用（不是只导出）',
     /githubRefOf/.test(skillsSrc) && (skillsSrc.match(/githubRefOf/g) || []).length >= 2,
     (skillsSrc.match(/githubRefOf/g) || []).length);
