@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.217 — 恢复「详情」按钮对所有源可用 + SkillHub 安装身份纠偏
+
+- **缺陷一（用户实测 m54599/m54611/m54626/m54658：八个源 100+ 卡片「详情」全无响应）。**
+  根因＝0.5.141 引入的 `embedBlockedFor`：按响应头 X-Frame-Options / CSP frame-ancestors
+  把 clawhub / skills.sh / skillsmp / skillhub / modelscope 五源的详情入口置灰、MCP 卡
+  直接不渲染按钮。那份实测只在 Web 宿主（iframe）成立；宿主自带说明逐字
+  “Web uses an iframe…; Desktop uses Electron <webview>…”（用户截图 m54671 里内置
+  浏览器 tab 正常渲染 baidu.com，地址栏/前进/后退齐备）⇒ Desktop 是独立 WebContents
+  导航，页面级 CSP 管不到它。置灰不是「上游拦」，是我们自己造的死按钮。
+  修法＝删名单与两处用法（技能卡回 `disabled: !detailUrlFor(item)`、MCP 卡恢复渲染）；
+  `openDetail` 仍以内置浏览器停靠 tab 为主路，当前视图没有侧边栏（左侧菜单入口）时按
+  用户指定（m54781/m54783）退回系统浏览器，绝不静默失败。二阶缺陷同批修：
+  `detailUrlFor` 里 modelscope 的 ident 支前置于 homepage 兜底（旧码给站点根
+  modelscope.cn/studios）、skillsmp 优先精确 homepage（旧码丢技能目录路径）。
+- **缺陷二（用户实测 m54326 + 截图 m54324）。** 点 skillhub「self-improving agent」的
+  「安装」报 `cannot resolve a branch for https:/clawhub.ai`。链路：installRefOf 的
+  skillhub 支首选 `upstreamUrl`，而上游该字段常是**别站页面**（实测
+  `{@clawhub_ivangdavila/self-improving ⇒ upstream_url:"https://clawhub.ai/…"}`），
+  client 把它当 reference 传给 skills.install；CLI 失败后旧码把 reference 直接当
+  GitHub repo，parseRepoRef 只剥 github.com 前缀 ⇒ 站点地址被切成畸形 repo。
+  修法＝①installRefOf 的 skillhub 改取 canonicalName（`reference/namespace/slug/id`，
+  CLI 吃的那个）；②新增 `src/skills.js githubRefOf` 形状守卫（非 github.com 页面、
+  单段、带 @branch 的都归一或拒收），GitHub 回退只认真 GitHub 形 `upstreamUrl`，
+  无可回退形时如实抛 CLI 原始错误（不拿一条解析错盖掉真实失败）；③client 给
+  skillhub 也带 `upstreamUrl` 供回退。
+- **TDD**：`test-ux-honesty.mjs` Test 6 重写为「详情按钮对所有源一律可点 + URL 精度 +
+  开不出内置 tab 有明确去向」13 判据（RED 48/7 ⇒ GREEN 59/0）；新套件
+  `test-skillhub-install-ref.mjs` 四组 23 判据（RED 7/9 ⇒ GREEN 23/0，已挂链）。
+- **姊妹锁件零回归**：search-fanout-latency 211/0、clawhub-quality 97/0、
+  dead-exports 69/0、unjudged-exports 118/0、panel-tail 101/0、gate-contract 54/0、
+  skillhub-source 21/0、harvest 231/0、features 29/0、github-transport 13/0、
+  nocache 14/0、rpc-surface 6/0、installed-cache 88/0、temp-hygiene 7/0、
+  suite-inventory 12/0。
+
 ## 0.5.216 — 2026-12-01
 
 **ModelScope 分类态目录快路：目录已取尽后，不再把「已经在手的东西」推迟到请求里现场重打上游。**

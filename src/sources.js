@@ -658,6 +658,12 @@ const fallbackCache = makeCache(join(safeTempDir(), "dsh-market-cache"));
  *   clawhub    installRef 已是 "owner/slug"（CLI 直吃）
  *   github 系  upstreamUrl="owner/repo"（+ ref/skillDir 可选）
  *   modelscope id="modelscope:owner/name"
+ *   skillhub   canonicalName（namespace.canonicalName，CLI 吃的那个）
+ *              —— 绝不用 upstreamUrl：实测该字段常是**别站页面**
+ *              （{@clawhub_ivangdavila/self-improving ⇒ upstream_url:
+ *              "https://clawhub.ai/ivangdavila/self-improving"}），把它当安装
+ *              引用会把站点地址切进 repo 位（用户实测 m54326 报
+ *              cannot resolve a branch for https:/clawhub.ai）。
  */
 export function installRefOf(item) {
   if (!item) return "";
@@ -666,7 +672,7 @@ export function installRefOf(item) {
   if (source === "skills.sh") return String(item.installRef || item.homepage || item.owner || "");
   if (source === "clawhub") return String(item.installRef || item.upstreamUrl || item.slug || "");
   if (source === "modelscope") return String(item.modelScopeIdent || String(item.id || "").replace(/^modelscope:/, ""));
-  if (source === "skillhub") return String(item.upstreamUrl || item.slug || item.id || "");
+  if (source === "skillhub") return String(item.reference || item.namespace || item.slug || item.id || "");
   if (source === "browse.sh") return String(item.upstreamUrl || item.reference || item.slug || "");
   if (source === "lobehub") return String(item.reference || item.upstreamUrl || item.slug || "");
   return String(item.upstreamUrl || item.id || "");

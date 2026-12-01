@@ -1862,20 +1862,20 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         }
       };
 
-      // 各源详情页 URL 推导（统一通过 DSH 内置 sidebar-right browser tab 打开）。
+      // 各源详情页 URL 推导：一律「跳转到详情页面」，不搞浮窗、不搞内嵌。
       // 每个源都要给出可打开的地址：全部源的全部技能卡片都必须有「详情」按钮。
-      // embedBlockedFor(item) —— 该源的详情页是否**拒绝**被宿主内置浏览器承载。
-      // 宿主内置浏览器是以框架方式显示页面的，而实测响应头（直打真实页面）：
-      //   clawhub / skills.sh / github(skillsmp) → X-Frame-Options: DENY 且 CSP
-      //     frame-ancestors 'none'；skillhub → SAMEORIGIN；modelscope → 'self'。
-      // 这五个源都拒绝被非同源的宿主框架承载，点开只会是 Chromium 的灰色禁止图标；
-      // lobehub、browse.sh 实测未设限，trusttools 未测 —— 未测的源不进名单，因为
-      // 凭猜测限制用户与谎报内容同罪。宿主工具条上的「关闭沙箱限制」实测无效：
-      // 拦截来自页面级 CSP，不是宿主沙箱，所以这不是能绕的开。
-      const embedBlockedFor = (item) => {
-        const blocked = ['clawhub', 'skills.sh', 'skillsmp', 'skillhub', 'modelscope'];
-        return blocked.includes(String((item && item.source) || ''));
-      };
+      //
+      // 勘正（0.5.141 的结论只适用于 Web 宿主）：当初按响应头 X-Frame-Options /
+      // CSP frame-ancestors 把 clawhub / skills.sh / skillsmp / skillhub / modelscope
+      // 五个源的入口置灰，理由是「内置浏览器以框架方式承载，点开只会是空白拦截页」。
+      // 宿主自带说明逐字：“Web uses an iframe with application-managed history;
+      //  Desktop uses Electron <webview> with native navigation history and retained
+      //  pages.” —— Desktop 的内置浏览器是独立 WebContents 导航（用户实测截图里
+      // 地址栏、前进/后退、刷新齐备，baidu.com 正常渲染），页面级 CSP 管不到它。
+      // 于是那份名单不是「上游拦」，而是我们自己造的回归：按钮写着「详情」却点不动
+      // （用户实测 m54599/m54611/m54626/m54658：八个源 100+ 卡片全部无响应）。
+      // 恢复口径：只要条目推得出 URL，「详情」就必须可点，走内置浏览器停靠 tab；
+      // 当前视图根本没有侧边栏时（左侧菜单入口）按用户指定改走系统浏览器。
       
       const detailUrlFor = (item) => {
         if (!item) return '';
@@ -1889,11 +1889,20 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
           if (slug) return `https://www.skillhub.cn/skills/${slug}`;
           return homepage;
         }
+        if (source === 'modelscope') {
+          // 必须排在 homepage 之前：上游 homepage 常是站点根（modelscope.cn/studios），
+          // 点详情要落在这条技能自己的页面上，不是根目录。
+          const ident = item.modelScopeIdent || '';
+          if (ident) return `https://modelscope.cn/skills/${ident}`;
+          return homepage;
+        }
         if (source === 'skillsmp') {
-          // upstreamUrl 格式为 owner/repo@branch，取 @ 前的部分拼 GitHub URL。
+          // homepage 是精确到技能目录的 GitHub 路径（…/tree/main/.agents/skills/<name>），
+          // 优先它；只有缺 homepage 时才退回 upstreamUrl 拼仓库根（owner/repo@branch）。
+          if (homepage) return homepage;
           const repo = upstream.split('@')[0];
           if (repo) return `https://github.com/${repo}`;
-          return homepage;
+          return '';
         }
         if (homepage) return homepage;
         if (source === 'skills.sh') {
@@ -1905,18 +1914,17 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         if (source === 'browse.sh') {
           return slug ? `https://browse.sh/skills/${owner ? owner + '/' : ''}${slug}` : '';
         }
-        if (source === 'modelscope') {
-          const ident = item.modelScopeIdent || '';
-          return ident ? `https://modelscope.cn/skills/${ident}` : '';
-        }
+
         if (upstream) return `https://github.com/${upstream}`;
         return '';
       };
 
-      // 在 DSH 内置 sidebar-right browser tab 中打开详情页（绝不使用系统浏览器）。
-      // 右侧栏按 Session 挂载：市场面板占满主列时没有挂载的 Session，openTab 会拒绝。
-      // 先回到会话（selectPanel(null)），再打开内置浏览器 tab；永远不回退到系统浏览器。
-      // 详情页以停靠 tab 呈现（不展开右侧栏、不用浮窗，避免同时弹出侧边栏+浮窗的突兀感）。
+      // 在 DSH 内置 sidebar-right browser tab 中打开详情页 —— 这是主路，停靠 tab 导航，
+      // 不是 iframe：Desktop 宿主用 Electron <webview> / WebContentsView 承载，上游页面的
+      // CSP frame-ancestors 拦不到（见 detailUrlFor 上方那段勘正）。
+      // 右侧栏按 Session 挂载：从左侧菜单进入时主面板上没有挂载的 Session，openTab 会拒绝。
+      // 先回到会话（selectPanel(null)）再重试；仍然开不出（当前视图压根没有侧边栏概念）
+      // 时按用户指定（m54781/m54783）退回系统浏览器，绝不静默失败。
       const openDetail = (item) => {
         const url = detailUrlFor(item);
         if (!url) {
@@ -1947,7 +1955,12 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
             requestAnimationFrame(() => retry(left - 1));
             return;
           }
-          setError('无法在 DSH 内置浏览器中打开详情：右侧栏当前不可用');
+          // 当前视图没有侧边栏（左侧菜单入口）：按用户指定跳转详情页。
+          try {
+            const w = typeof window !== 'undefined' ? window : null;
+            if (w && typeof w.open === 'function') { w.open(url, '_blank'); return; }
+          } catch { /* 没有可用的窗口对象：落到下面的判词 */ }
+          setError('无法打开详情页：内置浏览器与系统浏览器都不可用');
         };
         retry(40);
       };
@@ -1962,7 +1975,9 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
             // 每个源产出的 installRef 已在 handler 里统一（见 src/sources.js installRefOf）。
             // 这里只做最后兜底，不再堆叠 per-source 三元。
             reference: item.installRef || item.upstreamUrl || item.id,
-            upstreamUrl: item.source === 'modelscope' ? (item.upstreamUrl || '') : '',
+            // modelscope 用它取上游仓库；skillhub 用它做 GitHub 回退（形状不过关
+            // 就不会走 GitHub 通路，见 src/skills.js githubRefOf）。
+            upstreamUrl: item.source === 'modelscope' || item.source === 'skillhub' ? (item.upstreamUrl || '') : '',
             skillDir: item.skillDir || (item.source === 'skills.sh' ? (item.slug || '') : ''),
             ref: item.ref || '',
             name: item.slug,
@@ -2467,8 +2482,8 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
             }, busy === 'quality:' + String(item.namespace || item.slug) ? '评测中…' : '质量') : null,
             h('button', {
               style: { ...S.btn(), padding: '0 6px' },
-              title: embedBlockedFor(item) ? '该站点拒绝被内嵌，内置浏览器里只会是空白拦截页（请改用安装或上游站点查看）' : detailUrlFor(item) ? '在 DSH 内置浏览器中查看详情' : '该条目没有可打开的详情页',
-              disabled: !detailUrlFor(item) || embedBlockedFor(item),
+              title: detailUrlFor(item) ? '在 DSH 内置浏览器中查看详情' : '该条目没有可打开的详情页',
+              disabled: !detailUrlFor(item),
               onClick: () => openDetail(item),
             }, '详情'),
             (installed ?? []).some((x) => x.slug === item.slug)
@@ -2503,10 +2518,10 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
           h('div', { style: S.meta }, h('span', null, item.slug)),
           item.note ? h('div', { style: S.status }, item.note) : null,
            h('div', { style: S.row },
-             detailUrlFor(item) && !embedBlockedFor(item) ? h('button', {
+             detailUrlFor(item) ? h('button', {
                style: { ...S.btn(), padding: '0 6px' },
-               title: embedBlockedFor(item) ? '该站点拒绝被内嵌，内置浏览器里只会是空白拦截页（请改用安装或上游站点查看）' : detailUrlFor(item) ? '在 DSH 内置浏览器中查看详情' : '该条目没有可打开的详情页',
-               disabled: !detailUrlFor(item) || embedBlockedFor(item),
+               title: '在 DSH 内置浏览器中查看详情',
+               disabled: false,
                onClick: () => openDetail(item),
              }, '详情') : null,
              h('button', {

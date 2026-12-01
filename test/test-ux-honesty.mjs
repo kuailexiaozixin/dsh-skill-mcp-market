@@ -96,33 +96,61 @@ console.log('Test 5: 同条件在途请求去重（真值表 + 双侧接线）')
 console.log('');
 
 console.log('');
-console.log('Test 6: 面板不得呈现「点了拿不到内容」的详情入口（live 实测取证）');
+console.log('Test 6: 详情按钮对所有源一律可点（禁止按源置灰/隐藏）');
 {
-  // 实测（点 clawhub 卡片的「详情」）：宿主内置浏览器 tab 以框架方式承载页面，
-  // clawhub 回 X-Frame-Options: DENY + CSP frame-ancestors 'none'，于是 tab 里只有
-  // Chromium 的灰色禁止图标 —— 按钮写着「查看详情」，用户拿到的是空白拦截页。
-  // 与「质量按钮永远点不动」同一类缺陷，只是发生在点击之后。逐源实测的响应头：
-  //   clawhub DENY/'none'、skills.sh DENY/'none'、github(skillsmp) deny/'none'、
-  //   skillhub SAMEORIGIN、modelscope 'self' → 都拒绝被非同源宿主内嵌；
-  //   lobehub、browse.sh 未设 → 可以内嵌。判据按「实测过拒绝」而不是按猜测。
-  const s = grabFn('embedBlockedFor');
-  check('embedBlockedFor 已定义', s !== null, 'client.js 里找不到');
-  if (s) {
-    const f = new Function(s + NL + "; return embedBlockedFor;")();
-    for (const src of ['clawhub', 'skills.sh', 'skillsmp', 'skillhub', 'modelscope']) {
-      check(src + ' 实测拒绝内嵌 → 入口不可用', f({ source: src }) === true, String(f({ source: src })));
-    }
-    for (const src of ['lobehub', 'browse.sh']) {
-      check(src + ' 未实测到拒绝 → 不置灰（不凭猜限制）', f({ source: src }) === false, String(f({ source: src })));
-    }
-    check('未知源不置灰（保守：只限制实测过的）', f({ source: 'trusttools' }) === false);
-    check('空入参不抛', f(null) === false && f(undefined) === false);
-  }
-  // 接线：两个站点的详情按钮都必须用它，且被拦时不得再承诺「查看详情」
-  check('技能卡详情按钮接可打开性判定', countHits(client, 'disabled: !detailUrlFor(item) || embedBlockedFor(item)') >= 1);
-  check('MCP 卡同口径（不只修一侧）', countHits(client, 'detailUrlFor(item) && !embedBlockedFor(item) ? h(') >= 1);
-  check('被拦时 title 说明原因而非承诺内容', countHits(client, '该站点拒绝被内嵌') >= 1);
-  check('未出现「点了仍打内置浏览器」的旧承诺残留', countHits(client, "title: detailUrlFor(item) ? '在 DSH 内置浏览器中查看详情'") === 0);
+  // 回归（用户实测 m54599/m54611/m54626/m54658 + 截图 m54671）：八个技能市场的
+  // 卡片上「详情」按钮全都没反应。根因是 0.5.141 引入的 embedBlockedFor —— 它假定
+  // 宿主内置浏览器「以框架方式」承载页面，于是把 clawhub / skills.sh / skillsmp /
+  // skillhub / modelscope 五个源的入口置灰、MCP 卡直接不渲染按钮。
+  //
+  // 这个前提在 Desktop 宿主上不成立：宿主自带说明（resources/app.asar 内逐字）
+  //   “Web uses an iframe with application-managed history; Desktop uses Electron
+  //    <webview> with native navigation history and retained pages.”
+  // Desktop 走 <webview> / WebContentsView 独立 WebContents 导航，页面级
+  // CSP `frame-ancestors` 与 X-Frame-Options 都管不到它（用户截图 m54671 里
+  // 内置浏览器 tab 正常渲染 baidu.com，并把地址栏、前进后退、刷新都给了）。
+  // 所以置灰不是「上游拦」，而是我们自己造的回归：按钮写着「详情」却点不动。
+  //
+  // 判据：不再按源置灰，任何有 URL 的条目都必须能点进内置浏览器。
+  check('不再存在按源置灰的名单函数', grabFn('embedBlockedFor') === null,
+    'embedBlockedFor 仍在 client.js 里');
+  check('技能卡详情按钮只按 URL 可打开性禁用',
+    countHits(client, 'disabled: !detailUrlFor(item),') >= 1);
+  check('技能卡按钮不再出现置灰名单判定',
+    countHits(client, 'embedBlockedFor(item)') === 0);
+  check('MCP 卡详情按钮不再因源被隐藏',
+    countHits(client, "detailUrlFor(item) && !embedBlockedFor(item) ? h(") === 0);
+  check('MCP 卡详情按钮按 URL 存在与否渲染', countHits(client, 'detailUrlFor(item) ? h(') >= 1);
+  check('按钮 title 恢复承诺「在内置浏览器中查看」',
+    countHits(client, "title: detailUrlFor(item) ? '在 DSH 内置浏览器中查看详情'") >= 1);
+  check('不再出现「该站点拒绝被内嵌」的放弃式说明',
+    countHits(client, '该站点拒绝被内嵌') === 0);
+
+  // 二阶缺陷（同一轮实测 sk137/sk139）：按钮能点了，URL 却指向站点根或仓库根，
+  // 用户看到的仍是「详情不对」。modelscope 的 ident 支必须排在 homepage 之前，
+  // skillsmp 的精确 homepage（…/tree/main/.agents/skills/<name>）必须优先于仓库根。
+  const du = grabFn('detailUrlFor') || '';
+  const body = du.replace(/\r\n/g, NL);
+  check('modelscope ident 支排在 homepage 兜底之前',
+    body.indexOf("source === 'modelscope'") >= 0
+    && body.indexOf("source === 'modelscope'") < body.indexOf('if (homepage) return homepage;'),
+    body.slice(0, 80));
+  check('modelscope 给出逐技能地址而非站点根',
+    /modelscope\.cn\/skills\/\$\{ident\}/.test(body));
+  check('skillsmp 优先精确 homepage（不是仓库根）',
+    body.indexOf("source === 'skillsmp'") >= 0
+    && (() => {
+      const at = body.indexOf("source === 'skillsmp'");
+      const seg = body.slice(at, at + 500);
+      return seg.indexOf('if (homepage) return homepage;') >= 0
+        && seg.indexOf('if (homepage) return homepage;') < seg.indexOf('upstream.split');
+    })(),
+    'skillsmp 段未先给 homepage');
+  // 开不出内置 tab 时不得静默：按用户指定（左侧菜单入口无侧栏概念）跳转详情页。
+  const od = grabFn('openDetail') || '';
+  check('内置 tab 开不出时有明确去向（不再只留一句不可用）',
+    /window !== 'undefined'/.test(od.replace(/\r\n/g, NL)) && /w\.open\(url/.test(od.replace(/\r\n/g, NL)),
+    od.slice(0, 60));
 }
 
 console.log('');

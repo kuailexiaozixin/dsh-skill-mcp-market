@@ -193,6 +193,28 @@ export function resolveInsideRoot(root, slug) {
   return normTarget;
 }
 
+/**
+ * 只有真 GitHub 形引用才允许进 GitHub 安装通路。
+ * 返回归一的 "owner/repo"，不是 GitHub 形就回空串（调用方据此决定回退与否）。
+ * 防的是：把 https://clawhub.ai/owner/skill、https://modelscope.cn/skills/a/b 这类
+ * 站点页面地址喂给 parseRepoRef —— 它只剥 github.com 前缀，于是站点地址被切成
+ * repo="https:/clawhub.ai" 的畸形串，最终报 cannot resolve a branch for https:/clawhub.ai。
+ */
+export function githubRefOf(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  if (/^https?:\/\//i.test(text) && !/^https?:\/\/(www\.)?github\.com\//i.test(text)) return "";
+  const stripped = text
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+    .replace(/^https?:\/\/cdn\.jsdelivr\.net\/gh\//i, "")
+    .replace(/\.git$/i, "")
+    .split("@")[0]
+    .split("/")
+    .filter(Boolean);
+  if (stripped.length < 2) return "";
+  return stripped[0] + "/" + stripped[1];
+}
+
 export async function installSkill({ source = "github", reference = "", skillDir = "", dir = "", name = "", ref = "", force = false, skillDirs, cache, upstreamUrl = "" } = {}) {
   const roots = skillDirs && skillDirs.length > 0 ? skillDirs : [];
   if (roots.length === 0) throw new Error("no skill directories are configured");
@@ -313,18 +335,34 @@ export async function installSkill({ source = "github", reference = "", skillDir
 
   if (source === "skillhub") {
     // Fast path: install via the official `skillhub` CLI (npx auto-downloads it).
+    // 身份必须是 canonicalName（installRefOf 已改为取 reference/namespace）——
+    // CLI 吃的是 skillhub 自己的 skill-id，给它别站页面地址只会白跑一趟。
     const skillId = String(reference || "").trim();
     if (skillId) {
       try {
         return await installViaSkillHubCli({ slug: skillId, reference: skillId, targetRoot, dir, name, force, skillDirs });
       } catch (cliError) {
-        console.log(`[dsh-market] skillhub CLI install failed, falling back to GitHub: ${cliError.message}`);
+        // 回退只认真 GitHub 形地址（upstreamUrl 字段）。旧写法把 reference 直接当
+        // GitHub repo 用，而 reference 可能是 clawhub 之类的页面地址（用户实测
+        // m54326：cannot resolve a branch for https:/clawhub.ai）；形状不过关时
+        // 就如实抛 CLI 的原始错误——那是真正发生的事，不拿一条解析错盖掉它。
+        console.log(`[dsh-market] skillhub CLI install failed: ${cliError.message}`);
+        const ghRef = githubRefOf(upstreamUrl);
+        if (ghRef) {
+          console.log(`[dsh-market] skillhub falling back to GitHub ${ghRef}`);
+          try {
+            return await installSkill({ source: "github", reference: ghRef, skillDir, dir: targetRoot, name, force, skillDirs });
+          } catch (ghError) {
+            console.log(`[dsh-market] skillhub GitHub fallback failed: ${ghError.message}`);
+          }
+        }
+        throw cliError;
       }
     }
-    // Fallback: if the CLI failed or there's no reference, try the old GitHub path.
-    const upstream = String(reference || "");
-    if (upstream) {
-      return installSkill({ source: "github", reference: upstream, skillDir, dir: targetRoot, name, force, skillDirs });
+    // 没有 canonicalName 时，只有真 GitHub 形 upstreamUrl 才值得走仓库通路。
+    const ghRef = githubRefOf(upstreamUrl || skillId);
+    if (ghRef) {
+      return installSkill({ source: "github", reference: ghRef, skillDir, dir: targetRoot, name, force, skillDirs });
     }
     throw new Error("this SkillHub entry has no install reference");
   }
