@@ -10,8 +10,8 @@
 // 夹具教训（37）：各段行必须占**互不重叠**的连续区段，计数一律由构造时记账现算，
 //   绝不在判据里硬写数字（前两版都因取位交叠把判据算错，红形是夹具错不是代码错）。
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { safeTempDir } from "../src/home.js";
 import * as ES from "../src/extra-sources.js";
 import { makeCache } from "../src/sources.js";
 
@@ -109,7 +109,9 @@ function makeWindowTransport(all, windowPages = 3) {
 
 const seed = (dir, key, value) => fs.writeFileSync(path.join(dir, key + ".json"), JSON.stringify({ at: Date.now(), value }));
 const mkHome = (name) => {
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "dsh-msfast-")), name || "cache");
+  // safeTempDir()（src/home.js）而非 os.tmpdir()：temp-hygiene Test2 锁「所有 mkdtempSync
+  // 必须以 safeTempDir() 为父目录」，裸 tmpdir() 在 agent 进程里可能返回含 'undefined' 的相对串。
+  const dir = path.join(fs.mkdtempSync(path.join(safeTempDir(), "dsh-msfast-")), name || "cache");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 };
