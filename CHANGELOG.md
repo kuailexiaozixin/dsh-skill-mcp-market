@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.223 — ModelScope 轻探测失败不再冒充「已扫完」
+
+- **缺陷来自真机，不是猜的**：只读体检真缓存（探针 sk166）拿到水位文件 `modelscope:coverage:v1` 的实际内容＝`step:0`、`views` 空、`declared:0`、`swept:true`、`steady:true`。也就是说视图补取腿**一页都没扫过**，却对外宣称「可枚举的视图已各扫一轮、没有缺口」；`steady:true` 还把下一次重扫的间隔从六小时拉到七天，而每轮又会重写时间戳续命——一次网络抖动就把这条腿永久关死。目录 89,075 行、上游声明 89,219 条，缺口被算成 0。
+- **根因**：`pumpModelScopeCatalog` 的视图腿入口先用一次 `PageSize=1` 轻调用取声明值，那次调用抛错时 catch 里什么都不做，`declared` 留 0；随后「声明值不大于目录行数」的分支把 0 当成「已经到齐」，直接写 `swept:true` 加 `steady:true` 收工。**「没测到」被写成「已确认无事」**——正是调度令第四条禁止的形状：用一个看起来合规的结论代替继续取全。
+- **修法**：给水位加一个独立凭据字段 `probed`，只有真的拿到正数声明值才置真。探测失败时本轮**绝不写水位**、`covSwept` 记 false，下一轮立刻重探；拿到声明值且不大于目录行数才允许写「扫完且无缺口」；扫描循环入口补 `probed:true`，免得 0.5.219 时代留下的半截水位被当成没测到而从头再来。读取侧的静默门也绑在 `probed` 上：盘上已有的坏水位（`swept:true` 但 `declared:0`）不再被沿用，新码第一轮就会重测纠正——**坏数据必须能自愈，不能等七天过期**。
+- **TDD**：新套件 `test/test-modelscope-probe-honesty.mjs`（P1–P8，27 判据）。RED 首轮 7 passed / 12 failed，红形与真机逐字同构（`covSwept:true`、水位被写成 `declared:0 swept:true steady:true`、第二轮不再重探）。GREEN 27/0。夹具把「轻探测抛错」与「轻探测回 0」分成两种注入，两种都不许落成结论态。
+- **变异自证**：`mut223.mjs` 六刀全抓——M1 探测失败也算测过（8 红）、M2 回 0 也算测过（2 红）、M3 没测过照样写结论（8 红）、M4 静默门不认 `probed`（3 红）、M5 结论水位丢掉 `probed`（1 红）、M6 扫描轮不补 `probed`（2 红），还原后 27/0。首轮 M4/M5 抓到 0 红，暴露两条判据是假绿，补 P8 自愈判据与 P3 凭据判据后才转红。
+- **真机自愈验证**：sk167 把真缓存四件（目录/分区/追尾/覆盖水位）拷进临时目录，用修复后的码跑两轮泵。第一轮就重新轻探测（`declared` 从 0 变 89,238）、真扫 8 页、补回 24 行；第二轮再扫 8 页又补 14 行，目录 89,078 → 89,116，缺口从「0（谎）」变「122（诚实）」，判定 `NOT_LOCKED_ANYMORE`。真缓存全程未动。
+- **姊妹锁零回归**：view-sweep 34/0、stalled-coverage 19/0、catalog-fastpath 26/0、partition 42/0、tail-chase 31/0、total-guard 21/0、category-vocab 181/0（2 skip）、total-pages 48/0、warm-budget 17/0、catalog-pump 40/0、harvest 231/0、live-verify 114/0、cache-root-parity 15/0、temp-hygiene 7/0、suite-inventory 12/0、gate-contract 54/0、dead-exports 69/0、unjudged-exports 118/0。门链段数 101 → 102。
+- **顺带带上 0.5.222 的 CI 合规修复（纯测试，无运行时差异）**：0.5.222 的 CI（run 46713721028）唯一红是既有守卫 `test-anchor-lib.mjs` 拦下新套件里两条「纯标识符的裸子串否定断言」。那是守卫的正确拦截：将来出现更长的合法标识符就会误红。已改用 `absent()` 判定，anchor-lib 44/0、browse-native-install 50/0。因此 0.5.222 不再单独发布，由本版一并带上。
+
 ## 0.5.222 — browse.sh 安装改走原生文件清单，彻底撤下 CLI 通路
 
 - **真机来源**：用户实测报「browse.sh 技能安装失败：browse CLI failed: 。browse.sh 条目需要通过官方 browse CLI 安装（npm i -g browse）……」（截图 m56469）。宿主自述 market.version 为 0.5.219（loadedAt 2026-12-01T15:14:11.359Z），**装载的就是当时最新码 ⇒ 这是真代码缺陷，不是装载滞后**。

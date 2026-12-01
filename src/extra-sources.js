@@ -2361,25 +2361,42 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
   if (pages === 0 && msPendingWords(table).length === 0) {
     const cov0 = await cache.get(MS_COV_KEY, MS_CATALOG_TTL);
     const covGapMs = cov0 && cov0.steady === true ? MS_COV_STEADY_MS : MS_COV_INTERVAL_MS;
-    if (cov0 && cov0.swept === true && Date.now() - (Number(cov0.at) || 0) < covGapMs) {
+    // 0.5.223：沿用上一轮结论的前提是那一轮**真测到过声明值**（probed）。旧码把探测失败
+    // 也写成 swept:true/declared:0（真机 sk166 即此形），若继续认它，视图腿要白锁 7 天。
+    if (cov0 && cov0.swept === true && cov0.probed === true && Date.now() - (Number(cov0.at) || 0) < covGapMs) {
       covSwept = true; // 间隔门内：沿用上一轮结论，一个视图请求都不打
     } else {
       let state = cov0 && cov0.swept !== true ? cov0 : null;
       if (!state) {
         // 一次 PageSize=1 轻探测问「上游现在共多少条」（与快路总数口径同源），只为判断有没有
-        // 已知缺口 —— 已到声明值就不必重扫 96 个视图请求，探测失败则本轮不扫、下轮再来。
+        // 已知缺口 —— 已到声明值就不必重扫 96 个视图请求。
+        // 0.5.223：探测**失败**与探测**回 0** 都不是「已确认无缺口」。真机凭据 sk166：水位被写成
+        // {declared:0, swept:true, steady:true} 而目录 89,075 行、上游声明 89,219+ —— 旧码 catch
+        // 静默后 declared 留 0，`0 > catalog.length` 为假就落进「无缺口」支，一次抖动把视图腿锁死
+        // 7 天（steady 间隔）且每轮重写 at 续命，等于用「没测到」冒充「测过且没事」。
+        // 现在只有 probed 为真（这一轮或历史水位真测到正值）才允许写结论态。
         let declared = Number(cov0 && cov0.declared) || 0;
+        let probed = cov0 && cov0.probed === true;
         try {
           const one = await msFetchPage(transport, { query: "", pageNumber: 1, pageSize: 1, timeoutMs: MS_CENSUS_TIMEOUT_MS });
-          if (Number(one.total) > declared) declared = Number(one.total);
-        } catch { /* 拿不到声明值：宁可不动，也绝不拿假缺口去烧上游 */ }
-        if (declared > catalog.length) state = { at: Date.now(), step: 0, views: {}, declared, swept: false };
-        else {
+          if (Number(one.total) > 0) {
+            if (Number(one.total) > declared) declared = Number(one.total);
+            probed = true;
+          }
+        } catch { /* 没测到：本轮不动水位，下一轮立即重探 */ }
+        if (!probed) {
+          covSwept = false;
+        } else if (declared > catalog.length) {
+          state = { at: Date.now(), step: 0, views: {}, declared, probed: true, swept: false };
+        } else {
           covSwept = true;
-          try { await cache.put(MS_COV_KEY, { at: Date.now(), step: 0, views: {}, declared, swept: true, steady: true }); } catch { /* 尽力而为 */ }
+          try { await cache.put(MS_COV_KEY, { at: Date.now(), step: 0, views: {}, declared, probed: true, swept: true, steady: true }); } catch { /* 尽力而为 */ }
         }
       }
       if (state) {
+        // 能走到这里必然真测到过正的声明值（上面 !probed 已拦下）；把凭据钉在水位上，
+        // 免得 0.5.219 遗留的半截水位（无 probed 字段）被下一轮当成「没测到」。
+        state.probed = true;
         const steps = msCoverageSteps();
         const views = state.views || {};
         let cur = Number(state.step) || 0;

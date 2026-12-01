@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { safeTempDir } from '../src/home.js';
+import { absent } from './anchor-lib.mjs';
 import * as SK from '../src/skills.js';
 
 let passed = 0, failed = 0;
@@ -166,9 +167,11 @@ console.log('R0 静态形状（CLI 通路必须整体撤下）');
   const skillsSrc = liveCode(read('../src/skills.js'));
   const srcs = liveCode(read('../src/sources.js'));
   const browseSrc = read('../src/browse.js');
-  check('R0 skills.js 不再引用 installViaBrowseShCli', !skillsSrc.includes('installViaBrowseShCli'),
+  // 纯标识符的否定断言必须走 absent()（test-anchor-lib 的裸子串守卫：
+  // 将来出现 installViaBrowseShCliV2 这类合法长名，裸 includes 会误红）。
+  check('R0 skills.js 不再引用 installViaBrowseShCli', absent(skillsSrc, 'installViaBrowseShCli'),
     (skillsSrc.match(/installViaBrowseShCli/g) || []).length);
-  check('R0 cli-install.js 里 installViaBrowseShCli 整体撤下', !cli.includes('installViaBrowseShCli'),
+  check('R0 cli-install.js 里 installViaBrowseShCli 整体撤下', absent(cli, 'installViaBrowseShCli'),
     (cli.match(/installViaBrowseShCli/g) || []).length);
   check('R0 旧话术「npm i -g browse」已从活代码删除', !skillsSrc.includes('npm i -g browse') && !cli.includes('npm i -g browse'), 'still present');
   check('R0 旧话术「browse CLI 未在任何已知 agent 目录」已删', !cli.includes('browse CLI 未在任何已知'), 'still present');
