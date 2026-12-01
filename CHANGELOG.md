@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.225 — trusttools 整页重试 + AbortSignal 超时归类（一次抖动不再报废整屏）
+
+- **真机凭据（sk178，宿主 RPC 实点）**：trusttools 一屏 `http=200 wall=77893ms items=0`，`sourceErrors` 里是裸英文 `trusttools：The operation was aborted due to timeout`。同一次探测里 skillhub 2133ms/248451 条、browse.sh 1774ms/479 条、modelscope 1965ms/89240 条都正常 ⇒ 不是全网抖动，是这一家的连接质量。
+- **抖动量化（sk175/sk176/sk177）**：`GET /api/skills?limit=1` 十次 ok=8 fail=4（成功时延 1000–24052ms）；同端点 `limit=100` 十次里 curl 3/10、fetch 3/10；走 python→curl→fetch 升级链六次里 1 次三层全败（91s）。⇒ **换传输救不了**（默认已是升级链），多轮重试才是取全正解；POST 腿三连全成功，问题集中在 GET 腿。
+- **修法（`src/extra-sources.js` trusttools 腿）**：新增 `TRUSTTOOLS_ATTEMPTS = 3` 与 `TRUSTTOOLS_BACKOFF_MS = 400`；取页出口 `fetchTrustToolsPage` 被重试循环包住，成功即清错跳出，线性退避（400ms、800ms），三次用尽仍失败才如实抛错——上限锁死是为了不白烧上游。页缓存写入挪到重试成功之后，命中缓存的第二轮一次上游都不发（T4 护栏）。
+- **修法（`src/sources.js` classifyFailure）**：`The operation was aborted due to timeout` 原先不匹配任何一条归类（响应超时 / HTTP 三位数 / 取数脚本 / fetch failed 一族 / 形态不符），落到最后的裸文案兜底，于是英文原文直接进面板。新增一条归类：命中 aborted due to timeout / operation was aborted / AbortSignal ⇒ 「该来源响应超时（上游未在时限内应答），这一屏未取到数据」。这句话仍然如实：它说的是这一屏没取到，不是「该源没有数据」。
+- **TDD**：新套件 `test/test-trusttools-resilience.mjs`（T1–T7，20 判据）。夹具忠实性照 test-trusttools-hint 契约——只吃 limit 参数、pagination 原样回显、失败形用真机逐字文案；且**先判失败再计数**（计数写在判断之前会让第一次请求永远落不进失败窗口，首版即此自伤形）。RED 7/12 ⇒ GREEN 20/0。判据覆盖：一次超时后仍交付整屏、两次超时撑到第三次、请求数被上限夹住（全失败时 n 在 2..8 且如实抛错，不假成功）、两次请求之间确有退避间隔、缓存命中零上游请求、AbortSignal 归类成中文超时且面板不再出现裸英文、80 字单行上限、网络连接失败老口径不回归。
+- **一处既有判据随文案放宽（如实记录）**：`test/test-category-info-declaration.mjs` 的「失败态仍逐源点名失败原因」原用 `timeout|abort` 正则认英文原文；本批把该原文归类成中文后它会红。判据守的是「原因必须说清是超时/中断」，不是守某个英文串（裸英文恰恰是另一套件正锁着不许出现的形），故放宽到中英两形，并在注释里写明理由。改后 30/0。
+- **变异自证（mut225b/mut225c，六刀）**：M1 上限改 1 ⇒ 6 红；M2 退避清零 ⇒ 1 红；M3 吞错并塞一页空数据（假成功形） ⇒ 1 红；M4 上限放开到 99 ⇒ 2 红（含「一路重试白烧上游」）；M5 归类分支停用 ⇒ 3 红；M6 页缓存不写 ⇒ 1 红。全部还原后与基线逐字节一致，CLEAN 0 红。首轮 M3 的「只吞错不造数据」形抓到 0 红——那形会让 items=0 但 total 仍如实，属未覆盖语义，故补 M3b 假成功形（真机最该被拦的罪形）后转红。
+- **姊妹锁件零回归**：trusttools-hint 47/0、trusttools-category-vocab 84/0、search-latency-recovery 99/0、ux-honesty 59/0、full-sort 43/0、search-fanout-latency 211/0、harvest 231/0、total-pages 48/0、modelscope-view-sweep 34/0、browse-native-install 54/0、skillhub-bundle-retry 28/0、modelscope-probe-honesty 27/0、temp-hygiene 7/0、live-verify 114/0、category-info-declaration 30/0、dead-exports 69/0、unjudged-exports 118/0、shipped 80/0（1 skip）、suite-inventory 12/0。
+- **门链**：段数 102 ⇒ 103（新增段 test-trusttools-resilience.mjs，排在 probe-honesty 之后、unjudged-exports 之前）。
+- **范围声明**：本批只治 trusttools 一源的整页韧性与一句文案归类，不动缓存结构、不动其它源的取数逻辑。trusttools 没有目录泵（579,074 条），「后台取全」对它不成立，因此「每一屏都尽最大努力重试到位」就是第 4 条令在这条源上的落地形。
+
+
 ## 0.5.224 — browse.sh 安装：逐段编码 slug 与目录列表取真 GitHub 出处
 
 - **browse.sh 安装两处真缺陷修根（真机 sk168–sk173 逐形钉死）**：
@@ -11,6 +25,10 @@
 - **姊妹锁件零回归**：dead-exports 69/0（顺带把只内部使用的目录查询收回非导出，免得留零引用导出）、temp-hygiene 7/0、anchor-lib 44/0、suite-inventory 12/0、browse-category 36/0、category-info-declaration 30/0、harvest 231/0、total-pages 48/0、skillhub-native-install 34/0、skillhub-bundle-retry 28/0、shipped 80/0（1 skip）、live-verify 114/0、unjudged-exports 118/0。
 - **真机端到端复验 sk173**（仓库工作树码 + 真上游 + 临时 skillDirs，真缓存与真技能目录都不动）：`sam.gov/contract-opportunity-search-axgs2u` 装成功 2 文件 3.5s、`google.com/search-flights-ts4g1f` 3 文件（含 playwright.ts）1.6s、**`browserbase.com/ui-test` 13 文件 9.4s、`browserbase.com/autobrowse` 12 文件 10.2s、`browserbase.com/fetch` 5 文件 6.9s——三条无清单死行全部经 GitHub 旁路取全，references/ 子目录齐全**；不存在的 slug 如实报错、绝不假成功。
 - 门链段数不变（本批无新套件，仍 102 段）。
+- **收口凭据（0.5.220–0.5.224 五版合并）**：0.5.220 commit `bd99870` + tag 对象 `689c448`、CI run 46688319667 一次绿、registry shasum `5c0557db`；0.5.221 commit `e592dcc` + tag `4e9f1e2`、CI 46700251543 绿、registry shasum `6ab68d86`；0.5.222 commit `5147da2` + tag `b1fd7e4`、CI 46713721028 **failure**（唯一红＝既有守卫 test-anchor-lib 拦下新套件两条裸子串否定断言，修复随 0.5.223 带上，故 0.5.222 无独立 npm 发版）；0.5.223 commit `8ed6b49` + tag `f41edb6`、CI 46719768591 绿、registry shasum `f565d376`；**0.5.224 commit `f2d8b91` + tag 对象 `93c1248`（peel f2d8b91）、CI run **46738798871** completed success（一次绿，04:40:46）、registry LATEST=0.5.224 shasum `7cffba3a42fcafb7289fc384fb21ecd96ffa0ac6`（try=2）**。装机从 0.5.219 直接升到 0.5.224（`dsh.cmd plugin --profile desktop add dsh-skill-mcp-market@0.5.224`，try=1 direct，Done in 4.5s pnpm 11.28.5，INSTALLED=0.5.224）；profile-sync 7/0（✓ mirrors report 0.5.224）；verify224 十五锁 ALL_OK（VER/逐段编码/无整串编码/目录出处查询/两处挂出处/slug 精确回匹/安装侧优先级/CLI 话术根除/0.5.223 probed 双锁/0.5.212 追尾键/market.version op/0.5.215 缓存根/链 102 段/两套新件登记）。
+- **推送插曲（教训 49）**：0.5.224 的 push 连败八趟（direct reset、proxy 拒；7897 早已不监听）。诊断＝`gh api` 通、`curl https://github.com` 通、`git ls-remote` 通，**只有 push 不通**；`git -c http.version=HTTP/1.1 push` **一趟即通**（master 与 tag 各一次）。⇒ 中间设备 reset git 的 HTTP/2 长连接，API/浏览类短请求不受影响；push224.ps1 已固化 `-c http.version=HTTP/1.1` 供后续派生。
+- **0.5.225 立项（trusttools 间歇性连接超时）**：真机四探针 sk174–sk177 逐字——`ai.trusttools.cn` DNS 三 IP，`GET /api/skills` 十二连发 **ok=8 fail=4**（全为 Connect Timeout，成功时延 1.0–24.1s）、`POST /api/skills/search` 十二连发 **ok=12 fail=0**（0.87–10.6s）；`www.trusttools.cn` 三路径全超时、其余域名全 ENOTFOUND。走真实三层升级链（python→curl→fetch）六连发仍有 1 次三层全败（报 `python 取数失败`，墙钟 91s）。curl 单层与 fetch 单层各测十次都是 **ok=3/10** ⇒ 换传输不解决问题。修法＝`fetchTrustToolsPage` 外层整页多轮重试（attempts=3、退避 500ms 起），与 0.5.221/0.5.222 同口径：一次抖动不报废一屏。trusttools 无目录泵、579,074 条，「后台取全」不现实，「每屏重试到取到」才是第 4 令的正解。
+
 
 ## 0.5.223 — ModelScope 轻探测失败不再冒充「已扫完」
 

@@ -897,6 +897,14 @@ export function trusttoolsCategoryOfTags(tags) {
 // 当成实测结论的假边界（sk94b：pageSize=50 同样只回 10 行）。
 const TRUSTTOOLS_PAGE_LIMIT = 100;
 
+// 0.5.225 整页重试（真机 sk174/sk175/sk176/sk177/sk178 取证）：
+// sk178 宿主实点 trusttools 一屏 wall=77893ms、items=0、srcErr=那句英文超时 ⇒ 一次抖动报废整屏；
+// sk175 十连发 GET 腿 ok=8 fail=4、sk176 单层 curl 3/10 / fetch 3/10、sk177 走 escalating 六次里
+// 1 次三层全败（91s）⇒ 换传输救不了（默认已是 python→curl→fetch 升级链），多轮重试才是取全正解。
+// 上限 3 次：调度令第 4 条要的是取全，不是白烧上游——全失败时如实抛错（T3 锁上限）。
+const TRUSTTOOLS_ATTEMPTS = 3;
+const TRUSTTOOLS_BACKOFF_MS = 400;
+
 // 单页请求的唯一出口：分类请求与「不带 tags 的参照请求」必须除 tags 之外逐字段相同，
 // 否则比较两个 pagination.total 就是拿两次不同的查询比大小。
 async function fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags }) {
@@ -982,7 +990,24 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
     const key = `trusttools:${String(query).trim().toLowerCase()}:${perPage}:${upstreamPage}:${sort || ""}:${facetUsed}`;
     let data = cache ? await cache.get(key, 10 * 60 * 1000) : undefined;
     if (!data) {
-      data = await fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags: facetTags });
+      // 同一张上游页最多要三次机会：这家的连接抖动是常态（见上取证），一次失败就抛
+      // 等于把整屏 24 行交给运气。退避线性递增，绝不零间隔猛打。
+      let trustError = null;
+      for (let attempt = 1; attempt <= TRUSTTOOLS_ATTEMPTS; attempt += 1) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          data = await fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags: facetTags });
+          trustError = null;
+          break;
+        } catch (error) {
+          trustError = error;
+          if (attempt < TRUSTTOOLS_ATTEMPTS) {
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise((r) => setTimeout(r, TRUSTTOOLS_BACKOFF_MS * attempt));
+          }
+        }
+      }
+      if (trustError) throw trustError;
       if (cache) await cache.put(key, data);
     }
     const batch = Array.isArray(data.data) ? data.data : [];

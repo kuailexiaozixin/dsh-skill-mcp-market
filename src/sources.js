@@ -1069,6 +1069,11 @@ const classifyFailure = (errorText) => {
   const http = msg.match(/HTTP\s+(\d{3})/i);
   if (http) return "上游返回 HTTP " + http[1] + "（该来源拒绝或找不到这次请求）";
   if (/取数脚本|Traceback|urlopen|urllib/.test(msg)) return "该来源的取数脚本异常，未取到数据";
+  // 0.5.225：AbortSignal 到点的原文（真机 sk178 漏进面板那句裸英文）既不含「响应超时」
+  // 也不含 fetch failed 一族 ⇒ 原先落到最后的裸文案兜底。归类成中文超时口径。
+  if (/aborted due to timeout|operation was aborted|AbortSignal/i.test(msg)) {
+    return "该来源响应超时（上游未在时限内应答），这一屏未取到数据";
+  }
   if (/fetch failed|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|UND_ERR|getaddrinfo|network/i.test(msg)) {
     return "网络连接失败，该来源不可达（" + (msg.length > FAILURE_DETAIL_CAP ? msg.slice(0, FAILURE_DETAIL_CAP) : msg) + "）";
   }

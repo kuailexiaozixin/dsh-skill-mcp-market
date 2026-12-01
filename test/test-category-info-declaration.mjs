@@ -170,8 +170,11 @@ console.log('Test 7: 取数失败/超时不得被翻译成「该源不提供分�
   const note = String(r.categoryNote || "");
   check("失败态不得说「不提供分类信息」", !/不提供分类信息/.test(note), JSON.stringify(note));
   check("失败态要说清是取数失败/超时", /取数失败|超时|未能确认/.test(note), JSON.stringify(note));
+  // 0.5.225 起这句原因被归类成中文「响应超时（上游未在时限内应答）」——本判据守的是
+  // 「原因必须说清是超时/中断」，不是守某个英文串；英文裸串反而正是该被归类掉的东西
+  // （test-trusttools-resilience T5 正锁它不许出现在面板）。故按语义放宽到中英两形。
   check("失败态仍逐源点名失败原因（sourceErrors 未被吞）",
-    Array.isArray(r.sourceErrors) && r.sourceErrors.length > 0 && /timeout|abort/i.test(r.sourceErrors.join(" ")),
+    Array.isArray(r.sourceErrors) && r.sourceErrors.length > 0 && /timeout|abort|超时|中断/i.test(r.sourceErrors.join(" ")),
     JSON.stringify(r.sourceErrors));
   check("失败态绝不谎称已按分类过滤", !/已按|已过滤掉/.test(note), JSON.stringify(note));
 }
