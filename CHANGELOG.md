@@ -33,6 +33,8 @@
   skillhub-source 21/0、harvest 231/0、features 29/0、github-transport 13/0、
   nocache 14/0、rpc-surface 6/0、installed-cache 88/0、temp-hygiene 7/0、
   suite-inventory 12/0。
+- **收口凭据（0.5.217）**：CI run **46614938288** completed success（push 触发，一次绿）；npm registry LATEST=0.5.217 tarball shasum **d38aa4b9148ddafe370d31bf9738f9f913ef2249**；装机 try=1（pnpm 11.28.5，17:29），profile-sync 7/0；门链 97/97 全绿（批 1–49 job **pwsh-ef49029a10b44346**、批 50–97 job **pwsh-3babed44d22141e8**，新增段 96=test-skillhub-install-ref、97=test-unjudged-exports）。GitHub Release 已建并置 Latest：**v0.5.217**（https://github.com/kuailexiaozixin/dsh-skill-mcp-market/releases/tag/v0.5.217），tag 对象 917f59c 按约束不再重推（文档尾改 commit 98a11f2 只进 master，避免同版本重复 publish）。
+- **装载实况**：用户 17:35 复报同一安装错误，`market.version` 探得宿主进程（端口 49697）仍载 **0.5.216**（loadedAt 2026-12-01T07:23:17.514Z，早于装机）＝「装机≠装载」再现，不改代码（禁杀宿主）。sk143 用装机 0.5.217 码 + 真上游自证修复：目标行 `INSTALL_REF=@clawhub_xiucheng/xiucheng-self-improving-agent`（canonicalName），`githubRefOf(INSTALL_REF)=""`、`githubRefOf(upstreamUrl)=""` ⇒ 非 GitHub 形绝不进 GitHub 回退；旧码同形 `parseRepoRef` 切出畸形 repo `https:/clawhub.ai`（报错复现）。「详情」按钮的面板实点复核与安装实单同样待宿主自然重启后兑现。
 
 ## 0.5.216 — 2026-12-01
 
