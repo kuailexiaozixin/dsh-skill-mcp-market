@@ -528,7 +528,10 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
       installs: Number(raw.installCount) || 0,
       updated: raw.updated || "",
       installable: true,
-      note: "通过官方 browse CLI 安装（npx browse skills add）",
+      // 0.5.222：安装改走 browse.sh 自己的清单端点（sk161–sk165），不再要求用户装 CLI。
+      // 旧话术「通过官方 browse CLI 安装（npx browse skills add）」是错的：实测
+      // `browse skills add` 零 flag、非交互下必败（sk158/sk160），照着提示做也装不上。
+      note: "browse.sh 原生清单取回（逐件 md5 自证）",
     });
   }
   // 分类本地筛（0.5.209）：整份 matched（479 行一次给全）里按行内 category 精确匹配筛。
@@ -603,7 +606,8 @@ async function searchBrowseSh({ query = "", page = 1, pageSize = 24, cache, sort
           installs: Number(raw.installCount) || 0,
           updated: raw.updated || "",
           installable: true,
-          note: "通过官方 browse CLI 安装（npx browse skills add）；本次结果来自 CLI 备用通道",
+          // 0.5.222：与主通路同口径——安装走原生清单端点，不再指 CLI（旧话术照做必败）。
+          note: "browse.sh 原生清单取回（逐件 md5 自证）；本次结果来自 CLI 备用通道",
         }));
         applyBrowseSort(cliItems);
         // 0.5.209：备用通道回来的行同样吃 category（CLI 的 find 不认分类参数，筛只能在这边做）。

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.222 — browse.sh 安装改走原生文件清单，彻底撤下 CLI 通路
+
+- **真机来源**：用户实测报「browse.sh 技能安装失败：browse CLI failed: 。browse.sh 条目需要通过官方 browse CLI 安装（npm i -g browse）……」（截图 m56469）。宿主自述 market.version 为 0.5.219（loadedAt 2026-12-01T15:14:11.359Z），**装载的就是当时最新码 ⇒ 这是真代码缺陷，不是装载滞后**。
+- **CLI 通路为什么必败（sk158/sk160 逐字）**：browse 0.12.0 win32-x64 node-v26.13.1；`browse skills add` 的 USAGE 只有 SKILL 一个参数、**零 flag** ⇒ `--agent *`、`--agent claude`、`--global`、`-g`、`--yes`、`--dir`、`--output` 全部 status=2 报 Nonexistent flag；真机跑 `browse skills add sam.gov/contract-opportunity-search-axgs2u` ⇒ **status=1**，stdout 已打印 Downloaded 1 skill file to C:\Users\贺新\.config\browserbase\skills\sam.gov\contract-opportunity-search-axgs2u，stderr 关键行 SKILLS_PROMPT_REQUIRES_TTY：非交互 stdin 下要求 TTY 交互提示、Nothing was installed，并让用户改用 `--agent` 与 `-y`——那份处方属 `skills` CLI，不属 `browse skills add`。三重致命：①非交互 stdin 下以非零码退出；②落点 .config\browserbase\skills 不在我们扫的 agentDirs 里；③stderr 被 npm-notice 过滤洗掉 ⇒ 用户看到空的「browse CLI failed: 。」。
+- **原生通路存在且自证（sk161–sk165 逐字）**：清单端点 GET browse.sh/api/skills/<slug>/files 回 skillId、files 数组（每项含 path、url、size、etag）、installCount；全目录 479 行普查 **467 行有清单、0 行空清单、0 行缺 SKILL.md、34 行多件含嵌套**（形状分布 1 件 433、3 件 22、2 件 9、4 件 3），总量 8,015,528 B；逐件 blob 全部 sizeOk true；**清单 etag 与 md5(bytes) 内容相同但字符串不等**（引号加 W/ 弱前缀）⇒ 归一后 md5 比对成立，可作内容自证；单件 286–1363ms。browse.sh 的 404 是 28KB HTML 软页 ⇒ 判端点存在必须看 content-type（与 skills.sh 同族坑）。
+- **12 个无清单行**（autobrowse、browser、browser-to-api、browser-trace、company-research、cookie-sync、event-prospecting、fetch、functions、safe-browser、search、ui-test，域名段一律 browserbase.com；全部 source 为 browserbase/skills、installCount 0、清单与详情皆 404）：详情 sourceUrl 指真 GitHub 仓 browserbase/skills 的 blob/main/skills/<task>/SKILL.md，raw 直取 12/12 全 200（2,870–29,060 B）⇒ 这批走 GitHub 旁路，其余一律清单驱动。browserbase/browse.sh 仓 404 ⇒ sam.gov 那类行只存在于 blob 存储，**清单驱动是正路**。
+- **修法**：新增 src/browse.js（browseBundleFetch、normalizeEtag、DEFINITIVE_STATUS）；src/skills.js 的 browse.sh 支整体重写为「清单驱动逐件 size 加 md5 双校验、任一件失败整单抛、无清单才走 GitHub 旁路、两路皆败如实合并报因」；src/cli-install.js 的 installViaBrowseShCli 连同 agentDirs 扫描与「npm i -g browse」指引**整段删除**；src/sources.js 两处 note 改「browse.sh 原生清单取回（逐件 md5 自证）」。
+- **确定性状态语义（本批两处真漏洞，由新增判据当场抓出）**：404、405、410 是上游对「该条目没有清单」的**确定性答复**，重打四次既白烧上游又把结论误报成「取回失败」⇒ fetchWithRetry 对这三类状态直接交回；交回的是响应体，blob 分支必须再判 ok，否则错误页字节只靠 size 与 etag 兜（R3b 判据锁「该件 blob 只被问一次 加 错误页绝不落盘」）。
+- **TDD**：新套件 test/test-browse-native-install.mjs，R0–R10 共 **50 判据**（清单驱动、嵌套件、多件计数、sidecar 溯源、size 与 md5 两道独立闸、越界先于请求自净、无 SKILL.md 用 browse.sh 自己的判词、HTML 软页判「无清单」、GitHub 旁路只认 owner-repo 且绝不带 browserbase.com、CLI 话术从活代码根除、抖动重打三类各有独立场景、判据数与 CI 登记）；夹具 fakeUpstream 支持 lieSize（等长校验唯一场景）、swapPath（md5 唯一场景）、weakEtag（归一唯一场景）、listHtml 与 listStatus（软页分流）。RED 首轮 30/4 ⇒ 三轮修夹具与生产码 ⇒ **50 passed, 0 failed**。
+- **变异自证 mut222.mjs 十刀全抓**：M1-etag-not-checked 1 红、M2-size-not-checked 1 红、M3-partial-success 7 红、M4-html-as-manifest 1 红、M5-traversal-allowed 2 红、M6-no-retry 4 红、M7-no-skillmd-check 1 红、M8-etag-not-normalized 1 红、M9-definitive-404-retried 4 红、M10-errorpage-as-content 1 红，RESTORED_IDENTICAL true，CLEAN 50 passed 0 failed。M6/M8 首轮抓到 0 红 ⇒ 追出两处**假绿**：R9 的抛错条件写在 endsWith('/files') 上，第一次抖动实际落在被 try 吞掉的详情调用；弱前缀 W/ 夹具从不产出。补 safeInstall 兜住成功路抛错（套件崩掉就没有总结行，门看不到哪条红）后两刀转红。
+- **姊妹锁面零回归**：temp-hygiene 7/0、suite-inventory 12/0、dead-exports 69/0、unjudged-exports 118/0、browse-category 36/0、category-info-declaration 30/0、shipped 80/0（1 skip）、gate-summary-shape 8/0、harvest 231/0、total-pages 48/0、skillhub-install-ref 26/0、skillhub-native-install 34/0、skillhub-source 21/0、full-sort 40/0（2 skip）、sort-honesty 12/0、install-progress 19/0、ux-honesty 59/0、gate-contract 54/0、live-verify 114/0。
+- **门链**：test:chain 段数 100 ⇒ **101**（新段插在 test-unjudged-exports.mjs 之前）；DSH_GATE_ONLY 单套件门 green。
+- **范围**：本批只动 browse.sh 安装通路与两处 note 话术；搜索面、分区泵、ModelScope 与 SkillHub 取数逻辑一律未动。
+
+
 ## 0.5.221 — SkillHub 文件取回带重试与限流并发（一次抖动不再报废整单）
 
 - **缺陷来源是真机，不是夹具**：用户在面板点 `self-improving agent`（@clawhub_pskoett/self-improving-agent）安装，报「SkillHub 文件取回失败 README.md（The operation was aborted due to timeout）」（m56430 截图）。宿主 `market.version` 自述 0.5.219（loadedAt 2026-12-01T15:14:11.359Z）⇒ 进程载的已是含 0.5.218 原生文件通路的码，这次失败是真代码缺陷，不是装载滞后。

@@ -10,11 +10,11 @@ import { writeJson } from "./home.js";
 import { locateSkillRoot, readZip, stripCommonPrefix } from "./zip.js";
 import { clawhubResolve, lobehubAgentSkill, modelScopeSkill, modelScopeGitHubSkill } from "./extra-sources.js";
 import { skillhubBundleFetch } from "./skillhub.js";
+import { browseBundleFetch } from "./browse.js";
 import { ensureDir, expandPath } from "./home.js";
 import {
   installViaSkillsShCli,
   installViaClawHubCli,
-  installViaBrowseShCli,
   installViaTrustToolsCli,
 } from "./cli-install.js";
 
@@ -213,6 +213,21 @@ export function githubRefOf(raw) {
     .filter(Boolean);
   if (stripped.length < 2) return "";
   return stripped[0] + "/" + stripped[1];
+}
+
+/**
+ * 从真 GitHub 形 URL 里取技能目录：browse.sh 的 12 个无清单行 sourceUrl 形
+ * github.com/browserbase/skills/blob/main/skills/ui-test/SKILL.md（sk163），
+ * 只回 owner/repo 会装到整仓歧义处，必须把 blob 后面的目录带过去。
+ */
+export function githubSubPathOf(raw) {
+  const text = String(raw || "").trim();
+  const m = /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/blob\/[^/]+\/(.+)$/i.exec(text);
+  if (!m) return "";
+  const parts = m[1].split("/").filter(Boolean);
+  // 末段是文件名（SKILL.md）时丢掉，只留目录；目录形（无扩展名末段）原样保留。
+  if (parts.length && /\.[A-Za-z0-9]{1,8}$/.test(parts[parts.length - 1])) parts.pop();
+  return parts.join("/");
 }
 
 export async function installSkill({ source = "github", reference = "", skillDir = "", dir = "", name = "", ref = "", force = false, skillDirs, cache, upstreamUrl = "" } = {}) {
@@ -442,24 +457,46 @@ export async function installSkill({ source = "github", reference = "", skillDir
   }
 
   if (source === "browse.sh") {
-    // Use the official `browse` CLI: `browse skills add <slug>`
-    // (slug is the raw slug from the browse.sh catalogue, e.g. "alltrails.com"
-    //  or "yelp.com/extract-reviews").
+    // 0.5.222：走 browse.sh 自己的清单端点取全（清单驱动 + 逐件 size/etag=md5 自证），
+    // 不再调 browse CLI —— 实测 `browse skills add` 零 flag、非交互 stdin 下下载成功
+    // 仍报 [SKILLS_PROMPT_REQUIRES_TTY] 并以非零码退出，落点还不在我们扫的 agentDirs
+    // 里（sk158/sk160），等于每条必败；用户实测 m56471 那句「browse CLI failed: 。」
+    // 的空白原因正是 stderr 被 npm-notice 过滤洗掉。旧话术让用户先 npm i -g browse，
+    // 是「以提示语代替取全方案」的活样本，本批删除。
+    // 无清单的 12 个 browserbase.com/* 行（sk163）改走详情 sourceUrl 指的真 GitHub 出处。
+    const slug = String(reference || "").trim();
+    if (!slug) throw new Error("browse.sh 条目缺少 <domain>/<task> 形 slug，无法安装");
     try {
-      return await installViaBrowseShCli({
-        slug: String(reference || ""),
-        targetRoot,
-        dir,
-        name,
-        force,
-        skillDirs,
+      const bundle = await browseBundleFetch({ reference: slug });
+      const baseName = slug.split("/").pop();
+      const meta = skillMetaFromText(bundle.skillText, kebab(baseName) || "skill");
+      return await writeSkill({
+        slug: meta.name || name || baseName,
+        files: bundle.files,
+        skillText: bundle.skillText,
+        origin: { source: "browse.sh", reference: slug, files: bundle.count, md5Verified: true },
       });
-    } catch (cliError) {
-      throw new Error(
-        `browse.sh 技能安装失败：${cliError.message}。` +
-        "browse.sh 条目需要通过官方 browse CLI 安装（npm i -g browse），" +
-        "无法通过 GitHub 下载。请确保已安装 Node.js 22.18+ 并运行 npm i -g browse 后重试。",
-      );
+    } catch (nativeError) {
+      const ghRef = githubRefOf((nativeError.browseDetail && nativeError.browseDetail.sourceUrl) || upstreamUrl);
+      if (ghRef) {
+        const ghDir = githubSubPathOf((nativeError.browseDetail && nativeError.browseDetail.sourceUrl) || upstreamUrl);
+        console.log(`[dsh-market] browse.sh native manifest failed (${nativeError.message}); falling back to GitHub ${ghRef}${ghDir ? "/" + ghDir : ""}`);
+        try {
+          return await installSkill({
+            source: "github",
+            reference: ghRef,
+            skillDir: skillDir || ghDir,
+            dir: targetRoot,
+            name,
+            force,
+            skillDirs,
+          });
+        } catch (ghError) {
+          throw new Error(`browse.sh 原生清单与 GitHub 出处都没取全：${nativeError.message}；GitHub ${ghRef} 通路失败：${ghError.message}`);
+        }
+      }
+      // 没有真 GitHub 形出处：抛原生错——那才是真正发生的事，绝不退回 CLI 安装指引。
+      throw nativeError;
     }
   }
 
