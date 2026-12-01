@@ -2084,6 +2084,16 @@ const MS_RETRY_MS = 30 * 60 * 1000; // 超窗退避词的再试间隔（不空�
 const MS_TAIL_KEY = "modelscope:tail:v1";
 const MS_TAIL_INTERVAL_MS = 15 * 60 * 1000;
 const MS_TAIL_PAGES_PER_ROUND = 2;
+// 视图补取腿（0.5.219，sk138/sk139/sk141 真上游取证定形）：词表取尽之后目录仍比上游声明少
+// 几十到几百条——sk138 逐字 89,074 vs 声明 89,234（DEBT=160）。这些差额**不是新品**：sk139 抓到
+// 的 44 条净新增行年龄落在 2026-03..2026-11，是旧行，只出现在别的视图里。owner 轴不存在
+// （sk140 五种参数全被无视），换视图看同一集合是唯一补法。水位单独落盘（不进分区表 ⇒ 不污染
+// done），每轮步数上限，游标跨轮推进；**一整轮零新增且扫完 ⇒ 转 steady，重扫间隔拉长**
+// （那 52 行任何视图都到不了，天天重扫就是白烧上游）。
+const MS_COV_KEY = "modelscope:coverage:v1";
+const MS_COV_PAGES_PER_ROUND = 8;
+const MS_COV_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const MS_COV_STEADY_MS = 7 * 24 * 60 * 60 * 1000;
 // sk54 普查（PageSize=1、全 1,296 个二元组）按上游 total 排名的前 100 个种子词；sk56 用同一
 // 集合实测并集覆盖 99.5%。词表是**起点不是终点**：泵每轮还会普查新词（见 options.words）。
 const MS_SEED_WORDS = ["ma", "co", "ai", "re", "di", "in", "de", "pr", "ap", "an", "cl", "se", "tr", "us", "sk", "st", "me", "ba", "mc", "wh", "op", "pa", "te", "ch", "ca", "au", "ex", "fi", "to", "mo", "li", "da", "do", "nu", "cr", "ge", "ag", "fo", "hi", "ne", "ru", "th", "ar", "or", "sc", "js", "bo", "gi", "pl", "la", "wo", "ta", "so", "vi", "po", "bu", "en", "su", "as", "ad", "we", "fr", "im", "lo", "sp", "al", "no", "mi", "ac", "sh", "le", "go", "py", "ui", "wi", "be", "fa", "gr", "ha", "br", "pe", "ht", "ro", "fl", "ja", "du", "he", "ra", "sa", "si", "bi", "md", "qu", "ty", "dr", "na", "sy", "a5", "ev", "ho"];
@@ -2102,13 +2112,30 @@ const msSlimRow = (raw) => {
 // 目录按类取回共用它，禁止第二份口径（test-harvest G1/G3 的单份口径锁继续有效）。
 const msRowInCategoryNamed = (raw, catName) => Boolean(raw && raw.L1 && typeof raw.L1 === "object" && raw.L1.ChineseName === catName);
 
-const msFetchPage = async (transport, { query = "", pageNumber = 1, pageSize = 1, timeoutMs = MS_CENSUS_TIMEOUT_MS, sort = "" } = {}) => {
+/**
+ * 视图补取计划（0.5.219）。三个视图都是**同一集合的不同排序/入口**，不是新数据源：
+ *   A 无 Query 默认序窗口（热度序，sk141 netNew=67）
+ *   B Sort=GmtCreate 升序窗口（旧欠账，sk141 netNew=17、sk139 逐页 1/12/22/30/39/44）
+ *   C 36 个单字符 token 首页（sk141 netNew=24、sk140 逐字 z total=1680）
+ * 页数只枚举到实测硬窗 30（sk42），绝不打第 31 页。短页/空页＝该视图到尽头（0.5.213 的
+ * 诚实凭据）；C 的每个 token 是独立入口，短页只结自己那个 token，不许连坐整段。
+ */
+function msCoverageSteps() {
+  const steps = [];
+  for (let p = 1; p <= MS_PARTITION_MAX_PAGES; p++) steps.push({ view: "A", key: "A", query: "", pageNumber: p, sort: "", order: "desc" });
+  for (let p = 1; p <= MS_PARTITION_MAX_PAGES; p++) steps.push({ view: "B", key: "B", query: "", pageNumber: p, sort: "GmtCreate", order: "asc" });
+  for (const ch of MS_SPLIT_ALPHABET) steps.push({ view: "C", key: "C" + ch, query: ch, pageNumber: 1, sort: "", order: "desc" });
+  return steps;
+}
+
+const msFetchPage = async (transport, { query = "", pageNumber = 1, pageSize = 1, timeoutMs = MS_CENSUS_TIMEOUT_MS, sort = "", order = "desc" } = {}) => {
   const response = await (transport || fetch)(MODELSCOPE_SKILLS_URL, {
     method: "PUT",
     headers: { ...UA, "content-type": "application/json" },
     body: JSON.stringify({ PageNumber: pageNumber, PageSize: pageSize, ...(query ? { Query: query } : {}),
-      // 创建时间倒序是上游唯一被理睬的排序参数（sk101g/sk102 十参数逐一实测），追尾腿靠它追新品。
-      ...(sort ? { Sort: "GmtCreate", Order: "desc" } : {}) }),
+      // 创建时间排序是上游唯一被理睬的排序参数（sk101g/sk102 十参数逐一实测）：倒序追新品（0.5.212）、
+      // 升序补旧欠账（0.5.219，sk139 实测 asc 有效）。
+      ...(sort ? (order === "asc" ? { Sort: "GmtCreate", Order: "asc" } : { Sort: "GmtCreate", Order: "desc" }) : {}) }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`ModelScope HTTP ${response.status}`);
@@ -2328,10 +2355,73 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
       }
     }
   }
+  let covPages = 0;
+  let covNew = 0;
+  let covSwept = false;
+  if (pages === 0 && msPendingWords(table).length === 0) {
+    const cov0 = await cache.get(MS_COV_KEY, MS_CATALOG_TTL);
+    const covGapMs = cov0 && cov0.steady === true ? MS_COV_STEADY_MS : MS_COV_INTERVAL_MS;
+    if (cov0 && cov0.swept === true && Date.now() - (Number(cov0.at) || 0) < covGapMs) {
+      covSwept = true; // 间隔门内：沿用上一轮结论，一个视图请求都不打
+    } else {
+      let state = cov0 && cov0.swept !== true ? cov0 : null;
+      if (!state) {
+        // 一次 PageSize=1 轻探测问「上游现在共多少条」（与快路总数口径同源），只为判断有没有
+        // 已知缺口 —— 已到声明值就不必重扫 96 个视图请求，探测失败则本轮不扫、下轮再来。
+        let declared = Number(cov0 && cov0.declared) || 0;
+        try {
+          const one = await msFetchPage(transport, { query: "", pageNumber: 1, pageSize: 1, timeoutMs: MS_CENSUS_TIMEOUT_MS });
+          if (Number(one.total) > declared) declared = Number(one.total);
+        } catch { /* 拿不到声明值：宁可不动，也绝不拿假缺口去烧上游 */ }
+        if (declared > catalog.length) state = { at: Date.now(), step: 0, views: {}, declared, swept: false };
+        else {
+          covSwept = true;
+          try { await cache.put(MS_COV_KEY, { at: Date.now(), step: 0, views: {}, declared, swept: true, steady: true }); } catch { /* 尽力而为 */ }
+        }
+      }
+      if (state) {
+        const steps = msCoverageSteps();
+        const views = state.views || {};
+        let cur = Number(state.step) || 0;
+        while (cur < steps.length && covPages < MS_COV_PAGES_PER_ROUND && Date.now() - roundStartedAt < roundBudgetMs) {
+          const s = steps[cur];
+          if (views[s.key]) { cur += 1; continue; }
+          covPages += 1;
+          let cres = null;
+          // 抛错 ⇒ 游标原地不动，下一轮从同一页重试（跳页＝漏行，与 0.5.213 的窗口页同一纪律）。
+          try { cres = await msFetchPage(transport, { query: s.query, pageNumber: s.pageNumber, pageSize: MS_PARTITION_PAGE_SIZE, timeoutMs: MS_PAGE_FETCH_TIMEOUT_MS, sort: s.sort, order: s.order }); } catch { break; }
+          const list = Array.isArray(cres.rows) ? cres.rows : [];
+          if (Number(cres.total) > 0) state.declared = Number(cres.total);
+          let fresh = 0;
+          for (const raw of list) {
+            const id = msCatalogIdent(raw);
+            if (!id || id === "|" || ids.has(id)) continue;
+            ids.add(id);
+            catalog.push(msSlimRow(raw));
+            fresh += 1;
+          }
+          newRows += fresh;
+          covNew += fresh;
+          if (list.length < MS_PARTITION_PAGE_SIZE) views[s.key] = true;
+          cur += 1;
+        }
+        covSwept = cur >= steps.length;
+        state.step = cur;
+        state.views = views;
+        state.swept = covSwept;
+        // 扫完整轮且一条没补到 ⇒ 转 steady：那批残余行任何视图都到不了，别再天天重扫
+        if (covSwept && covNew === 0) state.steady = true;
+        state.at = Date.now();
+        if (covPages > 0 || covSwept) {
+          try { await cache.put(MS_COV_KEY, state); } catch { /* 尽力而为 */ }
+        }
+      }
+    }
+  }
   if (newRows > 0) {
     try { await cache.put(MS_CATALOG_KEY, { rows: catalog, savedAt: Date.now() }); } catch { /* 尽力而为 */ }
   }
-  return { pages, rows: newRows, tailPages, tailNew, tailCaughtUp };
+  return { pages, rows: newRows, tailPages, tailNew, tailCaughtUp, covPages, covNew, covSwept };
 }
 
 export async function modelScopePartitionTable(cache) {
@@ -2341,7 +2431,7 @@ export async function modelScopePartitionTable(cache) {
 
 /** 目录进度：done 只有在词表（含子词）全部取尽后才为 true —— 不取尽就不许说取尽。 */
 export async function modelScopeCatalogStats(cache) {
-  const out = { done: false, rows: 0, unique: 0, words: 0, pendingWords: 0, cappedWords: 0 };
+  const out = { done: false, rows: 0, unique: 0, words: 0, pendingWords: 0, cappedWords: 0, swept: false, declared: 0, gap: 0 };
   if (!cache) return out;
   const table = await msLoadTable(cache);
   const words = Object.keys(table);
@@ -2360,6 +2450,13 @@ export async function modelScopeCatalogStats(cache) {
   out.pendingWords = pending;
   out.cappedWords = capped;
   out.done = words.length > 0 && pending === 0;
+  // 视图腿的水位与词表 done 是两件事：done 只说「分区词都翻到底」，swept 才说
+  // 「可枚举视图也都扫过」。gap 是「上游声明 − 目录实有」的已知缺口，话术必须据它说话。
+  let cov = null;
+  try { cov = await cache.get(MS_COV_KEY, MS_CATALOG_TTL); } catch { cov = null; }
+  out.swept = cov && typeof cov.swept === "boolean" ? cov.swept === true : null;
+  out.declared = Number(cov && cov.declared) || 0;
+  out.gap = out.declared > out.rows ? out.declared - out.rows : 0;
   return out;
 }
 
@@ -2608,7 +2705,13 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   // 所以这里不剔除 cappedWords：剔除就会把「过 30 分钟再试」谎报成「取不到」。
   // true 时话术只能说「还在继续取」，绝不许可「其余暂时取不到」这类终点断语
   // （m43649：提示后停手＝违规）。取尽后该断语才可以出现。
-  const msBgRunning = Boolean(msHasBg && !msBgDone);
+  // 0.5.219：done 不等于扫过。视图腿还没跑完（水位在、swept=false）时，「已取尽」是假话，
+  // 「其余暂时取不到」也是假话——视图还在扫，扫到的每一行都会自动并进目录。
+  // 老缓存没有水位（swept 键不存在）⇒ 不改变既有口径，等第一轮视图腿写下水位再收紧。
+  const msSweptKnown = Boolean(msCover && typeof msCover.swept === "boolean");
+  const msSwept = Boolean(msCover && msCover.swept === true);
+  const msGap = Number(msCover && msCover.gap) || 0;
+  const msBgRunning = Boolean(msHasBg && (!msBgDone || (msSweptKnown && !msSwept)));
   // 0.5.201：**行集是否已到全量与词表是否取尽是两件事**。本次交付的行数已经不少于上游声明的
   // 目录总数 ⇒ 根本不存在「其余」，此时既不能说「其余暂时取不到」（假话），也不能说
   // 「剩下的还在后台继续取」（无的可取）。live-verify 抓到的正是这一形：
@@ -2645,7 +2748,9 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
           // 0.5.211 真机形（sk101e/sk101f）：分区表 done=true 之后上游还在持续上架，行集就
           // 永远差最后几十条。此时「还在后台继续取」是假话（泵已取尽），「其余暂时取不到」
           // 也是假话（没有任何机制会再取它——等 30 天重建不叫「暂时」）。如实说已取尽 + 差额来源。
-          ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）'
+          ? (msSwept && msGap > 0
+            ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，可枚举的视图已各扫一轮，还差 ' + msGap.toLocaleString() + ' 条落在上游分页深度之外）'
+            : 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）')
           : (msRowsFull
           ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）'
           : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`)));
@@ -2669,7 +2774,11 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
         : (msBgDone && !msRowsFull
           // 同排序态：真机 done 后每一页都播「其余暂时取不到」（sk101e 抓到 30,423/89,219 形），
           // 那是假悬置。分类态还要保住「本类实测」口径（live-verify 判据①靠它）。
-          ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+          // 视图腿扫过一轮仍有的缺口：如实给条数，不再谎称「差额是新品」（sk139 已证那是 2026-03
+          // 起的旧行）。也不说「已取尽」——取不尽的原因说清楚：在上游窗口深度之外。
+          ? (msSwept && msGap > 0
+            ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，可枚举的视图已各扫一轮，还差 ' + msGap.toLocaleString() + ' 条落在上游分页深度之外）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+            : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 ' + catTotal.toLocaleString() + ' 条')
           : (msRowsFull
           ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
           : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条')));

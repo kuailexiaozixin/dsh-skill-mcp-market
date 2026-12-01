@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.219 — ModelScope 视图补取腿：可枚举视图扫一轮，缺口如实给条数
+
+- 取证（只读真缓存 + 直连上游，绝不写缓存）：
+  - sk138（job pwsh-b09a44985cb84d66）：目录 89,074 行、上游声明 89,234、**欠账 160**；150 个 owner 抽样普查 0 报错，7 个「本地少于上游声明」——但 Query=owner 是分词全文匹配（erzat1986 声明 94、整页 1,000 行里只有 88 行真属于它， FOREIGN_ROWS=1550），**owner 轴不可作取数轴**，「欠账 77,222 行」的外推是假数。sk129 的「19 行全命中」只证名字可达、不证只有这些。
+  - sk139：GmtCreate **升序**视图 30 页净新增 44 行，最老 2026-03-13——**欠账主体是旧行，不是新品**；「目录已取尽，差额是上游之后新上架的部分」这个 done 话术是谎报。
+  - sk140：`Owner/Path/Namespace/Author/UserName` 五个过滤键全部被上游无视（total 恒 89,234、mine=0）——**没有精确的 owner 过滤**。
+  - sk141：**三视图并集补 108/160**（默认窗口 +67、升序窗口 +17、36 单字符首页 +24，并集 52,572 行），**剩余 52 行任何可枚举视图都到不了**（在 30,000 窗口深度之外，且 Owner 参数被无视）。
+- 缺陷两层 + 一处混叠：其一，词表分区 + GmtCreate 倒序追尾覆盖不到「旧且无词面特征」的行，泵 done 后不再补——目录永久缺 108 行。其二，done 话术把缺口归因成「新上架的部分」——谎报。其三（GREEN 期由 stalled-coverage S1/S2 与 fastpath F4 抓出）：把「没有水位文件」与「有水位未扫完」混成同一种，done 支突然改口「还在后台继续取」，破坏 0.5.211 钉死的诚实支——swept 必须三态（null=未测/无证据、true、false），null 走既有话术。
+- 修法（src/extra-sources.js）：
+  - `msFetchPage` 加 `order` 入参（asc 只加法式分支，`Sort: "GmtCreate", Order: "desc"` 字面原样保留——tail-chase T8 形状锁）。
+  - `msCoverageSteps()` 三视图 96 步：A 无 Query 默认序 30 页、B `GmtCreate asc` 30 页、C `MS_SPLIT_ALPHABET` 36 个单字符 Query 首页——全是同一集合的不同入口/排序，不是新数据源；页数只枚举到实测硬窗 30，绝不打第 31 页。
+  - 泵在「词循环整轮空转（pages===0 且 pending 0）且追尾腿静默」后进视图腿，单轮最多 8 页；水位 `modelscope:coverage:v1` 单独落盘（不进分区表、不污染 done），游标跨轮续跑；**失败 break 不跳页**（游标原地保留）；短页即结该视图、整轮零新增且扫完转 steady（间隔 6h→7d）；行并入目录同路径（msCatalogIdent 去重）。首轮先一次 PageSize=1 轻探测问声明值，已到声明值不空扫 96 视图。
+  - `modelScopeCatalogStats` 加 `declared/gap/swept(三态)`；`msBgRunning` 把「视图未扫完」也算进行中；分类/排序两支在 `swept===true && gap>0` 时播「可枚举的视图已各扫一轮，还差 G 条落在上游分页深度之外」，gap=0 保留「目录已到齐」，未扫完保留「还在后台继续取」，无水位保留 0.5.211 原口径。
+- TDD：新套件 `test/test-modelscope-view-sweep.mjs` 十一组 34 判据（真补 12 行/水位单独落盘且分区表键不变/单轮上限与多轮自洽（轮间 fresh cache 模拟间隔门）/扫完未到间隔零视图请求/视图独行进分类结果（媒体处理=4、Skills管理=5）/失败不写完成态且下轮同游标重试/gap=52 与 swept=true/缺口话术含「还差+数字」并禁「已取尽」「新上架」「暂时取不到」/词未取尽不越权扫视图/**无水位时 swept=null 且 done 话术不变形**/**整轮零新增转 steady**/**已到声明值时一个视图整页都不打**/源码锁/CI 登记）。RED 15/13 ⇒ GREEN 34/0；夹具自伤三处修正（cache.put 手写 {at,value} 双层信封致泵 TypeError；S1 首轮 covPages 受 8 页上限约束拆成「首轮部分 + 扫完终值」；S4 允许快路 PageSize=1 轻探测）。
+- 变异自证（mut219 八刀全抓）：M1 步数上限归零 17 红；M2 页失败跳页 1 红；M3 steady 永不转化 1 红；M4 间隔门停用 1 红；M5 谎称新品话术回归 2 红（分类/排序两支同改才是同一把刀，单改一支记 SKIP 不算抓到）；M6 短页不结视图 2 红；M7 把无水位当扫完 1 红；M8 拆掉声明值闸门后空扫 3 红——RESTORED_IDENTICAL=true。
+- 姊妹锁件零回归：tail-chase 31/0、partition 42/0、stalled-coverage 19/0、total-guard 21/0、catalog-fastpath 26/0、category-vocab 181/0、total-pages 48/0、warm-budget 17/0、catalog-pump 40/0、cache-root-parity 15/0、market-version-op 34/0、live-verify 114/0、harvest 231/0。门链段数 98⇒99。
+
 ## 0.5.218 — SkillHub 安装改走原生文件端点，撤下必败的 CLI 通路
 
 - **用户三次实测同一句失败**（m54326 / m55125 / m55393，逐字「安装失败：skillhub CLI failed: - Parsing skill ID... × Failed to connect to GitHub × Installation failed Not Found - https://docs.github.com/rest/repos/repos#get-a-repository」）。0.5.217 撤掉「把别站页面当仓库地址喂给 GitHub」之后，剩下的病形是**整条安装通路建在不可能成立的前提上**。
