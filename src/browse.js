@@ -44,6 +44,21 @@ function md5hex(buf) {
 }
 
 /**
+ * slug 是 `<domain>/<task>` 两段形，browse.sh 的路由**要求斜杠原样存在**：
+ * 真机 sk169 逐形实测——原样斜杠与「逐段编码后拼回斜杠」都 200 回清单，
+ * 而整串 encodeURIComponent（斜杠变 %2F）对清单端点回 404 + JSON `{error}`、
+ * 对详情端点回 404 + 28KB HTML 软页。0.5.222 初版正是用了整串编码，于是每一条
+ * browse.sh 安装都被读成「上游没有给出任何可取回的文件」——真缺陷，非上游问题。
+ * 逐段编码既保住斜杠，又不会让任务名里的特殊字符逃过转义。
+ */
+function encodeSlug(slug) {
+  return String(slug)
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+/**
  * 传输层容错取回：连接抛错或非 2xx 都重打，退避翻倍；用尽后把末次错因如实带出。
  * DEFINITIVE_STATUS 例外：404/405/410 是上游对「这个条目没有清单」的**确定性答复**，
  * 重打四次既白烧上游、又把结论误报成「取回失败」（真机 sk162：12 个 browserbase.com/*
@@ -80,10 +95,38 @@ async function readJsonList(response, slug) {
   return response.json();
 }
 
-/** 读详情端点（12 个无清单行靠它的 sourceUrl 找真 GitHub 出处）。取不到就回 null。 */
+/**
+ * 无清单行的真 GitHub 出处只能从**目录列表**拿（真机 sk170/sk172）：
+ * 详情端点对这些条目回的是 404 + JSON `{"error":"no skill found at <slug>"}`，
+ * 而 `/api/skills?q=<task 段>` 回 n=1 且行上带 `sourceUrl`。
+ * 注意上游只认 `q`：`?domain=`/`?slug=`/`?skill=` 实测全部被无视（照样回整份
+ * 479 行），所以这里必须用 q 收窄、绝不整份重拉。
+ */
+async function fetchCatalogSourceUrl(slug, fetchImpl = fetch) {
+  const task = String(slug).split("/").pop() || String(slug);
+  try {
+    const r = await fetchImpl(BROWSE_BASE + "/api/skills?q=" + encodeURIComponent(task), {
+      headers: UA,
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!r.ok) return "";
+    const ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "");
+    if (!/json/i.test(ct)) return "";
+    const j = await r.json();
+    const rows = (j && (j.skills || j.data && j.data.skills || j.results)) || [];
+    if (!Array.isArray(rows)) return "";
+    // 精确回到本条 slug（q 是分词匹配，可能带别家）。
+    const hit = rows.find((row) => String((row && row.slug) || "") === String(slug));
+    return String((hit && hit.sourceUrl) || "");
+  } catch {
+    return "";
+  }
+}
+
+/** 读详情端点（对无清单行实测不给 sourceUrl，仍留作通用详情兜底）。取不到就回 null。 */
 async function fetchDetail(slug, fetchImpl) {
   try {
-    const r = await fetchImpl(BROWSE_BASE + "/api/skills/" + encodeURIComponent(slug), {
+    const r = await fetchImpl(BROWSE_BASE + "/api/skills/" + encodeSlug(slug), {
       headers: UA,
       signal: AbortSignal.timeout(20000),
     });
@@ -106,7 +149,7 @@ export async function browseBundleFetch({ reference, fetchImpl = fetch } = {}) {
   const slug = String(reference || "").trim().replace(/^browse\.sh:/i, "");
   if (!slug) throw new Error("browse.sh 安装需要 <domain>/<task> 形 slug，收到空值");
   const detail = await fetchDetail(slug, fetchImpl);
-  const listUrl = BROWSE_BASE + "/api/skills/" + encodeURIComponent(slug) + "/files";
+  const listUrl = BROWSE_BASE + "/api/skills/" + encodeSlug(slug) + "/files";
   let payload;
   try {
     const listed = await fetchWithRetry(listUrl, 25000, fetchImpl, "browse.sh files 清单端点取回失败");
@@ -114,6 +157,9 @@ export async function browseBundleFetch({ reference, fetchImpl = fetch } = {}) {
   } catch (e) {
     const err = new Error(String((e && e.message) || e));
     err.browseDetail = detail;
+    // 详情拿不到出处（真机：无清单行的详情是 404 {error}），目录列表才是唯一
+    // 给 sourceUrl 的地方——这里当场查好挂上，调用方不必再猜端点。
+    err.browseSourceUrl = await fetchCatalogSourceUrl(slug, fetchImpl);
     err.browseNoManifest = true;
     throw err;
   }
@@ -121,6 +167,7 @@ export async function browseBundleFetch({ reference, fetchImpl = fetch } = {}) {
   if (!list.length) {
     const err = new Error("browse.sh 清单为空：条目 " + slug + " 上游没有给出任何可取回的文件");
     err.browseDetail = detail;
+    err.browseSourceUrl = await fetchCatalogSourceUrl(slug, fetchImpl);
     err.browseNoManifest = true;
     throw err;
   }

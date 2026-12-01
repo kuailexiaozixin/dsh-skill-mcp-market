@@ -477,9 +477,13 @@ export async function installSkill({ source = "github", reference = "", skillDir
         origin: { source: "browse.sh", reference: slug, files: bundle.count, md5Verified: true },
       });
     } catch (nativeError) {
-      const ghRef = githubRefOf((nativeError.browseDetail && nativeError.browseDetail.sourceUrl) || upstreamUrl);
+      // 出处优先级：目录列表查到的 sourceUrl（真机唯一给得出的地方）> 详情 > 传入的 upstreamUrl。
+      const srcUrl = nativeError.browseSourceUrl
+        || (nativeError.browseDetail && nativeError.browseDetail.sourceUrl)
+        || upstreamUrl;
+      const ghRef = githubRefOf(srcUrl);
       if (ghRef) {
-        const ghDir = githubSubPathOf((nativeError.browseDetail && nativeError.browseDetail.sourceUrl) || upstreamUrl);
+        const ghDir = githubSubPathOf(srcUrl);
         console.log(`[dsh-market] browse.sh native manifest failed (${nativeError.message}); falling back to GitHub ${ghRef}${ghDir ? "/" + ghDir : ""}`);
         try {
           return await installSkill({

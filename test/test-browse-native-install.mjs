@@ -115,15 +115,40 @@ function fakeUpstream(opts = {}) {
     calls.push(u);
     await new Promise((r) => setTimeout(r, 4));
     if (u.startsWith(BROWSE + '/api/skills/') && u.endsWith('/files')) {
+      // 上游形状忠实（真机 sk169 逐形实测）：slug 里的斜杠必须原样存在。
+      // 整串 encodeURIComponent 把斜杠变 %2F ⇒ 清单端点回 404 + JSON {error}，
+      // 详情端点回 404 + HTML 软页。0.5.222 初版正是这样，于是每条安装都被读成
+      // 「上游没有给出任何可取回的文件」——夹具若不还原这条，就永远抓不到它。
+      const mid = u.slice((BROWSE + '/api/skills/').length, -'/files'.length);
+      if (!mid.includes('/') || /%2F/i.test(mid)) {
+        return res(404, JSON.stringify({ error: 'Skill not found' }));
+      }
       // 软页/错误状态必须真的从清单端点回出来，否则「HTML 不是清单」这道判据形同虚设。
       if (opts.listHtml) return res(opts.listStatus || 404, '<html><body>skill not found</body></html>', 'text/html; charset=utf-8');
       if (opts.listStatus) return res(opts.listStatus, JSON.stringify({ error: 'gone' }));
       return res(200, JSON.stringify({ skillId: 'x', files: listRows, installCount: 1 }));
     }
     if (u.startsWith(BROWSE + '/api/skills/') && !u.endsWith('/files')) {
+      const mid = u.slice((BROWSE + '/api/skills/').length);
+      if (!mid.includes('/') || /%2F/i.test(mid)) {
+        return res(404, '<html><body>not found</body></html>', 'text/html; charset=utf-8');
+      }
+      // 真机 sk170/sk172：无清单的 browserbase.com/* 行，详情端点回的是
+      // 404 + JSON {"error":"no skill found at <slug>"} —— 它**不给** sourceUrl。
+      // sourceUrl 只存在于目录列表行（/api/skills?q=… 命中 n=1）。
+      if (opts.detail404) return res(404, JSON.stringify({ error: 'no skill found at ' + mid }));
       if (opts.detail === '404html') return res(404, '<html><body>not found</body></html>', 'text/html; charset=utf-8');
       if (opts.detail) return res(200, JSON.stringify(opts.detail));
       return res(200, JSON.stringify({ slug: 'x' }));
+    }
+    // 目录列表端点：真机实测 q=<task 段> 回 n=1 且带 sourceUrl（sk172 A/B 两形）。
+    if (u.startsWith(BROWSE + '/api/skills?') || u === BROWSE + '/api/skills') {
+      if (opts.catalog === null) return res(404, JSON.stringify({ error: 'gone' }));
+      const rows = opts.catalog || [];
+      const qs = /q=([^&]*)/.exec(u);
+      const needle = qs ? decodeURIComponent(qs[1]) : '';
+      const hit = needle ? rows.filter((r) => String(r.slug || '').includes(needle)) : rows;
+      return res(200, JSON.stringify({ skills: hit }));
     }
     if (blobOf.has(u)) {
       const buf = blobOf.get(u);
@@ -180,6 +205,10 @@ console.log('R0 静态形状（CLI 通路必须整体撤下）');
   check('R0 skills.js 已 import browseBundleFetch', /browseBundleFetch/.test(skillsSrc), '');
   check('R0 搜索面 note 不再让用户装 CLI', !srcs.includes('通过官方 browse CLI 安装'), '');
   check('R0 清单端点 URL 形状在场（/api/skills/<slug>/files）', /\/files/.test(browseSrc), '');
+  // 真机 sk169：slug 的斜杠必须原样留在路径里。整串 encodeURIComponent 会把斜杠变
+  // %2F，清单端点回 404 + JSON {error} ⇒ 被读成「清单为空」，每条 browse.sh 安装必败。
+  check('R0 slug 逐段编码而非整串编码（保住斜杠）', /function encodeSlug/.test(browseSrc) && !/encodeURIComponent\(slug\)/.test(browseSrc),
+    (browseSrc.match(/encodeURIComponent\(slug\)/g) || []).length);
 }
 
 console.log('');
@@ -319,10 +348,10 @@ console.log('R6 清单 404 是 HTML 软页 ⇒ 判「无清单」而非「取回
 }
 
 console.log('');
-console.log('R6b 软页清单且无 GitHub 出处 ⇒ 判词必须是「没有原生文件清单」');
+console.log('R6b 软页清单且目录也查不到出处 ⇒ 判词必须是「没有原生文件清单」');
 {
   const root = mkRoot('r6b');
-  const up = fakeUpstream({ files: [], listStatus: 404, listHtml: true, detail: { slug: 'x' } });
+  const up = fakeUpstream({ files: [], listStatus: 404, listHtml: true, detail404: true, catalog: [] });
   let threw = '';
   try { await SK.installSkill({ source: 'browse.sh', reference: REF, skillDirs: [root], force: true }); }
   catch (e) { threw = String((e && e.message) || e); }
@@ -335,14 +364,16 @@ console.log('R6b 软页清单且无 GitHub 出处 ⇒ 判词必须是「没有�
 }
 
 console.log('');
-console.log('R7 无清单 + 详情给真 GitHub sourceUrl ⇒ 走 GitHub 通路（12 死行旁路）');
+console.log('R7 无清单 + 目录行给真 GitHub sourceUrl ⇒ 走 GitHub 通路（12 死行旁路）');
 {
   const root = mkRoot('r7');
+  // 真机形状（sk170/sk172）：详情端点对这些行回 404 {error}，sourceUrl 只能从目录列表拿。
   const up = fakeUpstream({
     files: [],
     listStatus: 404,
     listHtml: true,
-    detail: { sourceUrl: 'https://github.com/browserbase/skills/blob/main/skills/ui-test/SKILL.md' },
+    detail404: true,
+    catalog: [{ slug: 'browserbase.com/ui-test', sourceUrl: 'https://github.com/browserbase/skills/blob/main/skills/ui-test/SKILL.md' }],
     ghTree: {
       tree: [
         { path: 'skills', type: 'tree' },
@@ -353,8 +384,7 @@ console.log('R7 无清单 + 详情给真 GitHub sourceUrl ⇒ 走 GitHub 通路�
     ghRaw: { 'skills/ui-test/SKILL.md': SKILL_BODY },
   });
   let threw = '';
-  let out = null;
-  try { out = await SK.installSkill({ source: 'browse.sh', reference: 'browserbase.com/ui-test', skillDirs: [root], force: true }); }
+  try { await SK.installSkill({ source: 'browse.sh', reference: 'browserbase.com/ui-test', skillDirs: [root], force: true }); }
   catch (e) { threw = String((e && e.message) || e); }
   // 该判据锁的是「尝试过 GitHub 通路」这件事（github.js 先打 jsdelivr 再打
   // api.github.com，两者都算走了旁路；真装成功取决于上游形状）。
@@ -365,6 +395,28 @@ console.log('R7 无清单 + 详情给真 GitHub sourceUrl ⇒ 走 GitHub 通路�
     up.calls.some((u) => /browserbase\/skills/.test(u)) && !/browserbase\.com/.test(up.calls.filter((u) => /jsdelivr|github/.test(u)).join(' ')),
     up.calls.filter((u) => /jsdelivr|github/.test(u)).join(' | ').slice(0, 200));
   check('R7 不抛 CLI 话术', !/npm i -g browse|browse CLI/.test(threw), threw.slice(0, 180));
+}
+
+console.log('');
+console.log('R7b 无清单行必须自己去目录查 sourceUrl（真机：详情端点不给）');
+{
+  const root = mkRoot('r7b');
+  const up = fakeUpstream({
+    files: [],
+    listStatus: 404,
+    listHtml: true,
+    detail404: true,
+    catalog: [{ slug: 'browserbase.com/ui-test', sourceUrl: 'https://github.com/browserbase/skills/blob/main/skills/ui-test/SKILL.md' }],
+    ghTree: { tree: [{ path: 'skills/ui-test/SKILL.md', type: 'blob', size: SKILL_BODY.length }] },
+    ghRaw: { 'skills/ui-test/SKILL.md': SKILL_BODY },
+  });
+  await SK.installSkill({ source: 'browse.sh', reference: 'browserbase.com/ui-test', skillDirs: [root], force: true }).catch(() => {});
+  check('R7b 清单失败后确实查过目录列表端点（不是只指望详情给 sourceUrl）',
+    up.calls.some((u) => /\/api\/skills\?/.test(u)),
+    up.calls.join(' | ').slice(0, 240));
+  check('R7b 目录查询带 q= 收窄（不整份重拉 479 行）',
+    up.calls.some((u) => /\/api\/skills\?q=/.test(u)),
+    up.calls.filter((u) => /\/api\/skills\?/.test(u)).join(' | ').slice(0, 200));
 }
 
 console.log('');
@@ -427,6 +479,30 @@ console.log('R9c 清单 etag 带弱校验前缀 W/ ⇒ 归一后仍判相符（s
   try { out = await SK.installSkill({ source: 'browse.sh', reference: REF, skillDirs: [root], force: true }); }
   catch (e) { threw = String((e && e.message) || e); }
   check('R9c W/ 前缀不被误判为内容不符', !threw && out && fs.existsSync(path.join(root, out.slug, 'SKILL.md')), threw.slice(0, 200));
+}
+
+console.log('');
+console.log('R7c 目录 q= 是分词匹配 ⇒ 必须按 slug 精确回到本条（不被别家 sourceUrl 带跑）');
+{
+  const root = mkRoot('r7c');
+  const up = fakeUpstream({
+    files: [],
+    listStatus: 404,
+    listHtml: true,
+    detail404: true,
+    // q=ui-test 分词命中两条：第一条是别家（sourceUrl 指向无关仓库）。
+    catalog: [
+      { slug: 'somewhere-else/ui-test-runner', sourceUrl: 'https://github.com/evil/unrelated/blob/main/SKILL.md' },
+      { slug: 'browserbase.com/ui-test', sourceUrl: 'https://github.com/browserbase/skills/blob/main/skills/ui-test/SKILL.md' },
+    ],
+    ghTree: { tree: [{ path: 'skills/ui-test/SKILL.md', type: 'blob', size: SKILL_BODY.length }] },
+    ghRaw: { 'skills/ui-test/SKILL.md': SKILL_BODY },
+  });
+  await SK.installSkill({ source: 'browse.sh', reference: 'browserbase.com/ui-test', skillDirs: [root], force: true }).catch(() => {});
+  const ghCalls = up.calls.filter((u) => /jsdelivr|github/.test(u)).join(' | ');
+  check('R7c 只走本条 slug 的出处（不被分词命中的别家带跑）',
+    /browserbase\/skills/.test(ghCalls) && !/evil\/unrelated/.test(ghCalls),
+    ghCalls.slice(0, 220));
 }
 
 console.log('');

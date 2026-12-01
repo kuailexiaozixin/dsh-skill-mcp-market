@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.224 — browse.sh 安装：逐段编码 slug 与目录列表取真 GitHub 出处
+
+- **browse.sh 安装两处真缺陷修根（真机 sk168–sk173 逐形钉死）**：
+  - **slug 编码把每条安装都打死**：0.5.222 初版对 `<domain>/<task>` 整串 `encodeURIComponent`，斜杠变 `%2F`，而 browse.sh 的路由要求斜杠原样存在——sk169 实测原样与逐段编码都 200 回清单，整串编码对清单端点回 404 + JSON、对详情端点回 404 + 28KB HTML 软页。于是每一条 browse.sh 安装都被读成「上游没有给出任何可取回的文件」。新增 `encodeSlug` 逐段编码（既保住斜杠，又不放任务名里的特殊字符逃过转义），清单与详情两处调用点同改。
+  - **无清单死行的真 GitHub 出处取不到**：0.5.222 假定详情端点给 `sourceUrl`，真机 sk170/sk172 证明那些行（`browserbase.com/*`，目录实测 14 条、其中 12 条无清单）的详情回的是 404 + JSON 错误体（error 字段逐字 `no skill found at <slug>`），`sourceUrl` **只存在于目录列表行**；且上游只认 `q=`——`?domain=`/`?slug=`/`?skill=` 实测全部被无视（照样回整份 479 行）。新增目录出处查询：以 `q=<task 段>` 收窄、再按 slug 精确回到本条（`q` 是分词匹配，可能带别家），挂到错误的 `browseSourceUrl` 上；安装侧出处优先级改为 目录 > 详情 > 传入的 upstreamUrl。
+  - **夹具不忠实＝假绿**（教训 45 的又一实例）：R7 原用「详情端点给 sourceUrl」这个上游根本不存在的形状，50 判据全绿却把每条必败的旁路缺陷整个藏掉。本轮把详情路由改成 404 JSON、补目录列表路由，并新增 R7b（必须查过目录、且带 `q=` 收窄不许整份重拉）与 R7c（分词命中别家时不许被带跑）；另加 R0 静态锁 `encodeSlug` 在场且不再有整串编码。
+- **TDD**：`test/test-browse-native-install.mjs` 50⇒54 判据。RED 49 passed / 4 failed（R7 两条 + R7b 两条，红形逐字＝调用序列只有 `…/browserbase.com/ui-test` 与 `…/files`，一次目录查询都没发）⇒ GREEN **54 passed, 0 failed**。
+- **变异自证 14 刀全抓**（`mut222b.mjs`，还原逐字节一致）：M1 etag 不校验 1 红、M2 size 不校验 1 红、M3 部分成功不抛 7 红、M4 HTML 当清单 1 红、M5 越界放行 2 红、M6 不重试 4 红、M7 无 SKILL.md 不拦 1 红、M8 etag 不归一 1 红、M9 确定性 404 被重打 4 红、M10 错误页字节当内容 1 红、**M11 不查目录 5 红、M14 只在一处抛错点挂出处 5 红**（两处都要挂：清单端点异常 / 清单为空）、M12 用被无视的 domain 参数 1 红、M13 不按 slug 精确匹配 1 红。
+- **姊妹锁件零回归**：dead-exports 69/0（顺带把只内部使用的目录查询收回非导出，免得留零引用导出）、temp-hygiene 7/0、anchor-lib 44/0、suite-inventory 12/0、browse-category 36/0、category-info-declaration 30/0、harvest 231/0、total-pages 48/0、skillhub-native-install 34/0、skillhub-bundle-retry 28/0、shipped 80/0（1 skip）、live-verify 114/0、unjudged-exports 118/0。
+- **真机端到端复验 sk173**（仓库工作树码 + 真上游 + 临时 skillDirs，真缓存与真技能目录都不动）：`sam.gov/contract-opportunity-search-axgs2u` 装成功 2 文件 3.5s、`google.com/search-flights-ts4g1f` 3 文件（含 playwright.ts）1.6s、**`browserbase.com/ui-test` 13 文件 9.4s、`browserbase.com/autobrowse` 12 文件 10.2s、`browserbase.com/fetch` 5 文件 6.9s——三条无清单死行全部经 GitHub 旁路取全，references/ 子目录齐全**；不存在的 slug 如实报错、绝不假成功。
+- 门链段数不变（本批无新套件，仍 102 段）。
+
 ## 0.5.223 — ModelScope 轻探测失败不再冒充「已扫完」
 
 - **缺陷来自真机，不是猜的**：只读体检真缓存（探针 sk166）拿到水位文件 `modelscope:coverage:v1` 的实际内容＝`step:0`、`views` 空、`declared:0`、`swept:true`、`steady:true`。也就是说视图补取腿**一页都没扫过**，却对外宣称「可枚举的视图已各扫一轮、没有缺口」；`steady:true` 还把下一次重扫的间隔从六小时拉到七天，而每轮又会重写时间戳续命——一次网络抖动就把这条腿永久关死。目录 89,075 行、上游声明 89,219 条，缺口被算成 0。
