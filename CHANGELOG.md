@@ -14,6 +14,10 @@
 - **范围声明**：本批只治 trusttools 一源的整页韧性与一句文案归类，不动缓存结构、不动其它源的取数逻辑。trusttools 没有目录泵（579,074 条），「后台取全」对它不成立，因此「每一屏都尽最大努力重试到位」就是第 4 条令在这条源上的落地形。
 
 
+- **0.5.225 收口凭据（台账）**：commit **0ab59b8**（6 files +222/−4，新套件 create mode）、tag **v0.5.225** tagobj **ab4556ce0a85f7ae67caabfe8c30b3c1a440d5ff** peel 0ab59b8；push **try=1 直连通** `f2d8b91..0ab59b8` + `[new tag] v0.5.225`（HTTP/1.1 固化后再次一趟即通，印证教训 49）；CI run **46752651600** completed success（05:54:40，一次绿，in_progress 共 14 tick）；registry **LATEST=0.5.225 SHASUM=610c3bd8f493a4e2ccb6432943aa07ac54e129de**（try=4）；装机 try=1 直连 `- 0.5.224 / + 0.5.225`、Done in 3.8s pnpm 11.28.5、INSTALLED=0.5.225；profile-sync **7 passed 0 failed**（`✓ mirrors report 0.5.225`）；verify225 **十七锁全绿 ALL_OK**（VER/TT_ATTEMPTS/TT_BACKOFF/TT_RETRY_LOOP/TT_RETHROW/TT_CACHE_AFTER_RETRY/CLASSIFY_ABORT/ABORT_VERDICT_CN/BROWSE_ENCODE_SLUG/BROWSE_CATALOG_LOOKUP/PROBE_HONESTY_223/TAIL_KEY_212/MARKET_VERSION_OP/CACHE_PARITY_215/CHAIN_SEG=103/HAS_TRUST_SUITE/HAS_BROWSE_SUITE）。
+- **Release 补账（用户常令 m54264「更新 Release」）**：GitHub Releases 此前停在 **v0.5.218**，本次一次补齐 **v0.5.219 / v0.5.220 / v0.5.221 / v0.5.222 / v0.5.223 / v0.5.224 / v0.5.225** 七条，说明正文一律由 CHANGELOG 对应段自动抽取（rel225.mjs → relnotes/vX.md），逐条 `gh release create` exit=0。publish.yml 的触发子只有 `push` 与 `workflow_dispatch`（不含 `release`），建 Release 不多烧 CI——已现场核过 workflows。
+- **0.5.226 候选（本批取证带出的新面，未开工）**：trusttools 的 GET 腿抖动已被整页重试压住，但 **sk177 显示 escalating 三层全败的那一次耗时 91s**，而 fanOut 的单源预算由 `DEFAULT_BUDGET_MS=12000` 与空表 `SOURCE_BUDGET_OVERRIDES` 决定——重试后的最坏路径（3 次 × 25s 超时 + 退避）远超一屏预算，面板侧会由 fanOut 先超时、重试在后台继续跑完但结果被丢弃。下一批要么给 trusttools 单独预算并把重试次数与单请求超时一起收敛（使最坏路径 ≤ 预算），要么让重试结果能落到缓存供下一屏命中；两者都要先用真机计时定形，不许凭感觉调数。**已知锁面**：`test/test-search-latency-recovery.mjs:271` 逐字锁「默认可配置表必须是空表（非空就是改变用户可见行为，需另立版本与口径）」⇒ 走单独预算那条路必须同时改这条判据并写明理由，不能当回归悄悄改掉。
+
 ## 0.5.224 — browse.sh 安装：逐段编码 slug 与目录列表取真 GitHub 出处
 
 - **browse.sh 安装两处真缺陷修根（真机 sk168–sk173 逐形钉死）**：
