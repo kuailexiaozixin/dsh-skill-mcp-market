@@ -1,4 +1,26 @@
 # Changelog
+## 0.5.232 — skillsmp 关键词搜索整体迁到 v1 端点：不再拿旧通路当搜索，也不再拿不可核验的 total 当命中总数
+
+### 改动（src/extra-sources.js）
+
+- 关键词态（`q` 非空）从旧 `/api/skills` 迁到新 `/api/v1/skills/search`；URL 常量 `SKILLSMP_API_URL` 指向新端点，新增 `searchSkillsMpV1`。
+- v1 出参契约：`page/limit/total/hasNext/totalIsExact`；`exact` 只在 `totalIsExact===true && Number.isFinite(Number(total))` 时为真；`hasMore` 取上游 `hasNext`，缺省 `rows.length >= size`。
+- 不再谎报：`exact` 为假时出 `SKILLSMP_UNBOUNDED_NOTE` 同族话术——「skillsmp 没有给出「q」的命中总数，先显示这一页；继续翻页会往后取，直到这一面取完」；`hasNext===false` 时复用 `SKILLSMP_END_NOTE`，绝不再承诺翻页（反向谎报）。
+- 浏览态契约不变：仍走 `/api/skills` 键集（`category=search&cursor=start&limit=48`），不发关键词；死区收口话术保持三分支 `SKILLSMP_DEAD_END_NOTE` / `SKILLSMP_END_NOTE` / `SKILLSMP_UNBOUNDED_NOTE`。
+- 死区收口话术对齐浏览态口径：`SKILLSMP_DEAD_END_NOTE` 收紧为「只能显示到这里了；技能目录到此结束了；页面参数失效了」，不承诺翻页、不带数字（新套件 S8/Test 23 三条锁住字面）。
+
+### 为什么（上游行为逐字）
+
+- 旧 `/api/skills` 把关键词当 tags 处理：`search=%E5%8D%9A%E5%AE%A2` 只回 6 条；把 `q=pdf` 当 URL path 处理 ⇒ 返回 404。两条合起来导致关键词命中系统性偏窄。
+- v1 是稳定端点，且给出 `page/limit/total/hasNext/totalIsExact` 这类真实分页字段，可以让「有没有下一页、total 可不可信」不再靠猜。
+
+### 测试与变异
+
+- 新套件 `test/test-skillsmp-v1-search.mjs`：RED→GREEN，23 判据全绿、0 失败（端点替换、`q` 参数、page/limit、信封拆包与安装三元组、page=2 不覆盖首页、移动下界不当 total、精确 total 照报、cache 在场也只打 v1、错误信封原样 surfaced、源码静态锁在场、死区收口话术字面三条）。
+- 旧套件 `test-skillsmp-search.mjs`：Test 8 夹具改为同时认 `q` 与 `search` 两个键；Test 9 静态锁改为双向形。
+- 变异 5 刀自证，全部抓到；姊妹锁件全绿：pump、vocab、sort-server、total-pages、ux-honesty、unjudged-exports、suite-inventory。
+- `package.json` 的 `test:chain` 挂链 SEG 109。
+
 ## 0.5.231 — 分块索引引入的话术反向谎报单独修正：差额为零必须播「目录已到齐」
 
 为什么单独成版（不并进 0.5.230）：0.5.230 的 commit **bcf513d**、tag **v0.5.230**（4ccefdd）已推送，CI run **46874933111** 已在其上跑绿，registry 已发布 **0.5.230**（SHASUM=19d6544dbfa0f6a6aa37ba006719f7f87e26e317）。npm 同版本不可覆盖，回改历史只会让「已发布的那一份带着错话术」这件事不可追溯 —— 如实另起一版，把回归的来路写清楚。

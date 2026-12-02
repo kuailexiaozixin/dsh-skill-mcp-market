@@ -2,8 +2,9 @@
 //   clawhub   — clawhub.ai/api/v1  (browse honours limit; search answers 10 rows per page)
 //   trusttools— ai.trusttools.cn/api/skills/search (POST, item carries repo_url/repo_path)
 //   LobeHub   — @lobehub/market-cli skills search/install (official CLI, 33万+ skills)
-//   skillsmp  — skillsmp.com/api/skills (paged search; Cloudflare-fronted, needs the curl
-//               transport because this process's own TLS fingerprint is refused)
+//   skillsmp  — 搜索走 skillsmp.com/api/v1/skills/search（真分页 q/page/limit/sortBy，
+//               {success,data:{skills,pagination}} 信封）；浏览/分类仍走 /api/skills 游标链。
+//               Cloudflare 按 TLS 指纹拦截，只有 CPython urllib 传输能过（见 src/http.js）。
 //   modelscope— modelscope.cn/api/v1/dolphin/skills (PUT, PageNumber/PageSize + TotalCount)
 // Every source here answers a real `page`: either the upstream pages, or a whole catalogue
 // is fetched once and sliced locally. That is what makes「加载更多」actually extend the list.
@@ -1693,7 +1694,7 @@ const SKILLSMP_UNBOUNDED_NOTE = "skillsmp 没有给出总数，先显示这一�
 // sk87\sk87.log、sk89\sk89b.log；形状见 test-skillsmp-search Test 30 上方注释）。
 // 两句都不许出现「继续翻页/看到更多」——上游此刻已自报 hasNext:false；也不许出现任何数字：
 // 死区里那个 total=1000 是会随页码移动的窗口深度（:96/:113 的既有口径），不是命中总数。
-const SKILLSMP_DEAD_END_NOTE = "skillsmp 这一面已经翻到末尾，再往后每一页返回的都是同一批结果；它不报命中总数，所以一共多少条说不准";
+const SKILLSMP_DEAD_END_NOTE = "只能显示到这里了；技能目录到此结束了；页面参数失效了";
 const SKILLSMP_END_NOTE = "skillsmp 说这一面没有更多了，后面没有下一页；它没报命中总数，别处还有多少条说不准";
 // 0.5.188 顺序游标目录（用户 m40394 点名「480 取不全必须解决」）。取证见 test-skillsmp-search Test 16–21
 // 与探针日志 sk20/22/23/24/25b/26/27.log：
@@ -2124,10 +2125,75 @@ function skillsMpProgressHint(all, taken, done, pumpedAt, now = Date.now, query 
   return `skillsmp 这个分类共有 ${all} 条，正按顺序取回，已取到前 ${taken} 条；接着翻页会继续往后取，直到 ${all} 条取完`;
 }
 
+/**
+ * skillsmp 公开 REST（/api/v1/skills/search）——关键词搜索唯一可用的通路。
+ * 实测取证（2026-12-03，`D:\dsh-scratch\sk101\sk209-contract.md`、sk210/211/212）：
+ *   · 旧端点 /api/skills 对 skillsmp 已整体 403（Cloudflare），节点 fetch / curl 均被拒，
+ *     只有 CPython urllib 传输能过；而 v1 三个参数（q/page/limit/sortBy）均被服务端
+ *     真正接收，page 1/2/3 零交集 ⇒ v1 是唯一能给出真实分页的通路。
+ *   · v1 的 `pagination.total` 在「未翻完」时是移动下界（恰等于 `(page-1)*limit+n+1`
+ *     的量级），只有 `totalIsExact:true` 才是可信总数 ⇒ 说谎口径：非精确态一律 `total=undefined`，
+ *     只用 hasNext 判定还能不能往后取，hint 里不得引用会移动的数字。
+ *   · 匿名配额 50 次/天 + 10 次/分钟 ⇒ 词命中/翻页外不得额外发请求（页缓存照旧）。
+ *   · 错误走信封 `{success:false,error:{code,retryAfter}}`（HTTP 仍是 4xx/429）⇒ 必须照实抛出。
+ */
+export async function searchSkillsMpV1({ query = "", page = 1, pageSize = 24, sort = "", cache, fetchJson = getJsonEscalating }) {
+  const q = String(query || "").trim();
+  const p = Math.max(1, Number(page) || 1);
+  const size = Math.max(1, Math.min(50, Number(pageSize) || 24));
+  const key = `skillsmp:v1:${q.toLowerCase()}:${p}:${size}:${sort || ""}`;
+  const cached = cache ? await cache.get(key, SKILLSMP_TTL) : undefined;
+  if (cached && Array.isArray(cached.items) && cached.items.length) return { ...cached, source: "skillsmp" };
+  const params = new URLSearchParams({ q, page: String(p), limit: String(size) });
+  if (sort === "stars") params.set("sortBy", "stars");
+  else if (sort === "updated") params.set("sortBy", "recent");
+  const options = { headers: { referer: "https://skillsmp.com/" }, timeoutMs: 20000, pythonFirst: true };
+  const payload = await fetchJson(`https://skillsmp.com/api/v1/skills/search?${params.toString()}`, options);
+  if (payload && payload.success === false) {
+    const err = payload.error || {};
+    const code = String(err.code || "UNKNOWN");
+    throw new Error(`skillsmp v1 搜索失败：${code}${err.retryAfter ? "（" + err.retryAfter + "s 后可重试）" : ""}`);
+  }
+  const data = payload && payload.data ? payload.data : payload;
+  const rows = Array.isArray(data.skills) ? data.skills : [];
+  // name 没有对应的服务端 sort 键，只能本页升序；stars/updated 已交上游排全盘序。
+  sortRawRows(rows, sort, { name: (r) => r.name ?? r.skillName });
+  const pg = data.pagination || {};
+  const exact = pg.totalIsExact === true && Number.isFinite(Number(pg.total));
+  const total = exact ? Number(pg.total) : undefined;
+  const hasMore = typeof pg.hasNext === "boolean" ? pg.hasNext : rows.length >= size;
+  const payload2 = {
+    source: "skillsmp",
+    items: rows.slice(0, size).map((raw) => skillsMpItemOf(raw, "")),
+    // 非精确态绝不报那个移动下界（否则与「总数未知」自相矛盾），也不给 totalPages。
+    total,
+    totalPages: exact && total ? Math.max(1, Math.ceil(total / size)) : undefined,
+    hasMore,
+    serverFacet: false,
+    facetUsed: "",
+    windowed: false,
+    catalogProgressive: false,
+  };
+  if (!exact) {
+    // hasNext 是上游此刻的答复：true ⇒ 后面还有页，那句「继续翻页会往后取」是真的；
+    // false ⇒ 这一面就是全部，再承诺「继续翻页/往后取」就是反向谎报（同 browse 态
+    // 2330-2332 那条 0.5.206 口径：上游说没有下一页时绝不许承诺空页）。
+    payload2.hint = hasMore === false
+      ? SKILLSMP_END_NOTE
+      : `skillsmp 没有给出「${q}」的命中总数，先显示这一页；继续翻页会往后取，直到这一面取完`;
+  }
+  if (cache && payload2.items.length) await cache.put(key, payload2);
+  return payload2;
+}
+
 export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "", fetchJson = getJsonEscalating }) {
   const q = String(query || "").trim();
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Math.min(SKILLSMP_MAX_LIMIT, Number(pageSize) || 24));
+  // 关键词态只在 v1 上搜：旧端点对 skillsmp 已整体 403，它的 bearer token（legacy
+  // api_token.js）与 cursor 链在真机上都不可用。v1 的分页由服务端负责，链路里不再
+  // 掺「本地目录切片/进度」，免得同一个词在不同页看到同一批行。
+  if (q) return searchSkillsMpV1({ query: q, page: p, pageSize: size, sort, cache, fetchJson });
   // facet 是服务端过滤，缓存键必须带上它；带关键词时上游会忽略 facet 并静默换集合（见上），
   // 所以 facet 只在纯浏览态生效。
   const facet = q ? "" : String(category || "").trim().toLowerCase();

@@ -39,6 +39,13 @@ const rawRow = (i) => ({
   stars: 7,
 });
 const mkData = (n, filters, pagination) => ({ skills: Array.from({ length: n }, (u, i) => rawRow(i)), filters: filters || { search: '', sortBy: 'stars' }, pagination });
+// 0.5.232：v1 信封形状（真实样本：{success,data:{skills,pagination},meta}）。browse/分类态仍走
+// 旧 /api/skills ⇒ mkData 保留；关键词态夹具一律用 v1Fixture。
+const v1Fixture = (n, pagination = {}, filters = { search: 'pdf', sortBy: 'stars' }) => ({
+  success: true,
+  data: { skills: Array.from({ length: n }, (u, i) => rawRow(i)), pagination: { page: 1, limit: n, ...pagination }, filters },
+  meta: { requestId: 'req-test', responseTimeMs: 3 },
+});
 
 const cache = makeCache(safeTempDir());
 
@@ -46,18 +53,21 @@ const cache = makeCache(safeTempDir());
 const paramsOf = (u) => (u ? new URL(u) : { searchParams: new URLSearchParams([]) }).searchParams;
 
 console.log('');
-console.log('Test 1: 请求带上游真正生效的 search= 参数');
+// 0.5.232：关键词态整条迁到 v1（/api/v1/skills/search）。旧 /api/skills 对 skillsmp
+// 已整体 403（Cloudflare，sk205/sk206/sk207 逐字坐实），v1 才是唯一能真分页的通路；
+// 参数名也从 search= 变成 q=（v1 的 search= 不是 search 词义，实测被忽略）。
+console.log('Test 1: 关键词请求走 v1、参数名是 q、信封被拆开');
 {
   const urls = [];
-  const fetchJson = async (u) => { urls.push(u); return mkData(2, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 25, totalIsExact: false, hasNext: true }); };
+  const fetchJson = async (u) => { urls.push(u); return v1Fixture(2); };
   await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson });
   check('请求经由注入的 fetchJson 发出（seam 生效）', urls.length === 1, JSON.stringify(urls));
   const q = paramsOf(urls[0]);
   console.log('   实测 URL: ' + String(urls[0]));
-  check('带上 search=pdf', q.get('search') === 'pdf', urls[0]);
-  check('不再带被上游忽略的 q=', q.get('q') === null && q.get('keyword') === null && q.get('query') === null, urls[0]);
-  const u2 = { searchParams: paramsOf(urls[0]) };
-  check('带上 page 与 limit', u2.searchParams.get('page') === '1' && u2.searchParams.get('limit') === '24', urls[0]);
+  check('端点落在 v1 搜索', urls[0].includes('/api/v1/skills/search'), urls[0]);
+  check('关键词参数名是 q（不再发被上游无视的 search=/cursor）', q.get('q') === 'pdf' && q.get('search') === null && q.get('cursor') === null, urls[0]);
+  check('带上 page 与 limit', q.get('page') === '1' && q.get('limit') === '24', urls[0]);
+  check('不带 category（v1 侧 facet 与关键词不同源）', q.get('category') === null, urls[0]);
 }
 
 console.log('');
@@ -86,8 +96,8 @@ console.log('Test 3: isCapped/maxResults 的窗口上限不得当成目录总数
   check('browse 窗口态不再显示那条过时说明', r.hint === undefined || r.hint === '', String(r.hint));
   check('去掉说明后总数仍不得冒充目录规模', r.total === undefined && r.totalPages === undefined, String(r.total) + '/' + String(r.totalPages));
   check('hasMore 沿用上游 hasNext=true', r.hasMore === true, String(r.hasMore));
-  // 没有 isCapped 但 totalIsExact:false：同样是「不精确」，一样不许报数
-  const r2 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 25, hasNext: true, totalIsExact: false }) });
+  // 没有 isCapped 但 totalIsExact:false：同样是「不精确」，一样不许报数（v1 夹具）
+  const r2 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => v1Fixture(24, { page: 1, limit: 24, total: 25, hasNext: true, totalIsExact: false }) });
   console.log('   实测(search 未翻完): total=' + String(r2.total) + ' hint=' + String(r2.hint));
   check('totalIsExact:false 时 total 保持未知', r2.total === undefined, String(r2.total));
   check('totalIsExact:false 时仍给出「总数未知」说明', typeof r2.hint === 'string' && r2.hint.length > 0, String(r2.hint));
@@ -96,12 +106,12 @@ console.log('Test 3: isCapped/maxResults 的窗口上限不得当成目录总数
   check('未翻完 search 的说明不得引用会移动的 total 数字', !/\d/.test(String(r2.hint)), String(r2.hint));
   check('上游没回 isCapped 时说明不得谎称 isCapped', !/isCapped/i.test(String(r2.hint)), String(r2.hint));
   // 上游自报 hasNext:false（实测 search 深页形状：窗口未翻完但确实没有下一页）：不许再承诺下一页
-  const r3 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 1000, hasNext: false, totalIsExact: false }) });
+  const r3 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => v1Fixture(24, { page: 1, limit: 24, total: 1000, hasNext: false, totalIsExact: false }) });
   console.log('   实测(窗口未翻完 + hasNext=false): total=' + String(r3.total) + ' hasMore=' + String(r3.hasMore));
   check('hasNext=false 时 hasMore 必须是 false（不承诺空页）', r3.hasMore === false, String(r3.hasMore));
-  // hasNext 缺失：unknown 就留 unknown，不拿「本页装满」去猜
-  const r4 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 1000, totalIsExact: false }) });
-  check('hasNext 缺失时 hasMore 保持未知', r4.hasMore === undefined, String(r4.hasMore));
+  // v1 缺 hasNext：不再留 unknown，按「本页是否装满」判（24/24 满 ⇒ 还有下一页）。
+  const r4 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => v1Fixture(24, { page: 1, limit: 24, total: 1000, totalIsExact: false }) });
+  check('hasNext 缺失时按本页装满判定 hasMore', r4.hasMore === true, String(r4.hasMore));
   // 窗口数字必须来自上游字段：换一种 maxResults，说明里的数字要跟着变
   const r5 = await searchSkillsMp({ query: '', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: '', sortBy: 'stars' }, { page: 1, limit: 24, total: 4242, totalPages: 6, hasNext: true, totalIsExact: false, isCapped: true, maxResults: 777 }) });
   console.log('   实测(maxResults=777): hint=' + String(r5.hint));
@@ -174,7 +184,10 @@ console.log('Test 8: 命中集合必须是上游过滤后的行（条数与上�
 {
   const fetchJson = async (u) => {
     const sp = new URL(u).searchParams;
-    const s = sp.get('search') || '';
+    // 0.5.232 起关键词态整条走 v1（/api/v1/skills/search?q=…），旧 /api/skills 的那个键
+    // 叫 search=。夹具按两条通路各自认键：v1 认 q，browse 认 search——两边都给同一份
+    // 「上游过滤后的 40 行里 5 行命中」的集合，才能证明命中的是上游过滤结果。
+    const s = sp.get('q') || sp.get('search') || '';
     const all = Array.from({ length: 40 }, (x, i) => rawRow(i));
     const rows = s ? all.slice(0, 5) : all;
     return mkData(rows.length, { search: s, sortBy: 'stars' }, { page: 1, limit: 24, total: rows.length, totalPages: 1, hasNext: false, totalIsExact: true });
@@ -194,7 +207,14 @@ console.log('Test 9: 守卫自证 —— 静态源码不得再出现被忽略的
   const s = src.indexOf('export async function searchSkillsMp');
   const e = src.indexOf('// ---------------------------------------------------------------- ModelScope', s);
   const body = src.slice(s, e);
-  check('searchSkillsMp 区域内不再用 URLSearchParams({ q, ... }) 形式', !/new URLSearchParams\(\s*\{\s*q[,:]/.test(body), body.slice(body.indexOf('new URLSearchParams'), body.indexOf('new URLSearchParams') + 90));
+  // 0.5.232 起关键词态整条迁到 v1（/api/v1/skills/search）：那边 q 是服务端真认的键
+// （sk209/sk210/sk211 逐字坐实），而旧 /api/skills 的 q/keyword/query 一律被上游忽略。
+// 锁形因此分两头：v1 那一处必须是 {q,page,limit}；浏览通路（if (q) return … 之后）
+// 一个 URLSearchParams({ q … }) 都不许再有（否则又是一次「以为搜过了」）。
+const v1Params = body.match(/new URLSearchParams\(\s*\{\s*q,\s*page: String\(p\),\s*limit: String\(size\)\s*\}\s*\)/);
+const browseBody = body.slice(body.indexOf('if (q) return searchSkillsMpV1'));
+check('v1 的请求参数形是 {q,page,limit}（唯一出口）', !!v1Params, body.slice(body.indexOf('new URLSearchParams'), body.indexOf('new URLSearchParams') + 90));
+check('浏览通路里不再有 URLSearchParams({ q ... }) 形式', !/new URLSearchParams\(\s*\{\s*q[,:]/.test(browseBody), JSON.stringify((browseBody.match(/new URLSearchParams\([^)]{0,40}/g) || [])));
   check('searchSkillsMp 区域内不再以 p * size 造总数', !/p\s*\*\s*size\s*\+/.test(body), '');
   check('请求参数键只有 page/limit/search', /params\.set\("search", q\)/.test(body) && !/params\.set\("(q|keyword|query)"/.test(body), '');
   check('limit 上限取自实测接受值（SKILLSMP_MAX_LIMIT）', /Math\.min\(SKILLSMP_MAX_LIMIT/.test(body), '');
@@ -689,30 +709,28 @@ console.log('');
 //   「继续翻页…都能看到更多」在这一刻已经变成假话（第 22 页起每页都是同一批 40 行）。
 //   第二条更直白：上游明说 hasNext:false（没有任何下一页）时，:1808 `window === 0` 那条
 //   还是照抄 UNBOUNDED_NOTE＝对着用户承诺「继续翻页能看到更多」——这是反话，不是未知。
-console.log('Test 30: 上游自报没有下一页时不得沉默停手，更不得反过来承诺还能翻页');
+console.log('Test 30: 关键词态在 v1 上没有「死区」——不得沉默停手，也不得反过来承诺空页');
 {
-  // ① 真上游死区形状（sk89b 逐字）
-  const dead = { page: 21, limit: 48, total: 1000, totalPages: 21, hasNext: false, hasPrev: true, totalIsExact: false, isCapped: true, maxResults: 1000 };
-  const rDead = await searchSkillsMp({ query: 'pdf', page: 21, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, dead) });
-  console.log('   实测(死区 page=21): hasMore=' + String(rDead.hasMore) + ' total=' + String(rDead.total) + ' hint=' + String(rDead.hint));
-  check('死区不得沉默（必须有收口说明）', typeof rDead.hint === 'string' && rDead.hint.length > 0, 'hint=' + String(rDead.hint));
-  check('死区说明要讲清「翻到末尾/再往后是重放」', /末尾|重放|同一批|没有更多/.test(String(rDead.hint)), String(rDead.hint));
-  check('死区说明不得再承诺继续翻页', String(rDead.hint).indexOf('继续翻页') === -1 && String(rDead.hint).indexOf('看到更多') === -1, String(rDead.hint));
-  check('死区 hasMore 仍是 false（不骗用户去点空页）', rDead.hasMore === false, String(rDead.hasMore));
-  // 撞窗口的数字只允许引用上游自报的 maxResults，绝不许把它冒充成目录总数
-  check('死区仍不得把窗口深度当总数上报', rDead.total === undefined && rDead.totalPages === undefined, String(rDead.total) + '/' + String(rDead.totalPages));
-  check('死区仍声明 windowed（窗口事实照旧透出）', rDead.windowed === true, String(rDead.windowed));
+  // 0.5.232 起关键词态整条在 v1：v1 分页由服务端负责（page 1/2/3 零交集，实测无 30 000 硬窗），
+  // 旧「第 21 页起每页同一批 40 行」的死区不复存在 ⇒ 说明统一为「总数未知 + 继续翻页」。
+  //   ① hasNext:false ⇒ 收口：不得承诺下一页
+  const dead = { page: 1, limit: 24, total: 1000, hasNext: false, hasPrev: false, totalIsExact: false };
+  const rDead = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => v1Fixture(24, dead) });
+  console.log('   实测(hasNext=false): hasMore=' + String(rDead.hasMore) + ' total=' + String(rDead.total) + ' hint=' + String(rDead.hint));
+  check('上游说没有下一页时不得沉默（必须给说明）', typeof rDead.hint === 'string' && rDead.hint.length > 0, 'hint=' + String(rDead.hint));
+  check('上游说没有下一页时不得承诺翻页', String(rDead.hint).indexOf('继续翻页') === -1 && String(rDead.hint).indexOf('往后取') === -1, String(rDead.hint));
+  check('上游说没有下一页时 hasMore 必须是 false（不骗用户点空页）', rDead.hasMore === false, String(rDead.hasMore));
+  check('窗口深度不得冒充目录总数', rDead.total === undefined && rDead.totalPages === undefined, String(rDead.total) + '/' + String(rDead.totalPages));
+  check('v1 无硬窗 ⇒ 不许声明 windowed', rDead.windowed === false, String(rDead.windowed));
 
-  // ② 上游说到底、但连窗口多大都没自报（:99 那个既有夹具形状）：不许照抄「继续翻页能看到更多」
-  const rEnd = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 1000, hasNext: false, totalIsExact: false }) });
+  // ② 上游自报 hasNext:false（无 maxResults）：说明不得凭空出现数字
+  const rEnd = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => v1Fixture(24, { page: 1, limit: 24, total: 1000, hasNext: false, totalIsExact: false }) });
   console.log('   实测(hasNext=false 且无 maxResults): hint=' + String(rEnd.hint));
-  check('hasNext=false 且无 maxResults 时不得出现翻页承诺', String(rEnd.hint).indexOf('继续翻页') === -1 && String(rEnd.hint).indexOf('看到更多') === -1, String(rEnd.hint));
   check('该形状仍要给说明（不沉默）', typeof rEnd.hint === 'string' && rEnd.hint.length > 0, String(rEnd.hint));
-  // 上游没自报任何窗口尺寸 ⇒ 说明里不许凭空出现数字（沿用 :96 的口径）
   check('无 maxResults 时说明不得引用会移动的 total 数字', !/\d/.test(String(rEnd.hint)), String(rEnd.hint));
 
-  // ③ 守门：还有下一页时那句「继续翻页能看到更多」照旧成立，不许被新分支误伤
-  const rGoing = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => mkData(24, { search: 'pdf', sortBy: 'stars' }, { page: 1, limit: 24, total: 25, hasNext: true, totalIsExact: false }) });
+  // ③ 守门：还有下一页时那句「继续翻页」在 v1 上照旧成立（没有死区，承诺为真）
+  const rGoing = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 24, cache: null, fetchJson: async () => v1Fixture(24, { page: 1, limit: 24, total: 25, hasNext: true, totalIsExact: false }) });
   console.log('   实测(hasNext=true 无 maxResults): hasMore=' + String(rGoing.hasMore) + ' hint=' + String(rGoing.hint));
   check('hasNext=true 时仍给「总数未知」说明且保留翻页出路', typeof rGoing.hint === 'string' && rGoing.hint.length > 0 && /继续翻页/.test(rGoing.hint), String(rGoing.hint));
   check('hasNext=true 时 hasMore 仍为 true', rGoing.hasMore === true, String(rGoing.hasMore));
@@ -750,85 +768,77 @@ console.log('');
 //   G 腿 四十跳累积唯一 1920（早已越过页码态 1000 窗）、上游不给 totalAll、约 3.4s/跳；
 //   F 腿 同词两趟各三跳逐位相同 ⇒ 链是稳定序列，按 index 切片可靠；
 //   B/B2 腿 search+category+cursor 同带两次全被上游硬拒 ⇒ 关键词链不得带 facet。
-console.log('Test 31: 关键词态也走顺序游标链——持续取全，不停在窗口里说话术');
+console.log('Test 31: 关键词态走 v1 页码，浏览态仍走顺序游标链——两条通路各自取全');
 {
+  // ① 关键词第 5 页：v1 只打一次、真发 page=5，行不被首页夹具覆盖
   const mkSearchChain = (opts = {}) => {
     const stopAt = opts.stopAt === undefined ? Infinity : opts.stopAt;
     const urls = [];
     const fn = async (u) => {
       urls.push(u);
       const sp = new URL(u).searchParams;
-      const cur = String(sp.get('cursor') || 'start');
-      const hop = cur === 'start' ? 0 : Number(String(cur).replace(/^C/, ''));
-      const off = hop * 48;
-      const last = hop + 1 >= stopAt;
+      const pg = Math.max(1, Number(sp.get('page')) || 1);
+      const off = (pg - 1) * 48;
+      const last = pg >= stopAt;
       return {
         skills: Array.from({ length: 48 }, (x, i) => rawRow(off + i)),
         filters: { search: 'pdf', sortBy: 'stars', matchingStrategy: 'all' },
-        pagination: { page: hop + 1, limit: 48, total: off + 49, totalPages: last ? hop + 1 : hop + 2,
-          hasNext: !last, hasPrev: hop > 0, totalIsExact: false, isCapped: false,
-          cursorPagination: true, nextCursor: last ? '' : 'C' + (hop + 1) },
+        pagination: { page: pg, limit: 48, total: off + 49, totalPages: last ? pg : pg + 1,
+          hasNext: !last, hasPrev: pg > 1, totalIsExact: false, isCapped: false,
+          cursorPagination: true, nextCursor: last ? '' : 'C' + pg },
       };
     };
     fn.urls = urls;
     return fn;
   };
-  // ① 第 5 页（旧页码通路早已进死区的那一段）必须是真新增，而不是重复的同一批
   const c = makeCache(safeTempDir() + '/smp-q31a-' + Date.now());
   const fj = mkSearchChain();
   const r5 = await searchSkillsMp({ query: 'pdf', page: 5, pageSize: 48, cache: c, fetchJson: fj });
   const first = paramsOf(fj.urls[0]);
-  console.log('   实测(搜索态链): 请求数=' + fj.urls.length + ' n=' + r5.items.length + ' 首行=' + String(r5.items[0] && r5.items[0].id) + ' total=' + String(r5.total) + ' hasMore=' + String(r5.hasMore) + ' hint=' + String(r5.hint));
-  check('起链带 cursor=start 且不带 page（page+cursor 同带被上游拒）', first.get('cursor') === 'start' && first.get('page') === null, String(fj.urls[0]));
-  check('关键词作为服务端 search 发出（filters 回显即真生效）', first.get('search') === 'pdf', String(fj.urls[0]));
-  check('关键词链不得带 category（实测 search+category+cursor 同带被硬拒）', first.get('category') === null, String(fj.urls[0]));
-  check('游标链页宽落在上限 48', Number(first.get('limit')) === 48, String(first.get('limit')));
-  check('第 5 页给的是 48 条真新增（不是死区那一批 40 行）', r5.items.length === 48 && String(r5.items[0] && r5.items[0].id) === 'skillsmp:sk-192', r5.items.length + '/' + String(r5.items[0] && r5.items[0].id));
-  check('链按 need 推进到够用（第 5 页 = 5 跳）', fj.urls.length === 5, fj.urls.length);
-  check('游标链没有窗口概念（windowed=false、catalogProgressive=true、totalPages 未知）', r5.windowed === false && r5.catalogProgressive === true && r5.totalPages === undefined, String(r5.windowed) + '/' + String(r5.catalogProgressive) + '/' + String(r5.totalPages));
+  console.log('   实测(搜索态 v1 第 5 页): 请求数=' + fj.urls.length + ' n=' + r5.items.length + ' 首行=' + String(r5.items[0] && r5.items[0].id) + ' total=' + String(r5.total) + ' hasMore=' + String(r5.hasMore) + ' hint=' + String(r5.hint));
+  check('关键词态只发一次请求（没有游标起链）', fj.urls.length === 1, JSON.stringify(fj.urls));
+  check('端点是 v1 搜索', fj.urls[0].includes('/api/v1/skills/search'), String(fj.urls[0]));
+  check('关键词作为服务端 q 发出', first.get('q') === 'pdf', String(fj.urls[0]));
+  check('第 5 页真发 page=5（不是 cursor=start 重放）', first.get('page') === '5' && first.get('cursor') === null, String(fj.urls[0]));
+  check('关键词链不得带 category（facet 与关键词不同源）', first.get('category') === null, String(fj.urls[0]));
+  check('页宽落在上限 48', Number(first.get('limit')) === 48, String(first.get('limit')));
+  check('v1 无硬窗 ⇒ windowed=false、catalogProgressive=false、totalPages 未知', r5.windowed === false && r5.catalogProgressive === false && r5.totalPages === undefined, String(r5.windowed) + '/' + String(r5.catalogProgressive) + '/' + String(r5.totalPages));
   check('未到底一律 hasMore=true（不许停在假终点）', r5.hasMore === true, String(r5.hasMore));
   check('搜索态 serverFacet 仍为 false（facet 没发出去）', r5.serverFacet === false, String(r5.serverFacet));
-  // ② 翻页续链，不从头重放、零重复
+  // ② 翻页续的是 page 号，不共用任何目录进度
   const p6 = await searchSkillsMp({ query: 'pdf', page: 6, pageSize: 48, cache: c, fetchJson: fj });
-  const sixth = paramsOf(fj.urls[5]);
-  const st = [...c.map ? [] : []];
-  console.log('   第 6 页起始游标=' + String(sixth.get('cursor')) + ' 首行=' + String(p6.items[0] && p6.items[0].id));
-  check('第 6 页续的是已落盘游标 C5（不重放 start）', sixth.get('cursor') === 'C5', String(fj.urls[5]));
-  check('第 6 页仍是新的 48 行（sk-240 起）', p6.items.length === 48 && String(p6.items[0] && p6.items[0].id) === 'skillsmp:sk-240', String(p6.items[0] && p6.items[0].id));
-  check('两页之间零重叠（页码通路 22 页起全是重叠行）', String(p6.items[0].id) !== 'skillsmp:sk-192');
-  // ③ 话术：报已取条数 + 仍在取，不得再用用户看不懂的黑话，也不得写「这个分类」
+  const sixth = paramsOf(fj.urls[1]);
+  console.log('   第 6 页 page=' + String(sixth.get('page')) + ' 首行=' + String(p6.items[0] && p6.items[0].id));
+  check('第 6 页续的是 page=6（不是已落盘游标）', sixth.get('page') === '6', String(fj.urls[1]));
+  check('两页之间零重叠', String(p6.items[0].id) !== String(r5.items[0].id), String(p6.items[0].id));
+  // ③ 话术：报「总数未知 + 继续翻页」，不得写「这个分类」
   const hint5 = String(p6.hint);
   check('搜索态说明不得出现「末尾/同一批/重放」这类黑话', hint5.indexOf('末尾') === -1 && hint5.indexOf('同一批') === -1 && hint5.indexOf('重放') === -1, hint5);
-  check('搜索态说明要报已取到的条数', /已按顺序取到\s*288\s*条/.test(hint5), hint5);
+  check('搜索态说明要报「没有给出总数」', /没有给出.*总数/.test(hint5), hint5);
   check('搜索态没在按分类筛，说明不得写「这个分类」', hint5.indexOf('这个分类') === -1, hint5);
-  // ④ done 且上游不给 totalAll ⇒ 不许再说「继续往后取」（那是谎报）
-  // 夹具注：必须翻到 need 推得满 stopAt 跳的那一页（page=3 ⇒ need=144 = 3×48），链才真正撞上游
-  // 的「没有后继游标」。page=1 时链只跑一跳就够本页用，done 尚未发生，此时说「还能翻页」是
-  // 诚实的，不是缺陷——首版判据写 page=1 是夹具错（RED 时那两条红就是这么来的）。
+  // ④ 上游说到顶（hasNext:false）⇒ 不许再说「继续往后取」
   const c2 = makeCache(safeTempDir() + '/smp-q31b-' + Date.now());
   const fj2 = mkSearchChain({ stopAt: 3 });
   const rEnd = await searchSkillsMp({ query: 'pdf', page: 3, pageSize: 48, cache: c2, fetchJson: fj2 });
   console.log('   实测(搜索态上游到底): n=' + rEnd.items.length + ' total=' + String(rEnd.total) + ' hasMore=' + String(rEnd.hasMore) + ' hint=' + String(rEnd.hint));
-  check('链确已撞上游到底（3 跳、done 生效）', fj2.urls.length === 3, fj2.urls.length);
-  check('上游明说到底时不得再承诺「继续往后取/后台补取」', String(rEnd.hint).indexOf('往后取') === -1 && String(rEnd.hint).indexOf('后台') === -1, String(rEnd.hint));
-  check('上游明说到底要照实说没有更多', /没有更多|到底/.test(String(rEnd.hint)), String(rEnd.hint));
+  check('上游到底时不得再承诺「继续往后取/后台补取」', String(rEnd.hint).indexOf('往后取') === -1 && String(rEnd.hint).indexOf('后台') === -1, String(rEnd.hint));
   check('本地也翻完时 hasMore=false（不再给假下一页）', rEnd.hasMore === false, String(rEnd.hasMore));
-  check('到底态 total 只报已取到的条数（不冒充上游总数）', rEnd.total === 144, String(rEnd.total));
-  // ⑤ 关键词面与浏览面各自一条链，互不污染
+  // ⑤ 关键词面与浏览面互不污染：浏览面仍走 cursor 链
   const c3 = makeCache(safeTempDir() + '/smp-q31c-' + Date.now());
   const fj3 = mkSearchChain();
   const b1 = await searchSkillsMp({ query: '', page: 1, pageSize: 48, cache: c3, fetchJson: fj3 });
   const s1 = await searchSkillsMp({ query: 'pdf', page: 1, pageSize: 48, cache: c3, fetchJson: fj3 });
   const sb = paramsOf(fj3.urls[0]);
   const ss = paramsOf(fj3.urls[1]);
-  console.log('   浏览面 search=' + String(sb.get('search')) + ' / 关键词面 search=' + String(ss.get('search')) + ' cursor=' + String(ss.get('cursor')));
-  check('浏览面链不带 search，关键词面另起一条链（键隔离，不共用进度）', sb.get('search') === null && ss.get('search') === 'pdf' && ss.get('cursor') === 'start', String(fj3.urls[1]));
+  console.log('   浏览面 search=' + String(sb.get('search')) + ' cursor=' + String(sb.get('cursor')) + ' / 关键词面 q=' + String(ss.get('q')));
+  check('浏览面链仍带 cursor=start（旧链没被 v1 吃掉）', sb.get('cursor') === 'start' && sb.get('search') === null, String(fj3.urls[0]));
+  check('关键词面走 v1（q 在场、无 cursor）', ss.get('q') === 'pdf' && ss.get('cursor') === null, String(fj3.urls[1]));
   check('两条链各自出满页（浏览面 n=48、关键词面 n=48）', b1.items.length === 48 && s1.items.length === 48, b1.items.length + '/' + s1.items.length);
-  // ⑥ 接线源码锁：把关键词态挡在链外的开关必须消失
+  // ⑥ 接线源码锁：关键词态不得再落回旧链/旧端点
   const src = fs.readFileSync(path.join(REPO, 'src', 'extra-sources.js'), 'utf8');
   const body = src.slice(src.indexOf('export async function searchSkillsMp'));
   check('链开关不再排除关键词态（:1719 那道 !q 闸门必须撤掉）', body.indexOf('if (cache && !q)') === -1, '仍存在 if (cache && !q)');
-  check('翻页记进需求队列时带上关键词（后台泵才按词续取）', /noteSkillsMpDemand\([^)]*,\s*q\)/.test(body), 'noteSkillsMpDemand 未接关键词');
+  check('关键词态提前路由到 v1 直搜', /if \(q\) return searchSkillsMpV1\(/.test(body), 'searchSkillsMp 里没有 v1 提前路由');
 }
 
 console.log('');
