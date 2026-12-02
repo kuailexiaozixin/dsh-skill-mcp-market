@@ -20,6 +20,13 @@
 - 旧套件 `test-skillsmp-search.mjs`：Test 8 夹具改为同时认 `q` 与 `search` 两个键；Test 9 静态锁改为双向形。
 - 变异 5 刀自证，全部抓到；姊妹锁件全绿：pump、vocab、sort-server、total-pages、ux-honesty、unjudged-exports、suite-inventory。
 - `package.json` 的 `test:chain` 挂链 SEG 109。
+**订正（0.5.232 收口核验时发现，本节有三句写错，以此段为准）**：
+① 「URL 常量 `SKILLSMP_API_URL` 指向新端点」不成立——仓库里没有这个常量（`grep SKILLSMP_API_URL` 零命中）。v1 地址是 `src/extra-sources.js:2151` 的行内模板字面量 `await fetchJson(`https://skillsmp.com/api/v1/skills/search?${params.toString()}`, options)`；v1 入参键是 `q/page/limit`（排序另发 `sortBy=stars|recent`），上游回 `{success,data:{skills,pagination}}`。
+② 「v1 出参契约：page/limit/total/hasNext/totalIsExact」不准——出参实为 `{source,items,total,totalPages,hasMore,serverFacet:false,facetUsed:"",windowed:false,catalogProgressive:false}`（`src/extra-sources.js:2165-2176`），非精确态 `total` 与 `totalPages` 均为 `undefined`；`totalIsExact` 是上游 `data.pagination` 的读入字段，不是本插件的出参。精确判据逐字是 `const exact = pg.totalIsExact === true && Number.isFinite(Number(pg.total));`（`:2162`）。
+③ 「浏览态仍走 `/api/skills` 键集（`category=search&cursor=start&limit=48`）」字面不准——键集由 `URLSearchParams` 现场拼：`limit=48&cursor=start`（`src/extra-sources.js:1892`），浏览/分类态另带 `category=<facet>`，旧关键词腿带 `search=<needle>`，排序另带 `sortBy`；`searchSkillsMp` 在无缓存时仍走页码通路（`:2205`）。
+④ 「`exact` 为假时出 `SKILLSMP_UNBOUNDED_NOTE` 同族话术」宜按行内模板理解：实际发的是 `src/extra-sources.js:2181-2183` 的行内模板「skillsmp 没有给出「q」的命中总数，先显示这一页；继续翻页会往后取，直到这一面取完」，`SKILLSMP_END_NOTE` 只在 `hasMore === false` 时复用；两者与浏览态死区话术同族，但都不是 `SKILLSMP_UNBOUNDED_NOTE` 本身。commit 79f7638 的消息里有同样的不准确说法，一并以此段为准。
+- ⑤ 浏览态也已整体 403：`sk232b`/`sk232c` 实测 `GET /api/skills?limit=48&cursor=start`（python urllib）回 403 Cloudflare 挑战页，`/api/skills` 与 `/api/v2/skills` 同样 403；`/api/v1/skills/search?q=pdf&page=1&limit=24` 回 200 ⇒ 旧端点整家族对匿名 python 通路已死，0.5.232 只迁了关键词态，浏览态仍打在死端点上（下一批必修）。官方自述凭据（`https://skillsmp.com/openapi.json` 与 `https://skillsmp.com/llms.txt` 均 GET 200，已存档 `D:\dsh-scratch\skillsmp-openapi.json` 与 `D:\dsh-scratch\skillsmp-llms.txt`）：端点只有 `GET /api/v1/skills/search`，参数为 `mode/searchId/cursor/domain/updatedWithin/q/creator/page/limit/sortBy/category/occupation/language`；`limit` 默认 20、上限 50（INVALID_LIMIT 400）；REST 分页被「检索窗最多 1,000 条」约束，越界页会被规范化成末页；匿名额度 **50 次/日、10 次/分钟**（账号 key 走账号成功检索额度、30 次/分钟），日计数 00:00 UTC 重置；429 响应体带 `code/remaining/resetAt/retryAfter/nextAction`；鉴权头为 `Authorization: Bearer sk_live_...`（官方文档示例形）；官方并明说「检索的是引擎内目录，不是 GitHub 实时全量」。
+
 
 ## 0.5.231 — 分块索引引入的话术反向谎报单独修正：差额为零必须播「目录已到齐」
 
