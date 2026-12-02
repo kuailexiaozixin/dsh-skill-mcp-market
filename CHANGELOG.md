@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.227 — 逐类补取：「还在后台补取」只在真有欠账时说
+
+- **缺陷（用户 m58803 之问，sk186/sk187/sk188 三探针定案）**：面板在 lobehub「其他」类播「还有一部分没翻到底，还在后台补取，本次已取回 722 条」，但等再久也不涨。实测：窗外 214 类逐类翻到底 **UNION=722、DECLARED_SUM=743、OVERLAP=21、ERRS=0** ⇒ **722 就是全部**，743−722=21 是同一技能挂多类的重复计数；记号表只剩一个 `done:true` 槽、行表文件根本不存在 ⇒ 后台无事可做。话是错的，数是对的。
+- **机理**：`src/sources.js` 的逐类取数在**问上游之前**就用「本页零新增行」判「没翻到底」并落续取记号。零新增有两种来路——① 上游确实还有下一页却挤不出新行（真欠账）；② 这一类的行早被别的类收过（跨类去重）且上游已说没有下一页（零欠账）。旧写法把 ② 记成欠账 ⇒ 对外承诺补取、泵醒来却空表。谎报未完成与谎报完成同样是谎（m43649 第 4 条令的镜像面）。
+- **修法**：把两道终止条件提成具名 `const upstreamDone = result.hasMore !== true || (Number(result.totalPages) > 0 && page >= Number(result.totalPages));`，放在零新增判定**之前**；只有 `!upstreamDone` 才落记号并计 `tailGuarded`。真欠账（含取数失败、`cache=null` 不假承诺）与「补到底后静默」两条既有口径原样保留。
+- **TDD**：新套件 `test/test-tail-resume-honesty.mjs` 24 判据（T0 记号表键从源码抠、不抄常量；T1 跨类零新增真案；T2 真欠账照旧落记号并承诺；T3 失败类落记号→泵真补回→done 留痕→补完静默；T4 `totalPages` 翻完即收；T5 静态顺序锁；T6 `cache=null` 不许假承诺）。RED 16/7 ⇒ GREEN **24 passed, 0 failed**。
+- **夹具两次自伤（记档）**：①首版让扇出默认页先收走该类的行 ⇒ 扇出与 tail 并行、时序不定 ⇒ tail 可能先跑就有新增 ⇒ **T1 全绿＝没有红形**；正解＝两个类返回同一批行 + `tailConcurrency:1` 按序跑，扇出刻意返回不进合并集合的行。②`fin.final` 是布尔不是数组 ⇒ 行集取 `fin.rows`。
+- **变异 `mut227.mjs` 六刀全抓**：`M1-到尽头判定恒真:4red M2-恒假(退回旧缺陷):6red M3-零新增无条件落记号:3red M4-只认 hasMore 不认 totalPages:3red M5-记号没落也计入承诺:1red M6-到尽头不再收口:3red RESTORED_IDENTICAL=true`（M5 首版锚因缩进不同命中 2 次被 SKIP 自检挡下 ⇒ 教训：变异锚必须带缩进现算唯一性）。
+- **姊妹零回归**：test-harvest 231/0、test-ux-honesty 59/0、test-search-fanout-latency 211/0、test-category-info-declaration 30/0、test-nocache 14/0、test-suite-inventory 12/0；门 `DSH_GATE_ONLY` 1/1 green。
+- **挂链**：门链段数 104⇒105（新增 `node test/test-tail-resume-honesty.mjs`，排在 unjudged-exports 之前）。
+- 范围声明：只改「承诺与欠账同源」的判定，不动取全能力、不砍重试、不给单源挂预算截断。
+
 ## 0.5.226 — ModelScope 之外的第二个谎源：trusttools 页级熔断与后台续取泵
 
 - **真机取证（sk181–sk184，全部只读真缓存 + 直连上游）**：sk181（装机 0.5.225 码 + 注入单层 fetch，12 轮整屏）`rounds=12 ok=2 throw=10`、成功时延 15.7–20.3s、失败两簇 10.6s（连接超时 26 次）与 25.0s（应答超时 6 次）、`MAX_WALL=61853 MAX_CALLS=3`；sk182（生产默认传输）单个 `getJsonEscalating` 三层全败 **86–91 秒**，**整链一屏 wall=184966ms / wall=205215ms**（外层 3 次重试 × 内层三层升级＝最多 9 次上游请求）；sk183（逐 IP 打靶）`DNS ["154.93.109.84","154.93.109.18"]`，两 IP 在 3s/6s 档各 0/6、Node fetch 0/6 ⇒ **上游整体不可达，按 IP 轮转无意义**；sk184 对照 `api.skillhub.cn` 749–1592ms 连通 ⇒ 整网健康，trusttools 间歇性瘫痪会自恢复。

@@ -1629,16 +1629,21 @@ export function makeHarvestStore({ ttlMs = 120000, maxSessions = 8, budgetMs = H
         let pageLanded = 0;
         for (const it of srcItems) if (pushRow(it, true)) { landed += 1; pageLanded += 1; }
         if (!exhaustive) break;
-        // 上游还在说「有下一页」但一页新行都挤不出来：这一支不再是「到此为止」——
-        // 落续取记号（下一页），后台泵接着取；本轮会话先不空转。0.5.196（m43649）。
+        // 0.5.227（用户 m58803 之问，sk186/sk187/sk188 定案）：先问上游「还有没有下一页」，
+        // 再决定要不要落续取记号 —— 「本页零新增行」本身不足以断定没翻到底。零新增有两种来路：
+        // ① 上游确实还有下一页却挤不出新行（真欠账，必须交后台泵接着取）；② 这一类的行早被别的
+        // 类收过（跨类去重）而上游已说没有下一页（零欠账）。旧写法把 ② 记成欠账，于是收口播
+        // 「还在后台补取」、泵醒来却无事可做，用户等再久行数也不涨（真机 722 条＝窗外全部，
+        // 记号表只剩一个 done 槽、行表文件根本不存在）。谎报未完成与谎报完成同样是谎。
+        const upstreamDone = result.hasMore !== true || (Number(result.totalPages) > 0 && page >= Number(result.totalPages));
         if (pageLanded === 0) {
-          // 记号落了才算「没翻到底」：cache=null 的调用没有后台可指望，不许对外承诺补取。
-          if (await tailResumeNote(cache, tailSourceName, slug, page + 1)) tailGuarded += 1;
+          if (!upstreamDone) {
+            // 记号落了才算「没翻到底」：cache=null 的调用没有后台可指望，不许对外承诺补取。
+            if (await tailResumeNote(cache, tailSourceName, slug, page + 1)) tailGuarded += 1;
+          }
           break;
         }
-        if (result.hasMore !== true) break;
-        const pages = Number(result.totalPages) || 0;
-        if (pages > 0 && page >= pages) break;
+        if (upstreamDone) break;
         if (page >= TAIL_PAGE_CAP) {
           // 护栏撞到：这个类确实还没翻尽。六字段里照旧如实记 windowed（不新增字段），
           // 但会话不能就此停手 —— 落续取记号（下一页）交给后台泵接着翻，直到上游说没有下一页。
