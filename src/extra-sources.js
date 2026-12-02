@@ -905,6 +905,160 @@ const TRUSTTOOLS_PAGE_LIMIT = 100;
 const TRUSTTOOLS_ATTEMPTS = 3;
 const TRUSTTOOLS_BACKOFF_MS = 400;
 
+// 0.5.226 页级熔断 + 后台续取泵（真机 sk181–sk184 取证）：
+// sk181（装机 0.5.225 码 + 单层传输注入，12 轮）ok=2 throw=10，BAD_WALLS 32,978–61,853ms，
+//   逐请求 FAIL_MS 两簇＝10.6s（连接超时）与 25.0s（应答超时），OK_MS=[15733,20345]。
+// sk182（生产默认传输＝python→curl→fetch 升级链）单个 getJsonEscalating 三层全败 86–91s，
+//   整链一屏 184,966ms / 205,215ms ⇒ 0.5.225 把「一次抖动报废整屏（78s）」修成「最多 9 次
+//   上游请求、用户等 200 秒」＝最坏路径回归。
+// sk183（按 IP 固定打）两个 A 记录 IP 的 443 全部连接超时（.84 0/6×两档、.18 0/6×两档，
+//   Node fetch 0/6）＝上游整体不可达时，任何重试与换传输都是白烧；sk184 对照 api.skillhub.cn
+//   749–1592ms 连通、GET/POST 三连全 8s 连接超时 ⇒ 整网健康，是这家自己间歇瘫痪（会自恢复）。
+// 修法不能砍重试（第 4 条令要的是取全），也不能给单源挂预算截断（test-search-latency-recovery
+// 的 Test7 与 :140/:141 两把锁 + 用户 2026-11-24 口径「不管快慢，都得等待面板加载完毕」）。
+// ⇒ 把「谁在等」和「最终取到」分开：整轮重试全败 ⇒ 该页熔断（后续只打一次，用户不再等 200s，
+//   仍如实抛错）＋页键落盘排队；泵在后台按族内既有形继续真取，取到写进同一份页缓存 ⇒
+//   下一屏零上游请求交付整屏。取全能力不降反升：旧码报废的那几页现在一定会被后台补回来。
+const TT_BREAKER_KEY = "trusttools:breaker:v1";
+const TT_QUEUE_KEY = "trusttools:pump:v1";
+const TT_BREAKER_TTL_MS = 30 * 60 * 1000;
+const TT_QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
+const TT_QUEUE_MAX = 64;
+const TT_PUMP_GAP_MS = 30 * 1000;
+const TT_PUMP_FIRST_DELAY_MS = 15 * 1000;
+const TT_PUMP_PAGES_PER_ROUND = 8;
+
+async function ttReadState(cache, key, ttlMs) {
+  try {
+    const hit = await cache.get(key, ttlMs);
+    return hit && typeof hit === "object" ? hit : null;
+  } catch {
+    return null;
+  }
+}
+
+// 熔断表：{ keys: { 页缓存键: true } }。只增不减由 TTL 兜底，页取回成功时定点清除。
+async function trusttoolsBreakerKeys(cache) {
+  if (!cache) return {};
+  const st = await ttReadState(cache, TT_BREAKER_KEY, TT_BREAKER_TTL_MS);
+  return st && st.keys && typeof st.keys === "object" ? st.keys : {};
+}
+
+async function markTrusttoolsBreaker(cache, key) {
+  if (!cache) return;
+  const keys = await trusttoolsBreakerKeys(cache);
+  keys[key] = true;
+  await cache.put(TT_BREAKER_KEY, { at: Date.now(), keys });
+}
+
+async function clearTrusttoolsBreaker(cache, key) {
+  if (!cache) return;
+  const keys = await trusttoolsBreakerKeys(cache);
+  if (!keys[key]) return;
+  delete keys[key];
+  await cache.put(TT_BREAKER_KEY, { at: Date.now(), keys });
+}
+
+// 待补页队列：页缓存键 → 重打这一页所需的全部参数。只存键名等于存了个空壳：泵拿不到
+// serverSort/query/upstreamPage/perPage/tags 就没法原样重放，取回的是另一张页。
+async function trusttoolsQueueItems(cache) {
+  if (!cache) return {};
+  const st = await ttReadState(cache, TT_QUEUE_KEY, TT_QUEUE_TTL_MS);
+  return st && st.items && typeof st.items === "object" ? st.items : {};
+}
+
+async function queueTrusttoolsPage(cache, key, params) {
+  if (!cache) return;
+  const items = await trusttoolsQueueItems(cache);
+  if (!items[key] && Object.keys(items).length >= TT_QUEUE_MAX) return;
+  items[key] = Object.assign({}, params, { queuedAt: Date.now() });
+  await cache.put(TT_QUEUE_KEY, { at: Date.now(), items });
+}
+
+async function unqueueTrusttoolsPage(cache, key) {
+  if (!cache) return;
+  const items = await trusttoolsQueueItems(cache);
+  if (!items[key]) return;
+  delete items[key];
+  await cache.put(TT_QUEUE_KEY, { at: Date.now(), items });
+}
+
+export async function trusttoolsPumpStats(cache) {
+  const items = await trusttoolsQueueItems(cache);
+  const keys = await trusttoolsBreakerKeys(cache);
+  return {
+    queued: Object.keys(items).length,
+    broken: Object.keys(keys).length,
+    gapMs: TT_PUMP_GAP_MS,
+    perRound: TT_PUMP_PAGES_PER_ROUND,
+  };
+}
+
+// 后台真取一轮：逐页重打。成功 ⇒ 写进与前台同一份页缓存 + 出队 + 解除熔断；失败 ⇒ 留在队里。
+// 交付路径不用改：searchTrustTools 本来就先读页缓存，泵补完后下一屏自然零上游请求命中。
+export async function pumpTrustToolsPages(cache, { getJson = getJsonEscalating, postJson = postJsonEscalating } = {}) {
+  if (!cache) return { pages: 0, ok: 0, fail: 0 };
+  const items = await trusttoolsQueueItems(cache);
+  const keys = Object.keys(items).slice(0, TT_PUMP_PAGES_PER_ROUND);
+  let ok = 0;
+  let fail = 0;
+  for (const key of keys) {
+    const job = items[key] || {};
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const data = await fetchTrustToolsPage({
+        getJson,
+        postJson,
+        serverSort: Boolean(job.serverSort),
+        query: String(job.query || ""),
+        upstreamPage: Number(job.upstreamPage) || 1,
+        perPage: Number(job.perPage) || TRUSTTOOLS_PAGE_LIMIT,
+        tags: Array.isArray(job.tags) ? job.tags : [],
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await cache.put(key, data);
+      // eslint-disable-next-line no-await-in-loop
+      await unqueueTrusttoolsPage(cache, key);
+      // eslint-disable-next-line no-await-in-loop
+      await clearTrusttoolsBreaker(cache, key);
+      ok += 1;
+    } catch {
+      fail += 1;
+    }
+  }
+  return { pages: ok, ok, fail };
+}
+
+let TT_PUMP_TIMER = null;
+
+// 挂泵族内一致（与 startSkillsMpPump / startClawHubPump / startTailResumePump /
+// startModelScopePump 同形）：cache 为空直接回报未挂、重复调用幂等、定时器 unref 不拖宿主退出。
+export function startTrustToolsPump(cache, options = {}) {
+  if (!cache || TT_PUMP_TIMER) return { armed: Boolean(TT_PUMP_TIMER) };
+  const gapMs = Number(options.gapMs) > 0 ? Number(options.gapMs) : TT_PUMP_GAP_MS;
+  const arm = (delay) => {
+    TT_PUMP_TIMER = setTimeout(() => {
+      TT_PUMP_TIMER = null;
+      void pumpTrustToolsPages(cache, options)
+        .catch(() => {
+          // 泵自身出错不影响前台：队列还在，下一轮接着取。
+        })
+        .then(() => {
+          if (cache && !TT_PUMP_TIMER) arm(gapMs);
+        });
+    }, delay);
+    if (TT_PUMP_TIMER.unref) TT_PUMP_TIMER.unref();
+  };
+  arm(TT_PUMP_FIRST_DELAY_MS);
+  return { armed: true, gapMs, firstDelayMs: TT_PUMP_FIRST_DELAY_MS };
+}
+
+export function stopTrustToolsPump() {
+  if (TT_PUMP_TIMER) clearTimeout(TT_PUMP_TIMER);
+  TT_PUMP_TIMER = null;
+  return { armed: false };
+}
+
 // 单页请求的唯一出口：分类请求与「不带 tags 的参照请求」必须除 tags 之外逐字段相同，
 // 否则比较两个 pagination.total 就是拿两次不同的查询比大小。
 async function fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags }) {
@@ -992,8 +1146,14 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
     if (!data) {
       // 同一张上游页最多要三次机会：这家的连接抖动是常态（见上取证），一次失败就抛
       // 等于把整屏 24 行交给运气。退避线性递增，绝不零间隔猛打。
+      // 0.5.226 页级熔断：这一页整轮重试全败过 ⇒ 本次只打一次（用户不再等 200 秒），
+      // 页键同时落盘排队，交给后台泵继续真取。熔断只改「谁在等」，不改「最终取到」。
+      // 循环上界仍写 TRUSTTOOLS_ATTEMPTS（0.5.225 的静态锁形状不动）：熔断页靠
+      // 循环内 break 收敛到一次请求，读起来也更直白——上限是策略，熔断是当次决定。
+      const broken = cache ? Boolean((await trusttoolsBreakerKeys(cache))[key]) : false;
       let trustError = null;
       for (let attempt = 1; attempt <= TRUSTTOOLS_ATTEMPTS; attempt += 1) {
+        if (broken && attempt > 1) break;
         try {
           // eslint-disable-next-line no-await-in-loop
           data = await fetchTrustToolsPage({ getJson, postJson, serverSort, query, upstreamPage, perPage, tags: facetTags });
@@ -1001,14 +1161,27 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
           break;
         } catch (error) {
           trustError = error;
-          if (attempt < TRUSTTOOLS_ATTEMPTS) {
+          if (attempt < TRUSTTOOLS_ATTEMPTS && !broken) {
             // eslint-disable-next-line no-await-in-loop
             await new Promise((r) => setTimeout(r, TRUSTTOOLS_BACKOFF_MS * attempt));
           }
         }
       }
-      if (trustError) throw trustError;
-      if (cache) await cache.put(key, data);
+      if (trustError) {
+        // 全败：排队 + 熔断（首次全败才记熔断，已熔断的页不重复计数），并如实抛错——
+        // 快速判负不等于假成功。
+        if (cache) {
+          await queueTrusttoolsPage(cache, key, { serverSort, query, upstreamPage, perPage, tags: facetTags });
+          if (!broken) await markTrusttoolsBreaker(cache, key);
+        }
+        throw trustError;
+      }
+      if (cache) {
+        await cache.put(key, data);
+        // 取回成功 ⇒ 这一页不再欠账：出队 + 解除熔断（别的页恢复满重试）。
+        await unqueueTrusttoolsPage(cache, key);
+        await clearTrusttoolsBreaker(cache, key);
+      }
     }
     const batch = Array.isArray(data.data) ? data.data : [];
     if (data.pagination && Number(data.pagination.total) > 0) {

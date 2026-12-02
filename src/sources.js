@@ -22,6 +22,7 @@ import {
   startSkillsMpPump,
   startClawHubPump,
   startModelScopePump,
+  startTrustToolsPump,
 } from "./extra-sources.js";
 import { safeTempDir, childEnv } from "./home.js";
 
@@ -1344,6 +1345,11 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 词表普查 + 逐词取尽（超窗自动分裂子词）在后台接着取，补回的行在下一次取数时并进交付。
   // 内部幂等挡重复，定时器 unref 不阻止进程退出。
   startModelScopePump(cache);
+  // 0.5.226（m43649 实质合规令）：trusttools 后台续取泵挂同一族——整轮重试全败的页
+  // 不再只报一句提示就停手：页键落盘（trusttools:pump:v1），泵每 TT_PUMP_GAP_MS 真重打，
+  // 取到就写进与前台同一份页缓存，下一屏零上游请求交付整屏。内部幂等挡重复，
+  // 定时器 unref 不阻止进程退出。
+  startTrustToolsPump(cache);
   const results = await Promise.allSettled([
     searchBrowseSh({ query: "", page: 1, pageSize: 24, cache }),
     searchLobeHubSkills({ query: "", page: 1, pageSize: 24, cache }),
