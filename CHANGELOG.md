@@ -1,4 +1,25 @@
 # Changelog
+## 0.5.231 — 分块索引引入的话术反向谎报单独修正：差额为零必须播「目录已到齐」
+
+为什么单独成版（不并进 0.5.230）：0.5.230 的 commit **bcf513d**、tag **v0.5.230**（4ccefdd）已推送，CI run **46874933111** 已在其上跑绿，registry 已发布 **0.5.230**（SHASUM=19d6544dbfa0f6a6aa37ba006719f7f87e26e317）。npm 同版本不可覆盖，回改历史只会让「已发布的那一份带着错话术」这件事不可追溯 —— 如实另起一版，把回归的来路写清楚。
+
+### 缺陷：0.5.230 自己引入的话术回归（真机 sk202 A/B 对照抓到，不是推理）
+
+- 同一份真缓存副本（89,199 行目录）、同一条分类浏览：**旧码**播 `ModelScope 分类在已取回的 89,199 行里筛出（该源目录共 89,199 条，目录已到齐）；本类实测 2 条`；**新码（0.5.230 快路）**播 `…（该源目录共 89,199 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 2 条`。而**同一轮 `modelScopeCatalogStats` 逐字是 `{"rows":89199,"unique":89199,"done":true,"gap":0}`** —— 差额为零却说还有新品差额，且「目录已到齐」这条判据在新码下永远亮不起来。
+- 这与「以未取全提示代替取全」是同一类违规的**反面**（把已取尽说成未取尽），也正是 0.5.230 自己声称要保住的诚实口径。**根因**：`msRowsFull` 仍拿 `rows.length` 判全量，而快路下 `rows` 已被分块索引缩成本类命中数（2 行），永远 `<` 目录总数。
+
+### 修法（src/extra-sources.js 两处判据口径）
+
+- `const msRowsFull = Number(total) > 0 && msScanLen >= Number(total);`；排序态门槛 `if (sortMode && total > msScanLen) {`。两处都从「本轮交付行集」换成「本轮真扫描规模」口径（索引在场＝目录总行数，与旧整表路逐字同义），`msScanLen` 声明提到 `msRowsFull` 之前（一度误留重复声明 ⇒ `SyntaxError`，被 `node --check` 挡下）。
+- 落盘审计：`src/extra-sources.js bytes=219906 crlf=3533 loneLF=0 loneCR=0`、`node --check` 通过。
+
+### TDD 与变异（判据覆盖生产真走分支的第二次实证）
+
+- 测试补一条反向判据（G8：零差额必须播「目录已到齐」，绝不播「新上架」/「暂时取不到」），变异加第十刀 `M10-fullness-uses-row-hits` 守住它——**没有这条判据时，前九刀全绿而真机话术已经错了**，这就是「判据必须覆盖生产真走的那条分支」的第二次实证。
+- **终态计数**：套件 `test/test-modelscope-catalog-chunks.mjs` **39 → 40 判据**；变异 **九刀 → 十刀全抓**：`M1-view-ignores-index:4red M2-index-never-built:2red M3-stats-ignores-index:4red M4-half-delivery:2red M5-fastpath-keeps-whole-table:1red M6-scan-len-lies:2red M7-total-takes-hits:1red M8-chunk-rows-huge:1red M9-index-shape-not-validated:2red+CRASH M10-fullness-uses-row-hits:1red RESTORED_IDENTICAL=true`。
+- **真机收益实测（sk202，同一份真缓存 89,199 行，索引先由生产函数建出来）**：旧码每请求堆峰值增量 `监控 575MB / 开发工具 933MB / stats 584MB`；新码 `0MB / 97MB / 0MB`（开发工具是最大类 30,444 行，仍需装该类自己的块）；两侧交付逐字相同（`total=2 items=2`、`total=30444 items=24`、`rows=89199 unique=89199`）⇒ **每请求物化内存降两到三个数量级，交付内容一字未变**。
+- **姊妹锁件按修后码复跑仍全绿**：catalog-fastpath 26/0、partition 42/0、total-guard 21/0、tail-chase 31/0、stalled-coverage 19/0、view-sweep 34/0、category-vocab 181/0（2 skip）、total-pages 48/0、catalog-pump 40/0、warm-budget 17/0、live-verify 114/0、ux-honesty 59/0、category-info-declaration 30/0、cache-root-parity 15/0、harvest 231/0、suite-inventory 12/0、temp-hygiene 7/0。
+
 ## 0.5.230 — ModelScope 目录不再每次整表搬进内存：分类分块索引（宿主 OOM 根因）
 
 ### 修复：分类浏览从「整份目录物化」改为「只读该类覆盖的分块」（真机峰值 1158MB → 个位 MB）

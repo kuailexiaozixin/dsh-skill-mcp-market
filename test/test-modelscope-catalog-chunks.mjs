@@ -194,6 +194,10 @@ if (!has("buildModelScopeCatalogIndex")) {
   // 目录规模 25+5=30，绝不退成本类命中数（M6/M7 的落点）。
   check("G8 话术规模报目录不报本类行数", /已取回的 30 行/.test(hint) && /本类实测 5 条/.test(hint), hint.slice(0, 200));
   check("G8 total 是目录规模（分类态交付口径见 hint）", /该源目录共 30 条/.test(hint) && Number(r && r.total) === 5, JSON.stringify({ total: r && r.total, hint: hint.slice(0, 120) }));
+  // 口径反向判据（sk202 真机抓到的回归）：扫描规模 == 目录总数 ⇒ 差额为零，必须播
+  // 「目录已到齐」。旧形拿 rows.length（此时是本类 5 行）判全量，永远判不到，于是零差额
+  // 也播「差额是上游之后新上架的部分」——反向谎报（m43649：拒绝谎报只是形式合规）。
+  check("G8 零差额播「目录已到齐」，绝不播新品差额", /目录已到齐/.test(hint) && !/新上架|暂时取不到/.test(hint), hint.slice(0, 220));
 }
 
 // ---------- G9 块丢失 ⇒ 整表回退，绝不半份交付 ----------

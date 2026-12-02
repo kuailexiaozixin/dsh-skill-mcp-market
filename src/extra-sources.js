@@ -3208,11 +3208,17 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   const msSwept = Boolean(msCover && msCover.swept === true);
   const msGap = Number(msCover && msCover.gap) || 0;
   const msBgRunning = Boolean(msHasBg && (!msBgDone || (msSweptKnown && !msSwept)));
+  // 0.5.230：快路把行集缩成该类自己的块之后，「已取回的 N 行」不能再拿 rows.length 说——
+  // 那是本类命中数，不是目录已取回规模。索引在场时它就是目录总行数，语义与旧整表路逐字相同。
+  const msScanLen = msRowsScanned > 0 ? msRowsScanned : rows.length;
   // 0.5.201：**行集是否已到全量与词表是否取尽是两件事**。本次交付的行数已经不少于上游声明的
   // 目录总数 ⇒ 根本不存在「其余」，此时既不能说「其余暂时取不到」（假话），也不能说
   // 「剩下的还在后台继续取」（无的可取）。live-verify 抓到的正是这一形：
   // 「…在已取回的 973 行里筛出（该源目录共 973 条，其余暂时取不到）」——行数==总数还说有其余。
-  const msRowsFull = Number(total) > 0 && rows.length >= Number(total);
+  // 0.5.230：快路把 rows 缩成本类块后 rows.length 不再是扫描规模，全量判定改用 msScanLen
+  // （索引在场＝目录总行数）。sk202 真机抓到的回归正是旧形在这条路上失真：89,199 行说成 2 行，
+  // 「目录已到齐」永远不亮，零差额也播「差额是上游之后新上架的部分」＝反向谎报。
+  const msRowsFull = Number(total) > 0 && msScanLen >= Number(total);
   const usableRows = rows.filter((raw) => raw && raw.Name);
   // 分类过滤在已取回的行集内做；换分类不重拉行集（fullKey 仍只按 query，整份行集只拉一次）。
   let categoryRows = usableRows;
@@ -3231,11 +3237,8 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   const msResumeNote = '下次搜索会从第 ' + msNextPage + ' 页接着取';
   // 上游分页深度上限（实测 offset≈30k）导致可达集合 < 全量时，如实告知用户排序覆盖范围。
   // 中断态绝不再声称「排序覆盖上游可返回的全部行」——那是假话。
-  // 0.5.230：快路把行集缩成该类自己的块之后，「已取回的 N 行」不能再拿 rows.length 说——
-  // 那是本类命中数，不是目录已取回规模。索引在场时它就是目录总行数，语义与旧整表路逐字相同。
-  const msScanLen = msRowsScanned > 0 ? msRowsScanned : rows.length;
   let msDepthHint = "";
-  if (sortMode && total > rows.length) {
+  if (sortMode && total > msScanLen) {
     msDepthHint = msInterrupt
       ? 'ModelScope 排序取数中断（' + msInterrupt + '），本次只在已取回的 ' + msScanLen.toLocaleString() + ' 行内排序（目录共 ' + total.toLocaleString() + ' 条），不是全量覆盖；' + msResumeNote
       : (msBgRunning && !msRowsFull
