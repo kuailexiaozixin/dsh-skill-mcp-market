@@ -2485,6 +2485,78 @@ const msSlimRow = (raw) => {
 // 目录按类取回共用它，禁止第二份口径（test-harvest G1/G3 的单份口径锁继续有效）。
 const msRowInCategoryNamed = (raw, catName) => Boolean(raw && raw.L1 && typeof raw.L1 === "object" && raw.L1.ChineseName === catName);
 
+// 0.5.230 目录分块索引（立项凭据 sk199/sk200 逐字）：真机一次分类请求把 131,572,132B /
+// 89,199 行的整份目录物化 —— `search 监控 size24 before=6MB peak=1164MB retained=6MB
+// delta=1158MB`、`modelScopeCatalogStats delta=360MB`；宿主今日 4 份 crash log 全是
+// `JavaScript heap out of memory`（GC 后 live 堆 3342.8/2498.1/2822.7MB，上限约 3.4GB）
+// ⇒ 连点几个分类 chip 就能压死宿主，宿主一崩「取全」永远交付不了（m43649 第 4 令）。
+// sk200 证明砍字段不够：Organization 占 40,872,713B=35.2% 且全仓零消费，删完仍留 59MB、
+// 峰值仍 ~580MB。⇒ 与 0.5.226 同族思路：把「谁在占内存」与「最终取到」分开。泵在已经持有
+// 整份数组的写盘点顺手产出**按分类分块的索引**（索引件小、常驻；行数据分块写进同一份缓存，
+// 每块不超过 makeCache 的驻留上限），读侧只读覆盖该类的那些块，绝不整表物化。
+// 索引缺失/写坏 ⇒ 逐字回退今天的整表路（行为一字不变，绝不 0 行、绝不谎报）。
+const MS_CATALOG_INDEX_KEY = "modelscope:catalog-index:v1";
+const MS_CATALOG_CHUNK_KEY = "modelscope:catalog-chunk:v1";
+// 每块行数：sk200 实测行均 1,303B ⇒ 512 行 ≈ 0.65MB，稳在 CACHE_RETAIN_ENTRY_BYTES(2MB)
+// 之下，每块都能进内存驻留层（超过就被 makeCache 判为不驻留、每次重读盘）。
+const MS_CATALOG_CHUNK_ROWS = 512;
+const msCatNameOf = (raw) => String((raw && raw.L1 && typeof raw.L1 === "object" && raw.L1.ChineseName) || "");
+async function msCacheGetQuiet(cache, key) {
+  try { return await cache.get(key, MS_CATALOG_TTL); } catch { return undefined; }
+}
+/** 分块索引（幂等构建）：按分类聚簇切块 + 记每类行数与块区间。返回 {rows, unique, perCat, builtAt}。 */
+export async function buildModelScopeCatalogIndex(cache, rowsArg) {
+  if (!cache) return null;
+  const rows = Array.isArray(rowsArg) ? rowsArg : await msLoadCatalog(cache);
+  const buckets = new Map();
+  const ids = new Set();
+  for (const raw of rows) {
+    const id = msCatalogIdent(raw);
+    if (id && id !== "|") ids.add(id);
+    const cat = msCatNameOf(raw);
+    if (!buckets.has(cat)) buckets.set(cat, []);
+    buckets.get(cat).push(raw);
+  }
+  const perCat = {};
+  let chunk = 0;
+  for (const [cat, list] of buckets) {
+    const from = chunk;
+    for (let i = 0; i < list.length; i += MS_CATALOG_CHUNK_ROWS) {
+      await cache.put(MS_CATALOG_CHUNK_KEY + ":" + chunk, list.slice(i, i + MS_CATALOG_CHUNK_ROWS));
+      chunk += 1;
+    }
+    perCat[cat] = { count: list.length, from, to: chunk - 1 };
+  }
+  const index = { rows: rows.length, unique: ids.size, chunks: chunk, perCat, builtAt: Date.now() };
+  await cache.put(MS_CATALOG_INDEX_KEY, index);
+  return index;
+}
+/** 索引读（缺失/形状不符 ⇒ null ⇒ 调用方回退整表路）。 */
+async function msCatalogIndex(cache) {
+  if (!cache) return null;
+  const idx = await msCacheGetQuiet(cache, MS_CATALOG_INDEX_KEY);
+  if (!idx || typeof idx !== "object" || !idx.perCat || !Number.isFinite(Number(idx.rows))) return null;
+  return idx;
+}
+/** 分类行集 + 目录总行数：只读覆盖该类的那些块。索引不在 ⇒ 回 null（调用方走整表）。 */
+async function msCatalogCategoryView(cache, catName) {
+  if (!cache || !catName) return null;
+  const idx = await msCatalogIndex(cache);
+  if (!idx) return null;
+  const slot = idx.perCat[catName];
+  const out = { rows: [], scanned: Number(idx.rows) || 0, count: Number(slot && slot.count) || 0 };
+  if (!slot) return out;
+  for (let c = slot.from; c <= slot.to; c += 1) {
+    const part = await msCacheGetQuiet(cache, MS_CATALOG_CHUNK_KEY + ":" + c);
+    if (!Array.isArray(part)) {
+      // 块丢了（缓存目录被清、TTL 不同步）⇒ 整份索引不可信：交调用方回退整表，绝不半份交付。
+      return null;
+    }
+    for (const raw of part) if (msRowInCategoryNamed(raw, catName)) out.rows.push(raw);
+  }
+  return out;
+}
+
 /**
  * 视图补取计划（0.5.219）。三个视图都是**同一集合的不同排序/入口**，不是新数据源：
  *   A 无 Query 默认序窗口（热度序，sk141 netNew=67）
@@ -2813,6 +2885,9 @@ export async function pumpModelScopeCatalog(cache, options = {}) {
   }
   if (newRows > 0) {
     try { await cache.put(MS_CATALOG_KEY, { rows: catalog, savedAt: Date.now() }); } catch { /* 尽力而为 */ }
+    // 0.5.230：这里已经持有整份数组，顺手产出分块索引（读侧从此不再整表物化）。
+    // 失败绝不拖垮泵：索引不在 ⇒ 读侧回退今天的整表路，行为与今天逐字相同。
+    try { await buildModelScopeCatalogIndex(cache, catalog); } catch { /* 索引尽力而为 */ }
   }
   return { pages, rows: newRows, tailPages, tailNew, tailCaughtUp, covPages, covNew, covSwept };
 }
@@ -2828,9 +2903,21 @@ export async function modelScopeCatalogStats(cache) {
   if (!cache) return out;
   const table = await msLoadTable(cache);
   const words = Object.keys(table);
-  const rows = await msLoadCatalog(cache);
-  const ids = new Set();
-  for (const r of rows) ids.add(msCatalogIdent(r));
+  // 0.5.230：统计只要两个计数，绝不为了数行数把整份目录搬进内存（sk199：本函数
+  // delta=360MB）。索引在场读索引，缺失才回退整表逐行数。
+  const idx = await msCatalogIndex(cache);
+  let rowCount = 0;
+  let uniqCount = 0;
+  if (idx) {
+    rowCount = Number(idx.rows) || 0;
+    uniqCount = Number(idx.unique) || 0;
+  } else {
+    const rows = await msLoadCatalog(cache);
+    const ids = new Set();
+    for (const r of rows) ids.add(msCatalogIdent(r));
+    rowCount = rows.length;
+    uniqCount = ids.size;
+  }
   let pending = 0;
   let capped = 0;
   for (const w of words) {
@@ -2838,8 +2925,8 @@ export async function modelScopeCatalogStats(cache) {
     if (!msSlotDone(table, w)) pending += 1;
   }
   out.words = words.length;
-  out.rows = rows.length;
-  out.unique = ids.size;
+  out.rows = rowCount;
+  out.unique = uniqCount;
   out.pendingWords = pending;
   out.cappedWords = capped;
   out.done = words.length > 0 && pending === 0;
@@ -2856,6 +2943,11 @@ export async function modelScopeCatalogStats(cache) {
 /** 目录按分类取回行（与 searchModelScope 共用 msRowInCategoryNamed 这一份谓词）。 */
 export async function modelScopeCatalogCategoryRows(cache, catName) {
   if (!cache) return [];
+  // 0.5.230 分块索引路：只读覆盖该类的块（sk199 整表读 delta=349MB 的就是这一句的旧形）。
+  if (catName) {
+    const view = await msCatalogCategoryView(cache, catName);
+    if (view) return view.rows;
+  }
   const rows = await msLoadCatalog(cache);
   if (!catName) return rows.slice();
   return rows.filter((raw) => msRowInCategoryNamed(raw, catName));
@@ -2973,6 +3065,8 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   let msBudgetStop = false;
   let msDone = false;
   let msNextPage = 0;
+  // 0.5.230 目录已取回的规模（话术口径）：默认＝本次行集；走目录快路时＝目录总行数。
+  let msRowsScanned = 0;
   // 0.5.216 目录快路预判（sk126/sk127 真机取证）：整份目录已取尽后，分类态查询不许再把
   // 「可预取的差额」推迟到请求里现场重打 30 页——那 30 页相对已取回目录只多 67/30,000 行
   // （0.22%），却要烧完 45s 预算再播「取数中断…下次从第 N 页接着取」（live-verify 实测
@@ -2998,10 +3092,19 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
     if (catalogFast) {
       // 行集单一口径：目录就是行集，不与窗口行集拼接（拼了就会有两份谓词口径，撞 G1/G3 锁）。
       // 这里少的只是本轮追尾，泵跑完立刻跟上——不是「未定义的以后」。
-      rows = await msLoadCatalog(cache);
+      // 0.5.230：索引在场 ⇒ rows 只装该类自己的块（快路必然是分类态，门里有 catActive），
+      // 「已取回的 N 行」这个口径改由 msRowsScanned 报目录总数，话术一字不改。
+      const view = await msCatalogCategoryView(cache, catActive);
+      if (view) {
+        rows = view.rows;
+        msRowsScanned = view.scanned;
+      } else {
+        rows = await msLoadCatalog(cache);
+        msRowsScanned = rows.length;
+      }
       // 目录总数只认上游自己的声明（一次 PageSize=1 探测）。分区表词与词之间命中重叠，
       // 求和会虚高；拿不到声明时只承诺实测行数，绝不虚报一个更大的总数。
-      total = rows.length;
+      total = msRowsScanned;
       try {
         const probe = await fetchOne(1, 1, MS_CENSUS_PROBE_TIMEOUT_MS);
         if (Number(probe.total) > 0) total = Number(probe.total);
@@ -3128,13 +3231,16 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   const msResumeNote = '下次搜索会从第 ' + msNextPage + ' 页接着取';
   // 上游分页深度上限（实测 offset≈30k）导致可达集合 < 全量时，如实告知用户排序覆盖范围。
   // 中断态绝不再声称「排序覆盖上游可返回的全部行」——那是假话。
+  // 0.5.230：快路把行集缩成该类自己的块之后，「已取回的 N 行」不能再拿 rows.length 说——
+  // 那是本类命中数，不是目录已取回规模。索引在场时它就是目录总行数，语义与旧整表路逐字相同。
+  const msScanLen = msRowsScanned > 0 ? msRowsScanned : rows.length;
   let msDepthHint = "";
   if (sortMode && total > rows.length) {
     msDepthHint = msInterrupt
-      ? 'ModelScope 排序取数中断（' + msInterrupt + '），本次只在已取回的 ' + rows.length.toLocaleString() + ' 行内排序（目录共 ' + total.toLocaleString() + ' 条），不是全量覆盖；' + msResumeNote
+      ? 'ModelScope 排序取数中断（' + msInterrupt + '），本次只在已取回的 ' + msScanLen.toLocaleString() + ' 行内排序（目录共 ' + total.toLocaleString() + ' 条），不是全量覆盖；' + msResumeNote
       : (msBgRunning && !msRowsFull
         // 后台分区泵还在取、且行集也没到全量 ⇒ 绝不能下「暂时取不到」的终点断语（m43649：提示后不许停手）。
-        ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果'
+        ? 'ModelScope 排序已取回 ' + msScanLen.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果'
         // 行集已到全量（窗口 + 补取目录 = 目录总数）⇒ 没有「其余」可说，「暂时取不到」与
         // 「还在后台继续取」都是假话（0.5.201：live-verify 抓到 973/973 仍说有其余）。
         : (msBgDone && !msRowsFull
@@ -3142,11 +3248,11 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
           // 永远差最后几十条。此时「还在后台继续取」是假话（泵已取尽），「其余暂时取不到」
           // 也是假话（没有任何机制会再取它——等 30 天重建不叫「暂时」）。如实说已取尽 + 差额来源。
           ? (msSwept && msGap > 0
-            ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，可枚举的视图已各扫一轮，还差 ' + msGap.toLocaleString() + ' 条落在上游分页深度之外）'
-            : 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）')
+            ? 'ModelScope 排序已取回 ' + msScanLen.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，可枚举的视图已各扫一轮，还差 ' + msGap.toLocaleString() + ' 条落在上游分页深度之外）'
+            : 'ModelScope 排序已取回 ' + msScanLen.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）')
           : (msRowsFull
-          ? 'ModelScope 排序已取回 ' + rows.length.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）'
-          : `ModelScope 排序已覆盖能取回的 ${rows.length.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`)));
+          ? 'ModelScope 排序已取回 ' + msScanLen.toLocaleString() + ' 条（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）'
+          : `ModelScope 排序已覆盖能取回的 ${msScanLen.toLocaleString()} 条（该源目录共 ${total.toLocaleString()} 条，其余暂时取不到）`)));
   }
   // 分类态/表外拒发的如实提示：过滤在本地做，行数与 total 都是已取回行内的实测值，跨页
   // 有效；同时说明可达集合外的分类会漏（残余风险），不假装覆盖了全目录。
@@ -3157,11 +3263,11 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   let msCatHint = "";
   if (catActive) {
     msCatHint = msInterrupt
-      ? 'ModelScope 分类取数中断（' + msInterrupt + '）：这次只取回 ' + rows.length.toLocaleString() + ' 行（该源目录共 ' + total.toLocaleString() + ' 条），本类在这些行里命中 ' + catTotal.toLocaleString() + ' 条；这不是「该分类没有匹配」，是取数失败，' + msResumeNote
+      ? 'ModelScope 分类取数中断（' + msInterrupt + '）：这次只取回 ' + msScanLen.toLocaleString() + ' 行（该源目录共 ' + total.toLocaleString() + ' 条），本类在这些行里命中 ' + catTotal.toLocaleString() + ' 条；这不是「该分类没有匹配」，是取数失败，' + msResumeNote
       : (msBgRunning && !msRowsFull
         // 后台还在补取、且行集也没到全量 ⇒ 中断措辞（取数中断）不给，终点断语（其余暂时取不到）也不给，
         // 只说这一步的实测值与「还在继续取」。「分类在已取回的」字样保留 ⇒ live-verify 版本指纹不退化。
-        ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果；本类实测 ' + catTotal.toLocaleString() + ' 条'
+        ? 'ModelScope 分类在已取回的 ' + msScanLen.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条），剩下的还在后台继续取，取到会自动并进结果；本类实测 ' + catTotal.toLocaleString() + ' 条'
         // 行集已到全量 ⇒ 「其余暂时取不到」是假话（根本没有其余），「还在后台继续取」同样是假话
         // （没东西可取）——0.5.201 修的就是这一形。
         : (msBgDone && !msRowsFull
@@ -3170,11 +3276,11 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
           // 视图腿扫过一轮仍有的缺口：如实给条数，不再谎称「差额是新品」（sk139 已证那是 2026-03
           // 起的旧行）。也不说「已取尽」——取不尽的原因说清楚：在上游窗口深度之外。
           ? (msSwept && msGap > 0
-            ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，可枚举的视图已各扫一轮，还差 ' + msGap.toLocaleString() + ' 条落在上游分页深度之外）；本类实测 ' + catTotal.toLocaleString() + ' 条'
-            : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 ' + catTotal.toLocaleString() + ' 条')
+            ? 'ModelScope 分类在已取回的 ' + msScanLen.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，可枚举的视图已各扫一轮，还差 ' + msGap.toLocaleString() + ' 条落在上游分页深度之外）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+            : 'ModelScope 分类在已取回的 ' + msScanLen.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已取尽，差额是上游之后新上架的部分）；本类实测 ' + catTotal.toLocaleString() + ' 条')
           : (msRowsFull
-          ? 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
-          : 'ModelScope 分类在已取回的 ' + rows.length.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条')));
+          ? 'ModelScope 分类在已取回的 ' + msScanLen.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，目录已到齐）；本类实测 ' + catTotal.toLocaleString() + ' 条'
+          : 'ModelScope 分类在已取回的 ' + msScanLen.toLocaleString() + ' 行里筛出（该源目录共 ' + total.toLocaleString() + ' 条，其余暂时取不到）；本类实测 ' + catTotal.toLocaleString() + ' 条')));
   } else if (catRefused) {
     msCatHint = 'ModelScope 没有「' + catRefused + '」这个分类（不是「这个分类下没有东西」），已按全部分类显示这一页';
   }

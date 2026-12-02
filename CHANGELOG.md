@@ -1,4 +1,22 @@
 # Changelog
+## 0.5.230 — ModelScope 目录不再每次整表搬进内存：分类分块索引（宿主 OOM 根因）
+
+### 修复：分类浏览从「整份目录物化」改为「只读该类覆盖的分块」（真机峰值 1158MB → 个位 MB）
+- 立项凭据（两条真机实测 + 四份崩溃日志，逐字）：
+  - sk199（`--expose-gc` 逐调用测堆）：`CATALOG_BYTES=131572132`；`search 监控 size24 before=6MB peak=1164MB retained=6MB delta=1158MB`；`modelScopeCatalogStats delta=360MB`；`msLoadCatalog(监控) delta=349MB`；`search 监控 第二次 delta=0MB`（命中 5 分钟结果缓存）⇒ 不是泄漏，是**每次请求把 8.9 万行目录整表物化一遍**。
+  - sk200（字节去向）：`ROW_BYTES_TOTAL=116,222,333`、`ROWS=89199`、`CAT_COUNT=24`；`Organization 40,872,713B=35.2%`（全仓库零消费）、`DescriptionEn 16,388,738B=14.1%`；最大类 开发工具 `38,777,649B` ⇒ **只砍字段仍留 59MB、一次峰值约 580MB，依旧致命**。
+  - 宿主当日四份 crash log 全是 `JavaScript heap out of memory`，GC 后 live 堆 3342.8MB / 2498.1MB / 2822.7MB（上限约 3.4GB）⇒ 插件跑在宿主进程内，**连点几个分类 chip 就能压死宿主；宿主一崩，取全永远交付不了**（m43649 第 4 令）。
+- 修法（把「谁在占内存」与「最终取到」分开，与 0.5.226 同族思路）：
+  - `buildModelScopeCatalogIndex(cache, rowsArg)`：泵在**已经持有整份数组的写盘点**顺手产出索引——按分类聚簇、每块 `MS_CATALOG_CHUNK_ROWS = 512` 行（行均约 1,303B ⇒ 约 0.65MB，稳在 `makeCache` 的 `CACHE_RETAIN_ENTRY_BYTES = 2MB` 驻留上限之下），行数据落 `modelscope:catalog-chunk:v1:<n>`，索引落 `modelscope:catalog-index:v1`（记 `rows`/`unique`/`chunks`/`builtAt`，外加每类的 `count`/`from`/`to` 区间）。
+  - 读侧三处改走索引：`modelScopeCatalogCategoryRows`（分类行集）、`modelScopeCatalogStats`（只要两个计数，不再为数行数把整份目录搬进内存）、`searchModelScope` 的目录快路（`catalogFast` 分支只装该类自己的块）。
+  - **口径与行集解耦**：快路把 `rows` 缩成本类行之后，话术里的「已取回的 N 行 / 目录共 M 条」改由 `msRowsScanned`→`msScanLen` 报**目录规模**，12 处话术一字不改措辞（fastpath 套件 F4 的「已取回的 3,900 行」继续成立）。
+  - **三重回退，绝不谎报**：索引缺失、索引形状不符（`!idx.perCat || !Number.isFinite(Number(idx.rows))`）、任一分块丢失（缓存目录被清 / TTL 不同步）⇒ 一律回退今天的整表路。半份交付比慢更糟，所以块丢失时是 `return null` 而不是 `break`。
+- TDD：新套件 `test/test-modelscope-catalog-chunks.mjs`（**39 判据**，RED 首轮 10 passed / 14 failed）。夹具纪律＝只记账不吞不抛（`msLoadCatalog` 自己 try/catch，靠「抛错没冒出来」判绿必假绿）：G1 索引形状 + 大类确实跨多块；G2 小类/大类取回零整表读且与整表逐行一致；G3 统计零整表读、rows/unique 与整表一致；G4 P7 并入路零整表读仍交付全类；**G5 无索引逐字回退**；**G6 目录新增 2 行后索引跟上**；G8 **泵驱动的真目录快路**（种目录件不够，必须跑完泵让 `stats.done` 成立——否则测的是 P7 不是快路，变异刀砍在没被执行的路径上＝假绿）；G9 **换缓存实例删盘造真块丢失**（`makeCache` 小件内存驻留，删盘不删内存测不到失效）；G10 坏索引不被采信 + 先锁校验条件本身（崩溃≠点名）；G7 常量/键名/泵接线索 + CI 登记 + 判据数下限。
+- 变异自证 `mut230.mjs` **九刀全抓**：`M1-view-ignores-index:4red M2-index-never-built:2red M3-stats-ignores-index:4red M4-half-delivery:2red M5-fastpath-keeps-whole-table:1red M6-scan-len-lies:1red M7-total-takes-hits:1red M8-chunk-rows-huge:1red M9-index-shape-not-validated:2red+CRASH RESTORED_IDENTICAL=true`。首轮曾有三处假绿/无效刀：M1 的 from 串写了 LF 而生产是全 CRLF（`count=0` 记 SKIP＝等于没测）、G4 其实测的是 P7 路（补 G8）、M9 首版只改键名（读写同常量语义不变，0 红是**刀形无效**而非判据缺口，换成拆形状校验）。
+- 姊妹锁零回归：catalog-fastpath 26/0、partition 42/0、total-guard 21/0、stalled-coverage 19/0、tail-chase 31/0、view-sweep 34/0、category-vocab 181/0（2 skip）、total-pages 48/0、warm-budget 17/0、catalog-pump 40/0、cache-root-parity 15/0、**cache-memory-budget 30/0**（`get/put` 两方法表面与 `makeCache(dir)` 单参调用形未动）、harvest 231/0、ux-honesty 59/0、category-info-declaration 30/0、live-verify 114/0、temp-hygiene 7/0、suite-inventory 12/0、dead-exports 69/0、unjudged-exports 118/0、shipped 80/0（1 skip）、nocache 12/0（2 skip）。
+- 门链 `test:chain` 段数 **107 → 108**（新增段 `node test/test-modelscope-catalog-chunks.mjs`，排在 tail-resume-honesty / clawhub-head-refresh / lobehub-cli-retry 之后、unjudged-exports 之前）。
+- 范围声明：本批**不改任何取数语义**——分区词表、视图补取腿、追尾腿、上游调用次数、话术措辞全部原样；只把「读盘口径」从整表换成分块，并保证索引任何异常都退回旧行为。取全能力不降。
+
 ## 0.5.229 — lobehub 取数一次抖动不再让整源消失：瞬时失败重试、参数性失败短路
 
 ### 修复：lobehub 搜索腿一次网络抖动不再让整源在这一屏消失（瞬时失败重试 + 参数性失败短路）
