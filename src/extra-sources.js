@@ -1460,6 +1460,20 @@ export async function searchTrustTools({ query = "", page = 1, pageSize = 24, ca
 // 矩阵键 → skills 子命令 --sort 词表（实测词表见上，2026-11-19 用 4 次 CLI 探测确认）。
 // installCount/stars/name 两侧同名且实测 exit0；newest/updated 必须改名；
 // 其余（trending/relevance…）不在词表 → 返回空串表示「不传 --sort」。
+// 0.5.229 瞬时失败重试（真机 sk193：validation 类在 harvest 会话 landed=0，错误逐字
+//   "@lobehub/market-cli CLI failed: Search failed: fetch failed"，同一函数同一参数复跑三次
+//   全过 items=8 total=8（4.3/5.1/8.5s）⇒ 不是参数触发、不是该类特殊，是 CLI 内部 fetch 抖动。
+//   旧实现只发一次 npxRun：一次抖动就抛进 src/sources.js 的 box.error ⇒ degraded ⇒
+//   lobehub 在这一屏贡献 0 条（这个害形 :1509-1511 的注释自己点过，但那里修的是参数）。
+//   族内对照：trusttools 有 TRUSTTOOLS_ATTEMPTS、SkillHub 有逐件重试、clawhub 有续取腿，
+//   只有 lobehub 搜索腿一次都没有。上限压到 3：CLI 冷启动一次 180s 预算，白烧上游同样违规。
+// 请求在途的退避必须挂住事件循环：defaultSleep 的定时器 unref 过，用它会让一次
+// 抖动重试把整个在途请求丢下（实测 unsettled top-level await）。用户请求还挂着，
+// 进程就该活着，所以这里用不 unref 的形。
+const requestSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const LOBEHUB_ATTEMPTS = 3;
+const LOBEHUB_BACKOFF_MS = 400;
+
 const LOBEHUB_SKILLS_SORT_MAP = {
   installCount: "installCount",
   stars: "stars",
@@ -1534,7 +1548,23 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   args.push("--page", String(fetchPage), "--page-size", String(fetchSize), "--output", "json");
   // First npx run auto-downloads the CLI (~30 s); subsequent runs are cached.
   // 180 s covers the worst-case cold start without hanging the UI.
-  const stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+  // 瞬时失败（网络/上游抖动）重试；参数性失败一次都不许多打——那是我们自己的错，
+  // 重打只是把 180s 预算烧三遍（too many arguments 那形 0.5.163 已从引号姿势根除）。
+  let stdout = "";
+  let lobehubError = null;
+  for (let attempt = 1; attempt <= LOBEHUB_ATTEMPTS; attempt += 1) {
+    try {
+      stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+      lobehubError = null;
+      break;
+    } catch (error) {
+      lobehubError = error;
+      const text = String((error && error.message) || error);
+      if (/too many arguments|unknown option|nonexistent flag|Bad Request/i.test(text)) break;
+      if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
+    }
+  }
+  if (lobehubError) throw lobehubError;
   let parsed;
   try {
     parsed = JSON.parse(stdout);

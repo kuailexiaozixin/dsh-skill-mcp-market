@@ -1,4 +1,15 @@
 # Changelog
+## 0.5.229 — lobehub 取数一次抖动不再让整源消失：瞬时失败重试、参数性失败短路
+
+### 修复：lobehub 搜索腿一次网络抖动不再让整源在这一屏消失（瞬时失败重试 + 参数性失败短路）
+
+- **缺陷取证（真机 sk193，用装机 0.5.228 的码直调生产函数打真上游）**：harvest 会话里 `validation` 类 `landed=0`，错误逐字 `@lobehub/market-cli CLI failed: Search failed: fetch failed`；同一函数、同一参数复跑三次全过——`ES#1 items=8 total=8 ms=4315`、`ES#2 items=8 total=8 ms=5089`、`ES#3 items=8 total=8 ms=8497`。⇒ 不是参数触发、不是该类特殊，是官方 CLI 内部 fetch 的**瞬时抖动**。旧实现只发一次 `npxRun`（`src/extra-sources.js:1537`），一次抖动就把异常抛到 `src/sources.js:996` 的 `box.error` ⇒ `degraded` ⇒ **lobehub 在这一屏贡献 0 条**。这个害形生产注释自己点过（`:1509-1511`「用户看到的不是『排序没生效』而是 lobehub 贡献 0 条（整源消失）」），但那次修的是参数送达，抖动这一半一直没修。族内对照：trusttools 有 `TRUSTTOOLS_ATTEMPTS`（0.5.225）、SkillHub 有逐件重试（0.5.221）、clawhub 有续取腿——**只有 lobehub 搜索腿一次都没有**，这正是调度令第 4 条要除恶务尽的「一次抖动即报废」。
+- **修法（`src/extra-sources.js`）**：`searchLobeHubSkills` 的取数出口包进 `for (let attempt = 1; attempt <= LOBEHUB_ATTEMPTS; attempt += 1)`（`LOBEHUB_ATTEMPTS = 3`、`LOBEHUB_BACKOFF_MS = 400` 线性退避）。两条硬边界：**参数性失败一次都不许多打**——`too many arguments / unknown option / nonexistent flag / Bad Request` 命中即 `break`，那是我们自己的错，重打只是把 180s 预算烧三遍；**上限压到 3**——CLI 冷启动一次就 180s，白烧上游同样是违规。重试耗尽后**如实抛出原始错误**，绝不假成功、绝不自造话术盖掉真机文案。
+- **一处踩坑（值得留档）**：退避最初复用族内现成的 `defaultSleep`，而它 `unref()` 过定时器——请求在途时不挂住事件循环，实测 `Warning: Detected unsettled top-level await`，套件停在第一条、宿主侧等价于把在途请求丢下。改为专用的 `requestSleep`（不 unref）：用户请求还挂着，进程就该活着。变异刀 M6 专门守这一条。
+- **TDD**：新套件 `test/test-lobehub-cli-retry.mjs` 22 判据，零真实网络——PATH 注入假 `npx.cmd`，真跑生产 `npxRun` 的 spawn 姿势（同姊妹套件 test-lobehub-category-vocab 的夹具法），调用次数落盘自证。夹具根必须纯 ASCII（cmd.exe 走 OEM 代码页，含中文的用户名目录会让 npx.cmd 直接语法不正确）。组：L1 一次抖动不再报废整屏 + 确有退避间隔 + `total`/`serverFacet` 未被重试搅坏；L2 参数性失败只打一次上游、不为参数错空等；L3 全抖动时如实抛错且请求数夹在 2–4、抛出的仍是真机逐字文案；L4 缓存命中时一次上游都不发、成功路径无多余重试；L5 源码形状锁（次数/退避常量、循环在函数体内、参数短路存在、上限绝不超 4、CI 登记）；L6 判据数下限。RED 首版两处自伤记档：判据硬写 `items.length === 24` 而夹具回 40 行（判据错不是生产错）；首版夹具根用 `safeTempDir()` 落在含中文的用户名 Temp 下，全部调用直接「Cannot find module」——照姊妹套件补 ASCII 夹具根守卫后红形才是真红形。
+- **变异自证七刀全抓**：`M1-重试循环只跑一次:6red M2-退避被摘掉:1red M3-参数性失败也重打:2red M4-重试耗尽后假成功:1red M5-真机文案被自造话术盖掉:1red M6-在途退避用 unref 定时器:1red M7-成功路径不清错误:3red RESTORED_IDENTICAL=true`。
+- **姊妹锁件零回归**：test-lobehub-category-vocab 126/0、test-sort-server 45/0(3skip)、test-search-fanout-latency 211/0、test-harvest 231/0、test-nocache 14/0、test-ux-honesty 59/0、test-category-info-declaration 30/0、test-live-verify 114/0、test-child-env 57/0、test-suite-inventory 12/0、test-gate-summary-shape 8/0。
+- **门链**：段数 106⇒107（新增 `node test/test-lobehub-cli-retry.mjs`，插在 `test-unjudged-exports.mjs` 之前）。本批只动 lobehub 搜索腿的取数出口，不动参数送达、排序透传、分类词表与安装通路。
 
 ## 0.5.228 — clawhub 到底之后不再冻结：头部回扫腿、落盘凭据与承诺同源
 - **clawhub 到底之后不再冻结：头部回扫腿 + 无凭据整档重写收掉 + 承诺与凭据同源**（真机取证 sk189/sk190/sk191）。缺陷形：主目录 `done=true` 停在 87,821 行，面板播「clawhub 这一面已全部取回 87,821 条」，而 sk191 从头走 6 页 297 行里 **NET_NEW=160**、新行 `ageDays=0`（当天上架），分面头部同样全是新行（agents 头 36 行里 14 新、automation 61 里 26、creative 89 里 16）；sk190 拿存着的游标续走 1 跳回空页、14 面 contigNew 全 0——两探针不矛盾：**新上架出现在 `by_active_updated` 头部，不在尽头之后**，而 `extendClawHubCatalog` 的 `while (!state.done …)` 在 done 后永不重走。这是第 4 条令里最重的一形：连「未取全」提示都没有的谎称取全。
