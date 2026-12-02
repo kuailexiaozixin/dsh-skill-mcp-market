@@ -263,14 +263,33 @@ const CLAWHUB_PUMP_GAP_MS = 30000;
 // 0.5.193：文案说「后台正在继续补取」的唯一凭据是进度里那个落盘的 pumpedAt 戳，
 // 新鲜窗口取两轮泵间隔（泵每 30s 推一面，超过 60s 没动＝泵没在跑，不能谎称在跑）。
 const CLAWHUB_PUMP_FRESH_MS = 2 * CLAWHUB_PUMP_GAP_MS;
+// 0.5.228：done 之后的「头部回扫」预算。真机 sk191 实测（2026-12-02 直连上游）：从头走
+// 6 页 297 行里有 160 行是本地目录没有的、createdAt 距今 0 天——新上架出现在 by_active_updated
+// 的头部，不在尽头之后。sk190 同时证明续走旧 cursor 净新增为 0（尽头真的到了）。
+// 所以 done 不等于「以后也不会再变」：必须周期性地从头重看一小段头部窗口。
+// 间隔取 30 分钟、每轮 6 跳（≈300 行头部窗），与泵间隔同量级、白烧上限可控。
+const CLAWHUB_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+const CLAWHUB_REFRESH_ROUNDS = 6;
+// 水位单独一个小键：目录件 90MB，绝不为「记住上次扫过」去回写它（0.5.191 的整档重写教训）。
+const CLAWHUB_REFRESH_KEY = "clawhub:refresh:v1";
 
 /**
  * 目录取全进度的白话文案（0.5.192 给 skillsmp 定的三态口径铺到 clawhub）。
  * 三种状态必须各说各话：取满（done）⇒ 说「已全部取回」；后台在推（戳新鲜）⇒ 说「后台正在继续补取」；
  * 谁都没推 ⇒ 只能说「接着翻页会继续往后取」，绝不出现「后台」。谎报在跑与谎报取完同样有害。
  */
-function clawhubProgressHint(taken, done, pumpedAt, now = Date.now) {
-  if (done) return `clawhub 这一面已全部取回 ${taken} 条`;
+// refresh 是这一面的回扫水位：只有它新鲜（不超过两个间隔）才允许追加「新上架会继续补进来」
+// 这句承诺——承诺必须与凭据同源，没在回扫时说这句就是凭空许诺（与 0.5.193 同一口径）。
+// 注意这句话绝不出现「后台」二字：test-clawhub-hint Test 4 钉死了 done 态不许说后台。
+function clawhubProgressHint(taken, done, pumpedAt, now = Date.now, refresh = null) {
+  if (done) {
+    const stamp = now();
+    const sweeping = Boolean(refresh && Number(refresh.lastSweepAt) > 0
+      && stamp - Number(refresh.lastSweepAt) <= CLAWHUB_REFRESH_INTERVAL_MS * 2);
+    return sweeping
+      ? `clawhub 这一面已全部取回 ${taken} 条，上游新上架的会继续补进来`
+      : `clawhub 这一面已全部取回 ${taken} 条`;
+  }
   const at = now();
   if (pumpedAt && at - Number(pumpedAt) <= CLAWHUB_PUMP_FRESH_MS)
     return `clawhub 后台正在继续补取，已取到 ${taken} 条`;
@@ -281,35 +300,69 @@ function clawhubProgressHint(taken, done, pumpedAt, now = Date.now) {
 // 这样第 2 页、第 20 页拿到的都是真正的新条目，而不是上游的第一屏。
 // rounds 是第 6 参（0.5.191）：翻页通路不传、走默认 40（逐毫秒行为不变）；
 // 后台泵传自己的预算，把同一份链实现复用掉，绝不写第二份爬取代码。
-async function extendClawHubCatalog(cache, need, sortBy = "", category = "", fetchJson = getJsonClawHub, rounds = CLAWHUB_MAX_ROUNDS) {
+// 目录面的缓存键：拼法只此一份（翻页、泵、回扫、文案四处共用，禁第二份拼键代码）。
+function clawhubFaceKey(sortBy = "", category = "") {
+  return `${CLAWHUB_CATALOG_KEY}${sortBy ? ":" + sortBy : ""}${category ? ":cat:" + category : ""}`;
+}
+
+// headSweep=true 是 0.5.228 的「从头回扫」分支：不发 cursor（游标另起局部变量，绝不污染
+// 已到底的 state.cursor），收敛凭据是「整页都是已知行 / 空页 / 没有后继游标」三者任一
+// （sk190 的 contigNew=0 形就是第一种），且回报 {hops,newRows,caughtUp} 供水位记账。
+async function extendClawHubCatalog(cache, need, sortBy = "", category = "", fetchJson = getJsonClawHub, rounds = CLAWHUB_MAX_ROUNDS, headSweep = false) {
   // 缓存键必须含 category：否则「按分类浏览」会读到上一次全库浏览攒下的目录，
   // 那份目录里混着别的分类的条目，筛过的说法就是假话。
-  const catKey = `clawhub_catalog_v1${sortBy ? ":" + sortBy : ""}${category ? ":cat:" + category : ""}`;
+  const catKey = clawhubFaceKey(sortBy, category);
   let state = cache ? await cache.get(catKey, CLAWHUB_PROGRESS_TTL) : undefined;
   if (!state || !Array.isArray(state.rows)) state = { rows: [], cursor: null, done: false };
   const seen = new Set(state.rows.map((raw) => clawhubIdOf(raw)));
+  // 0.5.228：落盘必须有凭据。旧写法无条件 put(catKey, state)，而 done 面每 30s 被泵点一次
+  // 就整档重写一次 90MB 目录件（真机 sk189→sk190 实测 pumpedAt 前进了 43 分钟、一行没取）。
+  const wasDone = state.done === true;
+  const cursorBefore = state.cursor || null;
+  let chainCursor = headSweep ? null : (state.cursor || null);
   let guard = 0;
+  let newRows = 0;
+  let caughtUp = false;
   // 上界必须真的检查：guard 变量早就存在但从未被判断，于是「每页返回同一批条目 +
   // 每页换一个 nextCursor」这种病态上游会让 state.rows.length 永远追不上 need，
   // 循环不结束（2026-11-23 注入实测 201 次仍未收敛）。生产里表现为整源挂到 12s
   // 预算被切断，也就是「clawhub 不可达」的另一种成因。
   const MAX_ROUNDS = rounds;
-  while (!state.done && state.rows.length < need && guard < MAX_ROUNDS) {
+  while (guard < MAX_ROUNDS) {
+    if (headSweep) {
+      if (caughtUp) break;
+    } else if (state.done || state.rows.length >= need) {
+      break;
+    }
     guard += 1;
-    const cursor = state.cursor ? `&cursor=${encodeURIComponent(state.cursor)}` : "";
+    const cursor = chainCursor ? `&cursor=${encodeURIComponent(chainCursor)}` : "";
     const data = await fetchJson(`https://clawhub.ai/api/v1/skills?limit=50${sortBy ? `&sort=${encodeURIComponent(sortBy)}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${cursor}`);
     const rows = Array.isArray(data.items) ? data.items : Array.isArray(data.results) ? data.results : [];
+    let added = 0;
     for (const raw of rows) {
       const key = clawhubIdOf(raw);
       if (!key || seen.has(key)) continue;
       seen.add(key);
       state.rows.push(raw);
+      added += 1;
     }
+    newRows += added;
     const next = data.nextCursor || null;
-    if (rows.length === 0 || !next || next === state.cursor) state.done = true;
-    else state.cursor = next;
+    if (headSweep) {
+      // 收敛＝这一跳没带来任何新行，或上游不给后继了：头部窗口扫完，本轮到此为止。
+      if (rows.length === 0 || !next || next === chainCursor || added === 0) caughtUp = true;
+      else chainCursor = next;
+    } else if (rows.length === 0 || !next || next === state.cursor) {
+      state.done = true;
+    } else {
+      state.cursor = next;
+      chainCursor = next;
+    }
   }
-  if (cache) await cache.put(catKey, state);
+  // 只有真改了状态才落盘：新增行、done 翻转、游标前进，三者全无 ⇒ 不碰目录件。
+  const changed = newRows > 0 || state.done !== wasDone || (state.cursor || null) !== cursorBefore;
+  if (cache && changed) await cache.put(catKey, state);
+  if (headSweep) return { ...state, hops: guard, newRows, caughtUp };
   return state;
 }
 
@@ -511,7 +564,13 @@ export async function searchClawHub({ query = "", page = 1, pageSize = 24, cache
   out.hasMore = state.done ? p * size < rows.length : true;
   // 0.5.193：取全进度三态文案。空目录那条「没有返回条目」与分类被拒的说明各有专有条款，
   // 都不被这条盖过（所以它排在 facetRefused 之前、且要求 rows 非空）。
-  if (rows.length && !facetRefused) out.hint = clawhubProgressHint(rows.length, state.done, state.pumpedAt);
+  if (rows.length && !facetRefused) {
+    let refresh = null;
+    if (state.done === true) {
+      try { refresh = await clawhubRefreshStats(cache, clawhubFaceKey(browseSort, facetUsed)); } catch { refresh = null; }
+    }
+    out.hint = clawhubProgressHint(rows.length, state.done, state.pumpedAt, Date.now, refresh);
+  }
   out.serverFacet = facetUsed !== "";
   if (facetRefused) out.hint = `clawhub 不接受分类「${facet}」（上游回 400），已按全部分类返回这一页`;
   if (cache && out.items && out.items.length) await cache.put(cKey, out);
@@ -591,12 +650,88 @@ const CLAWHUB_PUMP_FLIGHTS = new Map();
  * 的封顶是「这一页要多少行」的口径，后台补链不该受它管）。同 catKey 进程内单飞——
  * 无界游标流同时开两条链会让行交错重复、且游标互相作废。返回 {rows,done,joined}。
  */
+/**
+ * 0.5.228 done 面的头部回扫。为什么必须有（真机取证 sk189/sk190/sk191）：
+ * extendClawHubCatalog 的 while (!state.done …) 在 done=true 后永不重走，而 sk191 实测
+ * 从头 6 页里 160 行是目录没有的新品（ageDays=0）⇒「已全部取回 87,821 条」之后目录就冻结，
+ * 这是第 4 条令里最重的一形：连「未取全」提示都没有的谎称取全。回扫只从头看一小段头部窗，
+ * 零新增即收敛、间隔未到绝不重打，水位单独小键（绝不为记账去回写 90MB 目录件）。
+ */
+async function readClawHubRefreshWater(cache) {
+  const wm = await cache.get(CLAWHUB_REFRESH_KEY, CLAWHUB_PROGRESS_TTL);
+  return wm && typeof wm === "object" ? wm : {};
+}
+
+/** 某个面的回扫水位（{scheduledAt,lastSweepAt,sweeps,caughtUp}）；没记过返回 null。 */
+export async function clawhubRefreshStats(cache, faceKey) {
+  if (!cache || !faceKey) return null;
+  try {
+    const wm = await readClawHubRefreshWater(cache);
+    const slot = wm[String(faceKey)];
+    return slot && typeof slot === "object" ? slot : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 首次观察到 done 时盖一个排程章：记下「从这一刻起满一个间隔才回扫」。
+ * 必须盖章而不是立刻扫，否则撞 test-catalog-pump Test 5「已取完的目录再泵零请求」——
+ * 那一格锁的是「刚知道到底就马上重打是白烧上游」。
+ */
+async function stampClawHubRefreshSchedule(cache, faceKey) {
+  if (!cache || !cache.put) return;
+  const wm = await readClawHubRefreshWater(cache);
+  const slot = wm[faceKey];
+  if (slot && Number(slot.scheduledAt) > 0) return;
+  wm[faceKey] = { scheduledAt: Date.now(), lastSweepAt: 0, sweeps: 0, caughtUp: false };
+  await cache.put(CLAWHUB_REFRESH_KEY, wm);
+}
+
+/**
+ * 回扫一轮。返回 {swept,hops,newRows,caughtUp,reason}：
+ *   没缓存 / 这一面还没到底 / 间隔未到 ⇒ swept=false（间隔未到沿用上一轮 caughtUp，
+ *   绝不假装扫过）；真扫了才写水位、才可能回写目录件。
+ */
+export async function refreshClawHubHead(cache, options = {}) {
+  if (!cache) return { swept: false, hops: 0, newRows: 0, caughtUp: false, reason: "no-cache" };
+  const sortBy = String(options.sortBy || options.sort || "").trim().toLowerCase();
+  const category = String(options.category || "").trim().toLowerCase();
+  const fetchJson = options.fetchJson || getJsonClawHub;
+  const rounds = Math.max(1, Number(options.rounds) || CLAWHUB_REFRESH_ROUNDS);
+  const now = typeof options.now === "function" ? options.now : Date.now;
+  const faceKey = clawhubFaceKey(sortBy, category);
+  const state = await cache.get(faceKey, CLAWHUB_PROGRESS_TTL);
+  if (!state || state.done !== true) {
+    return { swept: false, hops: 0, newRows: 0, caughtUp: false, reason: "not-done" };
+  }
+  const wm = await readClawHubRefreshWater(cache);
+  const slot = wm[faceKey] || null;
+  const at = now();
+  const last = Math.max(Number(slot && slot.lastSweepAt) || 0, Number(slot && slot.scheduledAt) || 0);
+  if (slot && last > 0 && at - last < CLAWHUB_REFRESH_INTERVAL_MS) {
+    return { swept: false, hops: 0, newRows: 0, caughtUp: slot.caughtUp === true, reason: "interval" };
+  }
+  const r = await extendClawHubCatalog(cache, Infinity, sortBy, category, fetchJson, rounds, true);
+  if (cache.put) {
+    wm[faceKey] = {
+      scheduledAt: Number(slot && slot.scheduledAt) || at,
+      lastSweepAt: at,
+      sweeps: Number(slot && slot.sweeps) + 1,
+      caughtUp: r.caughtUp === true,
+      new: Number(r.newRows) || 0,
+    };
+    await cache.put(CLAWHUB_REFRESH_KEY, wm);
+  }
+  return { swept: true, hops: Number(r.hops) || 0, newRows: Number(r.newRows) || 0, caughtUp: r.caughtUp === true };
+}
+
 export async function pumpClawHubCatalog(store, options = {}) {
   const sortBy = String(options.sortBy || options.sort || "").trim().toLowerCase();
   const category = String(options.category || "").trim().toLowerCase();
   const fetchJson = options.fetchJson || getJsonClawHub;
   const rounds = Math.max(1, Number(options.rounds) || CLAWHUB_PUMP_ROUNDS);
-  const key = `clawhub_catalog_v1${sortBy ? ":" + sortBy : ""}${category ? ":cat:" + category : ""}`;
+  const key = clawhubFaceKey(sortBy, category);
   const running = CLAWHUB_PUMP_FLIGHTS.get(key);
   if (running) {
     const st = await running;
@@ -609,7 +744,17 @@ export async function pumpClawHubCatalog(store, options = {}) {
     const st = (await store.get(key, CLAWHUB_PROGRESS_TTL)) || { rows: [], done: false };
     // 0.5.193：活动戳随进度落盘。文案只有看到这个戳才允许说「后台正在继续补取」，
     // 否则就是凭空谎称后台在跑（与 0.5.192 的 skillsmp 腿同口径）。
-    if (store.put) { st.pumpedAt = Date.now(); await store.put(key, st); }
+    // 0.5.228：这个戳只对「还没到底」的面有意义——done 面的进度凭据是回扫水位，不是它。
+    // 旧写法无条件盖章，于是 done 面每 30s 把 90MB 目录件整档重写一遍却一行没取（真机
+    // sk189→sk190：pumpedAt 前进 43 分钟、行数纹丝不动），而且那枚戳本身就在冒充进度。
+    if (store.put && st.done !== true) { st.pumpedAt = Date.now(); await store.put(key, st); }
+    // 0.5.228：到底不等于完事。首次知道 done 只盖排程章（守 Test 5 零请求），此后每到
+    // 间隔就从头回扫一小段头部窗，把上游新上架的行并进这一面——否则 done 面永远冻结，
+    // 而面板播「已全部取回」，那是比「未取全」更严重的谎。
+    if (st.done === true) {
+      await stampClawHubRefreshSchedule(store, key);
+      await refreshClawHubHead(store, { sortBy, category, fetchJson, rounds: CLAWHUB_REFRESH_ROUNDS });
+    }
     return st;
   })();
   CLAWHUB_PUMP_FLIGHTS.set(key, flight);

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.228 — clawhub 到底之后不再冻结：头部回扫腿、落盘凭据与承诺同源
+- **clawhub 到底之后不再冻结：头部回扫腿 + 无凭据整档重写收掉 + 承诺与凭据同源**（真机取证 sk189/sk190/sk191）。缺陷形：主目录 `done=true` 停在 87,821 行，面板播「clawhub 这一面已全部取回 87,821 条」，而 sk191 从头走 6 页 297 行里 **NET_NEW=160**、新行 `ageDays=0`（当天上架），分面头部同样全是新行（agents 头 36 行里 14 新、automation 61 里 26、creative 89 里 16）；sk190 拿存着的游标续走 1 跳回空页、14 面 contigNew 全 0——两探针不矛盾：**新上架出现在 `by_active_updated` 头部，不在尽头之后**，而 `extendClawHubCatalog` 的 `while (!state.done …)` 在 done 后永不重走。这是第 4 条令里最重的一形：连「未取全」提示都没有的谎称取全。
+- 附带收掉的浪费：`extendClawHubCatalog` 旧写法 `if (cache) await cache.put(catKey, state)` **无条件整档回写 90MB 目录件**，泵每 30s 点一次 done 面就重写一次（真机 sk189→sk190 实测 `pumpedAt` 前进 43 分钟、一行没取）；泵内联的 `st.pumpedAt = Date.now()` 同样无条件盖章。
+- 修法（族形与 modelscope 0.5.212 追尾腿同规）：`extendClawHubCatalog` 加第 7 参 `headSweep`——**游标另起局部变量**（`chainCursor = headSweep ? null : (state.cursor || null)`，绝不污染已落盘的尾部断点）、回报 hops / newRows / caughtUp 三值供水位记账；落盘改为**有凭据才写**（changed ＝ 有新增行、或 done 翻转、或游标前进）；新增 `refreshClawHubHead`（间隔门 `CLAWHUB_REFRESH_INTERVAL_MS = 30min`、跳数预算 `CLAWHUB_REFRESH_ROUNDS = 6`、未到点沿用上一轮 caughtUp 绝不假称扫过）+ 水位独立小键 `clawhub:refresh:v1`（绝不为记账回写目录件）+ `clawhubRefreshStats`；泵首次知道 done **只盖排程章不回扫**（守 test-catalog-pump Test 5「已取完的目录再泵零请求」），此后到点才扫；键拼法收进唯一函数 `clawhubFaceKey`（翻页/泵/回扫/文案四处共用）；活动戳只对未到底的面落（done 面无事可做就不该证明自己活着）。
+- 话术诚实：done 且回扫凭据新鲜（不超过两个间隔）⇒「已全部取回 N 条，**上游新上架的会继续补进来**」；只盖了章一次没真扫过（`lastSweepAt=0`）或凭据过期 ⇒ 不加这句承诺；done 态绝不出现「后台」二字（守 test-clawhub-hint Test 4），未 done 三态照旧。
+- TDD：新套件 `test/test-clawhub-head-refresh.mjs` 54 判据（H0 导出面守卫／H1 首见 done 零请求／H2 从头打并新品入列且不污染尾部游标／H3 头部全已知 ⇒ 零新增即收敛不涨目录／H4 间隔门是真间隔不是单次开关／H5 未 done 绝不回扫也不盖排程章／H6 水位独立小键 + 零新增不回写目录件 + done 面再泵不重写进度件 + 未完成面仍落活动戳／H7 承诺与凭据同源两向 + H7b 只盖章不许承诺／H8 源码锁与登记）。RED 首跑 20/24 ⇒ 中途三处判据自身错逐一辨明（「全程无 cursor」误伤第 2 跳、夹具改共享对象引用反污染生产凭据、活动戳锁形没对准两处写点）⇒ GREEN 51/0 ⇒ 补 H7b 后 **54/0**。
+- 变异 `mut228.mjs` 九刀全抓：`M1-headSweep-never-sweeps-from-head:6red M2-收敛不看整页已知行:2red M3-无凭据整档重写:3red M4-间隔门停用:9red M5-承诺不看回扫时间窗:1red M5b-承诺恒假:1red M6-活动戳退回无条件盖章:2red M7-回扫沿用尾部游标:2red M8-收敛后继续烧上游:1red RESTORED_IDENTICAL=true`。M5 首版两刀都抓到 0 红，根因是刀形本身（`>= 0` 与 `Boolean(refresh && …)` 在夹具里等价），换成「时间窗换成恒真式」与「承诺恒假」双向才有效——记：刀必须能改变可观测行为，不是改字面。
+- 姊妹零回归 34 套：test-clawhub-hint 26/0、test-catalog-pump 40/0、test-clawhub-quality 97/0、test-clawhub-category-vocab 62/0、test-warm-budget 17/0、test-harvest 231/0、test-search-fanout-latency 211/0、test-ux-honesty 59/0、test-anchor-lib 44/0、test-total-pages 48/0、test-nocache 14/0、test-live-verify 114/0、test-unjudged-exports 118/0、test-dead-exports 69/0、test-shipped 80/0(1skip)、test-gate-summary-shape 8/0、test-suite-inventory 12/0、test-temp-hygiene 7/0（新套件已从 os.tmpdir() 迁到 safeTempDir()）、modelscope 六件（partition 42/tail-chase 31/total-guard 21/view-sweep 34/catalog-fastpath 26/probe-honesty 27）、cache-root-parity 15/0、trusttools 三件（resilience 20/pump 33/tail-resume-honesty 24）、category-info-declaration 30/0。
+- 门链段数 105⇒106（新增 test-clawhub-head-refresh）。
+- 范围声明：本批只动 clawhub 的 done 面行为与落盘凭据，不动翻页通路的默认参数（`rounds` 默认 40 行为逐毫秒不变）、不动 `warmClawHubCatalog`（test-warm-budget Test 3 五条文本锁钉死）、不动排序语义。
+
 ## 0.5.227 — 逐类补取：「还在后台补取」只在真有欠账时说
 
 - **缺陷（用户 m58803 之问，sk186/sk187/sk188 三探针定案）**：面板在 lobehub「其他」类播「还有一部分没翻到底，还在后台补取，本次已取回 722 条」，但等再久也不涨。实测：窗外 214 类逐类翻到底 **UNION=722、DECLARED_SUM=743、OVERLAP=21、ERRS=0** ⇒ **722 就是全部**，743−722=21 是同一技能挂多类的重复计数；记号表只剩一个 `done:true` 槽、行表文件根本不存在 ⇒ 后台无事可做。话是错的，数是对的。
