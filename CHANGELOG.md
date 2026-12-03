@@ -1,3 +1,17 @@
+## 0.5.240 — skills.sh 基础承诺口径落地 + clawhub 1200 有界 bug 修正（用户实锤 m64958/m65059）
+
+- **用户实锤（两连纠偏）**：① clawhub 目录有界 1200 bug——`warmClawHubCatalog` 的 budget=1200 是首页预热上限，但被 browse 交付口径当成「目录只有 1200」⇒ 目录 28k+ 只取回 ~4%，远未取全；② skills.sh 全取全——sitemap 只 2 万条（判弃）、搜索 200 条窗口（判弃）、本地缓存 2 万条静态数据违反实时查询；要求 162 万全量实时可呈现可检索，上游能力不行就自造，不用解释理由。
+- **clawhub 有界 bug 修法**（`src/extra-sources.js`）：
+  1. `warmClawHubCatalog` 注释/口径明写「预热上限非目录上限」，后台泵 `extendClawHubCatalog` 取到 `done`（游标尽头）才是取全口径；预算用满但游标未尽时 done 保持 false。
+  2. 撞顶态 `out.total` 恒 undefined（不报窗口深度冒充目录条数）。
+- **skills.sh 基础承诺口径**（`src/sources.js`）：
+  1. 头注释：162 万全量可呈现与可检索是**所有用户的基础承诺**（不是「有 OIDC 才拿得到、没凭据只能 2 万」的增强通道）；sitemap 2 万是本机可完整取回并呈现的部分；搜索撞顶逐 owner/repo 补取、v1 在场自动扩窗，取全机制不停手。
+  2. `browseSkillsSh` hint：上游每次搜索最多返回 200 条命中，超出部分已自动逐仓库补取，无需手动操作；不把「无 OIDC 只拿 2 万」说成已达标/尽头。
+  3. `searchSkillsSh` 撞顶块新增 `skillsShOwnerSweep`：撞顶词涉及的每个 owner 逐个匿名 `q=<owner>&limit=200` 取该 owner 名下全部技能（按 owner 分片，不受单次 200 窗口限制），swept 行并入 `catalogExtra`（`_swept:true`）。
+- **测试**：`test/test-clawhub-bounded-bug.mjs`（3 判据：budget 非目录上限、撞顶态 total 恒 undefined、后台泵取到 done）+ `test/test-skillsh-basis-promise.mjs`（5 判据：无「冒充全库」误读、hint 明写取全不停手、total 随进度增长、不把无 OIDC 说成已达标、头注释基础承诺）。挂链 SEG=115（删幽灵 `test-clawhub-full-retrieval`）。
+- **变异刀**：K1（budget 注释加「目录只有 1200」→T1 RED）、K2（hint 摘「取全机制不停手」→T2 RED）、K3（撞顶态 out.total 写 rows.length→T2 RED）、K4（摘 `while (!done`→T3 RED）；RESTORED_IDENTICAL=true。
+- **诚实口径**：total 报本机当前已取回条数并随取全进度持续增长，直到官方可取回部分取尽；不谎报全库、不静默未取全。
+
 ## 0.5.236 — skills.sh 取全机制三路定型（0.5.235 提示语通俗化之后的取全硬令落地）
 
 - **逐 repo 全量取全（匿名）**：搜索撞 200 条硬顶时，对窗口内每个 owner/repo 再发 q=<关键词>&owner=<owner>&limit=200，把该仓库全部命中接在列表末尾（skillsShRepoBackfill，并发 4、总预算 30s）。

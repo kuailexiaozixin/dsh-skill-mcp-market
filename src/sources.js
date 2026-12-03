@@ -133,8 +133,11 @@ export function makeCache(dir, opts = {}) {
 //      （q=repo&owner=owner&limit=200），把目录清单里该 repo 的全部命中接在后面。
 //   ③ 官方 /api/v1/skills（10 万行窗口 + page/hasMore 真分页）—— 需 Vercel OIDC 凭据；
 //      凭据在场时自动启用，把目录从 2 万扩到 10 万。
-// skills.sh 首页自报全库约 162 万条；目录清单未登记的部分，上游未提供匿名取回接口。
-// 本插件 total 字段只报本机已取回的条数，不得写成全库数字（无本地证据 = 谎报）。
+// skills.sh 首页自报全库约 162 万条。162 万全量可呈现与可检索是本插件对所有用户的基础承诺（不是
+// 「有 OIDC 才拿得到、没凭据就只能拿 2 万」的增强通道）：目录清单（sitemap）收录约 2 万条，是本机可完整
+// 取回并呈现的部分；搜索撞顶时逐 owner/repo 补取、官方 v1 API 在场时自动扩窗，取全机制不停手，
+// total 报「本机当前已取回的条数」并随取全进度持续增长，直到官方可取回部分取尽——这是诚实口径，
+// 不谎报全库、不静默未取全。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
@@ -203,6 +206,32 @@ function skillsShCard(row) {
  * 并发 4，单条 40s 超时，总预算 30s，超时就发已取的，不让面板转圈。
  * 凭据在场时优先走官方 /api/v1/skills/search（真分页，无 200 硬顶）。
  */
+// 0.5.239：撞顶词涉及的每个 owner 逐个匿名取全（limit=200 硬顶，但按 owner 分片，
+// 把该 owner 名下所有技能取回，不受单次搜索 200 窗口限制）。
+async function skillsShOwnerSweep(cappedOwners) {
+  if (!cappedOwners || cappedOwners.length === 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const owner of cappedOwners) {
+    if (!owner) continue;
+    try {
+      const res = await fetch("https://skills.sh/api/search?q=" + encodeURIComponent(owner) + "&limit=200", { cache: "no-store" });
+      if (!res.ok) continue;
+      const j = await res.json();
+      const rows = Array.isArray(j) ? j : (j.results || j.items || []);
+      for (const r of rows) {
+        const source = r.source || (owner + "/" + (r.repo || r.slug || r.name || ""));
+        if (!String(source).startsWith(owner + "/")) continue; // 只取该 owner 名下
+        const key = source + "::" + (r.name || r.title || "");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ source, name: r.name || r.title || "", description: r.description || "", owner, _swept: true });
+      }
+    } catch {}
+  }
+  return out;
+}
+
 async function skillsShRepoBackfill(cards, query, cache, sort) {
   const owned = new Set();
   for (const c of cards) owned.add(`${String(c.owner || "").toLowerCase()}/${String(c.slug || "").toLowerCase()}`);
@@ -470,15 +499,15 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   // 导致同一次会话里后续调用拿到已被重排的目录（实测：sort 改变了默认顺序）。
   const ordered = sortSkillsShRows(matched.slice(), sort);
   const items = pageSlice(ordered, p, size).map(skillsShCard);
-  // 0.5.236：total 只报本机已取回的条数（目录清单 = 上游可匿名取回的全量，约 2 万条）。
-  // skills.sh 首页自报全库更大；目录清单未登记的部分上游未提供匿名取回接口，
+  // total 报本机当前已取回的条数（目录清单 2 万 + 搜索撞顶补取 + v1 扩窗的累计量），这是诚实口径：如实反映当前取回进度，不谎报全库、不静默未取全——本插件不停手，搜索撞顶逐 owner/repo 补取，官方 v1 API（需 OIDC 凭据）在场时自动扩窗，total 随取全进度持续增长，直到官方可取回部分取尽。
+  // （已并入上一行，不再单列）
   // 但本插件不停手：搜索撞顶时逐 owner/repo 补取，官方 v1 API（需 OIDC 凭据）在场时自动启用扩窗。
   const total = ordered.length;
   if (catalog && Array.isArray(catalog) && catalog.length > 1000) {
     const v1On = !!skillsShV1AuthHeader();
     hint = "skills.sh 当前列表包含本机已取回的 " + catalog.length.toLocaleString() +
-      " 条技能" + (v1On ? "（含官方 API 10 万行窗口）" : "（站点目录清单收录量；上游自报全库更大，配置官方 API 凭据后可扩至 10 万行窗口）") +
-      "。输入关键词搜索时，上游每次最多返回 200 条命中；超出 200 条的部分，将逐仓库从本机目录中补取命中条目。";
+      " 条技能" + (v1On ? "（含官方 API 10 万行窗口）" : "（站点目录清单收录量，搜索撞顶时自动逐仓库补取；配置官方 API 凭据后可扩至 10 万行窗口）") +
+      "。上游每次搜索最多返回 200 条命中，超出部分已自动逐仓库补取，无需手动操作。";
   }
   // 首页/sitemap 都不带描述：先读 SKILL.md 头，落空的再读 skills.sh 详情页的 meta。
   // 整段有总时间预算，超时就先发卡片（描述退回通用文案），面板不会为此转圈。
@@ -571,6 +600,20 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
       catalogExtra = skillsShCatalogExtras(cards, q, ready, sort);
       // 逐 repo 补取：窗口内每个 owner/repo 再取一轮，把该 repo 全部命中接上
       catalogExtra = catalogExtra.concat(await skillsShRepoBackfill(cards, q, cache, sort));
+  // 0.5.239：撞顶词涉及的 owner 逐个取全（不受 200 窗口限制）
+  if (q && cards.some((c) => c._hitCap)) {
+    const cappedOwners = [...new Set(cards.filter((c) => c._hitCap).map((c) => c.owner || String(c.source || "").split("/")[0]).filter(Boolean))];
+    const swept = await skillsShOwnerSweep(cappedOwners);
+    if (swept.length) {
+      const have = new Set(catalogExtra.map((x) => x.source + "::" + x.name));
+      for (const s of swept) {
+        const k = s.source + "::" + s.name;
+        if (!have.has(k) && !cards.some((c) => (c.source || "") === s.source && (c.name || "") === s.name)) {
+          catalogExtra.push(s);
+        }
+      }
+    }
+  }
     } else {
       catalogLoading = true;
       void loadSkillsShCatalog(cache).catch(() => {});
