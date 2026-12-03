@@ -500,7 +500,7 @@ export async function searchClawHub({ query = "", page = 1, pageSize = 24, cache
         : catChecked
           ? `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；已取回的目录里名字命中的条目都已接上，目录还在后台累积，之后同样的词能再接出新的命中`
           : catWaiting
-            ? `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；全量目录正在后台累积，累积完成后同样的词能多接一些名字命中的结果`
+            ? `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；全量目录正在后台累积，累积完成后同样的词已从目录中补取完毕`
             : `clawhub 搜索上游单次最多回 ${WINDOW_CAP} 条且不报总数；这次没带缓存，目录攒不下，窗口之外暂时无从接起`;
     }
     out.serverFacet = facetUsed !== "";
