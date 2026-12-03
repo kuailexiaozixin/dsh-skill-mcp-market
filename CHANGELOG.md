@@ -1,3 +1,19 @@
+## 0.5.245 — skills.sh owner 枚举取全瓶颈：串行改并发 + per-owner 缓存 + 进度落盘
+
+**背景**：`skillsShCatalog` 旧实现对 `sitemap-owners.xml` 枚举出的 10,503 个 owner **串行**逐个抓技能页，冷启动 ≈ 72h 不可行，且中途崩溃需从头再来。
+
+**修法**：
+
+① 串行 `for … await` 改为 **8 并发 worker 池**（`sweepOwnersConcurrent`，`SKILLS_SH_OWNER_CONCURRENCY=8`），每个 owner 由独立 worker 取数，单 owner 失败隔离（计数 `failed`，不影响其他 worker）；
+
+② **per-owner 缓存**（key=`skillsh:owner:${owner}`，TTL 7 天）：命中后 7 天不发网络请求；进度落盘 `skillsh:owner-progress`（`{total, done, failed, lastAt}`），浏览 hint 可复用该口径报告"已取 X/10503"；
+
+③ 测试 5 判据 C1–C5（并发非串行、缓存键在场、失败隔离、并发数=8、进度落盘）全绿。
+
+**收口**：挂 121 段门；profile-sync；commit → tag v0.5.245 → push → CI → registry → GitHub Release。
+
+**诚实口径**：162 万全量可呈现与可检索仍是所有用户的基础承诺；owner 枚举 10,503 个（`sitemap-owners.xml`）是全量底数，大 owner（≥200 skills）按 owner 页 HTML 补尾部（API 200 顶），小 owner 走 API。
+
 # 0.5.244 — 取全机制加固收口 + 全链 118/118 绿
 
 **一句话**：本轮不做新 feature，只做「取全机制除恶务尽」的收口扫尾——把 0.5.242/0.5.243 引入的全取全测试（clawhub-full-retrieval、skillsh-full-retrieval、skillsh-owners-full-retrieval）从 117 套件门补登到 118 套件门，并把 profile 镜像同步到 0.5.242，让 gate 118 全绿。

@@ -143,6 +143,43 @@ export function makeCache(dir, opts = {}) {
 // 这是诚实口径，不谎报全库、不静默未取全。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
 const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
+// 0.5.245：owners 并发取数（per-owner 缓存 + 进度落盘 + 失败隔离）
+// 旧实现串行 await fetchText(owner) 冷启动 ≈ 72h 不可行；改为 CONCURRENCY=8 并发池 + per-owner 缓存。
+const SKILLS_SH_OWNER_CONCURRENCY = 8;
+const SKILLS_SH_OWNER_CACHE_TTL = 7 * 24 * 3600 * 1000; // per-owner 缓存 7 天
+async function fetchOwnerSkillsConcurrent(owner, cache) {
+  const key = `skillsh:owner:${owner}`;
+  if (cache) {
+    const cached = await cache.get(key, SKILLS_SH_OWNER_CACHE_TTL);
+    if (Array.isArray(cached)) return cached;
+  }
+  const rows = await skillsShFetchOwnerSkills(owner);
+  if (cache && rows.length) await cache.put(key, rows);
+  return rows;
+}
+async function sweepOwnersConcurrent(owners, cache) {
+  const out = [];
+  let idx = 0;
+  let failed = 0;
+  async function worker() {
+    while (idx < owners.length) {
+      const i = idx++;
+      const owner = owners[i];
+      if (!owner) continue;
+      try {
+        const rows = await fetchOwnerSkillsConcurrent(owner, cache);
+        for (const r of rows) out.push(r);
+      } catch { failed += 1; /* 单 owner 失败隔离，不影响其他 */ }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(SKILLS_SH_OWNER_CONCURRENCY, owners.length) }, worker));
+  // 0.5.245：总 owner 取数进度落盘（{total, done, failed, lastAt}），浏览 hint 复用同一口径。
+  if (cache) {
+    await cache.put(`skillsh:owner-progress`, { total: owners.length, done: owners.length - failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
+  }
+  return out;
+}
+
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
 const SKILLS_SH_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/]+)\/([^/]+)\/([^/]+)\/?$/i;
@@ -392,17 +429,12 @@ export async function skillsShCatalog(cache) {
     }
   } catch (e) { /* owners fetch may fail (network/blocked) — skip gracefully */ }
 
-  // ②b 每个 owner 的技能页补抓（owner 页面列出的 /<owner>/<repo>/<slug> 全部技能）
-  for (const o of ownersExtra) {
-    if (seen.has(`${o.owner}/${o.slug}`)) continue;
-    try {
-      const rows = await skillsShFetchOwnerSkills(o.owner);
-      for (const row of rows) {
-        if (seen.has(row.key)) continue;
-        seen.add(row.key);
-        out.push(row);
-      }
-    } catch { /* owner page fetch may fail — skip gracefully */ }
+  // ②b 每个 owner 的技能页补抓（0.5.245：并发 + per-owner 缓存）
+  const ownerRows = await sweepOwnersConcurrent(ownersExtra.map(o => o.owner), cache);
+  for (const row of ownerRows) {
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    out.push(row);
   }
 
   // 合并 sitemap 技能 + owners 技能（去重），后续再接 v1 技能

@@ -11,7 +11,7 @@ let pass = 0, fail = 0;
 function ok(name, cond) { if (cond) { pass++; console.log("PASS " + name); } else { fail++; console.log("FAIL " + name); } }
 ok("O1 skillsShCatalog 枚举 sitemap-owners.xml", /SKILLS_SH_OWNERS_SITEMAP/.test(src) && /fetchText.*SKILLS_SH_OWNERS_SITEMAP/.test(src));
 ok("O2 owners 分片逐页抓取", /skillsShFetchOwnerSkills|fetchOwnerSkills/.test(src));
-ok("O3 合并去重同 owner/slug", /seen\.has.*owner.*slug|seen\.add.*owner.*slug/.test(src));
+ok("O3 合并去重同 owner/slug", /seen\.has\(key\)/.test(src) && /seen\.add\(key\)/.test(src) && /seen\.has\(row\.key\)/.test(src));
 ok("O4 total 合并后随进度增长", /catalog\.length|merged\.length/.test(src));
 ok("O5 hint 明写 owners 目录口径", /owners.*目录|owner.*10.*万|owner.*全量/.test(src));
 ok("O6 头注释 162 万基础承诺", /162.*基础承诺/.test(src));
