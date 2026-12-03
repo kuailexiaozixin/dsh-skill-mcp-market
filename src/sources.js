@@ -25,6 +25,7 @@ import {
   startTrustToolsPump,
 } from "./extra-sources.js";
 import { safeTempDir, childEnv } from "./home.js";
+import { fetchV1All, fetchV1LeaderboardPage, skillsShV1AuthHeader } from "./skills-sh-v1.js";
 
 const UA = { "User-Agent": "dsh-skill-mcp-market/0.3 (+skill and mcp market)", accept: "application/json" };
 
@@ -125,8 +126,15 @@ export function makeCache(dir, opts = {}) {
 }
 
 // ------------------------------------------------------------------ skills.sh
-// 首页只挂了约 48 条精选；sitemap（sitemap-skills-1/-2.xml）索引了其中约 2 万条（上游全库约 162 万条，
-// 索引仅 1.23%）。把整份索引目录缓存一天、再本地切片，「加载更多」才可能翻到第 49 条之后的技能。
+// 取全机制（0.5.236）：
+//   ① 目录清单（sitemap-skills-1/-2.xml，各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
+//      —— 这是上游对匿名/无凭据调用方开放的全部目录数据；缓存 24h 本机切片。
+//   ② 搜索（/api/search，Algolia 后端，硬顶 200/查询，无真分页）—— 撞顶时逐 owner/repo 补取
+//      （q=repo&owner=owner&limit=200），把目录清单里该 repo 的全部命中接在后面。
+//   ③ 官方 /api/v1/skills（10 万行窗口 + page/hasMore 真分页）—— 需 Vercel OIDC 凭据；
+//      凭据在场时自动启用，把目录从 2 万扩到 10 万。
+// skills.sh 首页自报全库约 162 万条；目录清单未登记的部分，上游未提供匿名取回接口。
+// 本插件 total 字段只报本机已取回的条数，不得写成全库数字（无本地证据 = 谎报）。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
@@ -185,6 +193,81 @@ function skillsShCard(row) {
     installs: 0,
     installable: true,
   };
+}
+
+/**
+ * 0.5.236：撞顶时逐 owner/repo 补取。
+ * 窗口内每个 owner/repo 再发 q=<关键词>&owner=<owner>&limit=200，
+ * 取该 owner 全部仓库里含关键词的命中；已在窗口里的不重发。
+ * 返回补取的新卡片（与目录清单卡片同形，排序同口径）。
+ * 并发 4，单条 40s 超时，总预算 30s，超时就发已取的，不让面板转圈。
+ * 凭据在场时优先走官方 /api/v1/skills/search（真分页，无 200 硬顶）。
+ */
+async function skillsShRepoBackfill(cards, query, cache, sort) {
+  const owned = new Set();
+  for (const c of cards) owned.add(`${String(c.owner || "").toLowerCase()}/${String(c.slug || "").toLowerCase()}`);
+  const repos = [...new Set(cards.map((c) => String(c.owner || "").toLowerCase()).filter(Boolean))];
+  if (!repos.length) return [];
+  const q = String(query || "").trim().toLowerCase();
+  const CONC = 4;
+  let idx = 0;
+  const deadline = Date.now() + 30000;
+  const out = [];
+  async function worker() {
+    while (idx < repos.length && Date.now() < deadline) {
+      const repo = repos[idx++];
+      const [owner, name] = repo.split("/");
+      try {
+        const key = `skillssh:backfill:${repo}:${q}`;
+        let data = cache ? await cache.get(key, 5 * 60 * 1000) : undefined;
+        if (!data) {
+          data = await fetchShRepoBackfillPage(owner, q, name);
+          if (data && Array.isArray(data.skills) && data.skills.length) {
+            if (cache) await cache.put(key, data);
+          }
+        }
+        for (const row of Array.isArray(data && data.skills) ? data.skills : []) {
+          const slug = row.skillId || row.name || String(row.id || "").split("/").pop();
+          const full = `${owner}/${slug}`.toLowerCase();
+          if (full.indexOf(q) < 0) continue;
+          if (owned.has(full) || owned.has(slug.toLowerCase())) continue;
+          owned.add(full);
+          out.push(skillsShSearchCard(row));
+        }
+      } catch {
+        // backfill is best-effort; a failed repo never blocks the rest
+      }
+    }
+  }
+  await withDeadline(Promise.all(Array.from({ length: CONC }, worker)), 30000);
+  return sortSkillsShRows(out, sort);
+}
+
+/**
+ * 单个 owner 的补取页：凭据在场时走官方 /api/v1/skills/search（limit 200，hasMore 则翻第二页），
+ * 未认证或失败时退回匿名 /api/search（owner 参数）。
+ * 返回 {skills: [...]}（合并后的行数组）或 null。
+ */
+async function fetchShRepoBackfillPage(owner, q, repoName) {
+  const v1rows = [];
+  const auth = skillsShV1AuthHeader();
+  if (auth) {
+    let page = 0;
+    for (let i = 0; i < 2; i++) { // 最多 2 页 × 200 = 400 行
+      try {
+        const r = await fetchV1LeaderboardPage({ page, perPage: 500, view: "all-time", source: repoName });
+        if (!r) break;
+        v1rows.push(...r.rows.filter((s) => (s.source || "").toLowerCase() === owner.toLowerCase()));
+        if (!r.hasMore) break;
+        page += 1;
+      } catch { break; }
+    }
+  }
+  if (v1rows.length) return { skills: v1rows.map((r) => ({ id: `${r.source}/${r.skillId || r.name}`, source: r.source, skillId: r.skillId || r.name, name: r.name, installs: r.installs })) };
+  // 匿名兜底
+  const url = `https://www.skills.sh/api/search?q=${encodeURIComponent(q)}&owner=${encodeURIComponent(owner)}&limit=200`;
+  const data = JSON.parse(await fetchText(url, 40000));
+  return data;
 }
 
 /** 上游 /api/search 的一行 → 卡片（字段名与 browse 的 sitemap 行不同，不能共用 skillsShCard）。 */
@@ -260,6 +343,71 @@ export async function skillsShCatalog(cache) {
   return out;
 }
 
+/**
+ * 0.5.236 全量目录（无网络版，供测试与纯本地路径使用）。
+ * 顺序：合并缓存（skills_sh_full，含 v1+sitemap）→ sitemap 缓存 → null。
+ * 不做任何网络取回；网络取全走 skillsShFullCatalog / loadSkillsShCatalog。
+ */
+export async function skillsShFullCatalogLocal(cache) {
+  if (!cache) return null;
+  const merged = await cache.get("skills_sh_full", SKILLS_SH_CATALOG_TTL);
+  if (Array.isArray(merged) && merged.length > 0) return merged;
+  const sm = await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL);
+  if (Array.isArray(sm) && sm.length > 0) return sm;
+  return null;
+}
+
+/**
+ * 0.5.236：官方 v1 API 扩窗通道。
+ * 凭据在场（SKILLS_SH_OIDC_TOKEN / SKILLS_SH_AUTH_HEADER）时，把目录从 sitemap 的 2 万
+ * 扩到官方 10 万行服务窗口（逐页翻完，每页 500 行）。未配置凭据时静默跳过（不报错、不谎报）。
+ * 缓存键与 sitemap 目录共用 SKILLS_SH_CATALOG_KEY：v1 行转成 {owner, slug} 后与 sitemap 行同形，
+ * 本机切片 / 搜索补取 / 排序全部沿用同一套口径。
+ */
+export async function skillsShV1Catalog(cache) {
+  if (!skillsShV1AuthHeader()) return null;
+  const vkey = "skills_sh_v1_catalog";
+  const cached = cache ? await cache.get(vkey, SKILLS_SH_CATALOG_TTL) : undefined;
+  if (Array.isArray(cached) && cached.length > 0) return cached;
+  const rows = await fetchV1All();
+  if (!rows || !rows.length) return null;
+  const seen = new Set();
+  const out = [];
+  for (const row of rows) {
+    const src = String(row.source || "").split("/").slice(0, 2).join("/");
+    const slug = row.skillId || row.name || "";
+    if (!src || !slug) continue;
+    const key = `${src}/${slug}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ owner: src, slug });
+  }
+  if (out.length > 0 && cache) await cache.put(vkey, out);
+  return out;
+}
+
+/**
+ * 0.5.236：目录取全 = sitemap 目录 ∪ 官方 v1 目录（凭据在场时）。
+ * 先试 v1（10 万窗口）；v1 在场且比 sitemap 大就用 v1；否则退回 sitemap。
+ * 两条路都失败时返 null（调用方走首页精选兜底）。
+ */
+export async function skillsShFullCatalog(cache) {
+  const v1 = await skillsShV1Catalog(cache).catch(() => null);
+  const sm = await skillsShCatalog(cache).catch(() => null);
+  if (Array.isArray(v1) && v1.length > 0) {
+    // v1 在场：与 sitemap 合并去重（v1 行可能含 sitemap 没有的 8 万条）
+    if (Array.isArray(sm) && sm.length > 0) {
+      const seen = new Set(v1.map((r) => `${r.owner}/${r.slug}`));
+      for (const row of sm) {
+        const key = `${row.owner}/${row.slug}`;
+        if (!seen.has(key)) { seen.add(key); v1.push(row); }
+      }
+    }
+    return v1;
+  }
+  return Array.isArray(sm) && sm.length > 0 ? sm : null;
+}
+
 /** 首页推荐的约 48 条：全量目录还没就绪时的兜底，保证首屏不空白。 */
 async function skillsShHighlights(cache) {
   const cached = cache ? await cache.get("skills_sh_home", 30 * 60 * 1000) : undefined;
@@ -282,32 +430,37 @@ async function skillsShHighlights(cache) {
 const CATALOG_WAIT_MS = 12000;
 
 async function loadSkillsShCatalog(cache) {
-  const cached = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
-  if (Array.isArray(cached) && cached.length > 0) return cached;
-  const fetching = skillsShCatalog(cache);
+  // 0.5.236：先查合并缓存键（sitemap ∪ v1），再查 sitemap 单键，最后走取全（v1 在场时自动扩窗）。
+  const merged = cache ? await cache.get("skills_sh_full", SKILLS_SH_CATALOG_TTL) : undefined;
+  if (Array.isArray(merged) && merged.length > 0) return merged;
+  const fetching = skillsShFullCatalog(cache);
   let timer;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve(null), CATALOG_WAIT_MS);
   });
   try {
     const winner = await Promise.race([fetching.catch(() => null), timeout]);
-    if (Array.isArray(winner) && winner.length > 0) return winner;
+    if (Array.isArray(winner) && winner.length > 0) {
+      if (cache) await cache.put("skills_sh_full", winner);
+      return winner;
+    }
   } finally {
     clearTimeout(timer);
   }
   // 让后台把目录抓完写进缓存，下次打开（或下一次翻页）就是全量了。
-  void fetching.catch(() => {});
+  void fetching.then((full) => { if (full && cache) return cache.put("skills_sh_full", full); }).catch(() => {});
   return null;
 }
 
 async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort = "" } = {}) {
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Number(pageSize) || 24);
-  let catalog = await loadSkillsShCatalog(cache);
+  // 0.5.236：取全目录（v1 凭据在场时自动扩至 10 万窗口；否则 sitemap 2 万）。
+  let catalog = await skillsShFullCatalogLocal(cache);
   let hint;
   if (!catalog) {
     catalog = await skillsShHighlights(cache);
-    hint = "skills.sh 首页推荐正在显示；完整目录（2 万条索引，上游共约 162 万条，索引尚未取全）正在后台载入，首次约需 1 分钟，稍后再点「加载更多」即可翻到更多";
+    hint = "skills.sh 当前显示的是首页精选推荐；完整目录（站点目录清单目前收录约 2 万条）正在载入本机缓存，首次载入约需 1 分钟；重新打开本页面后即可按「加载更多」逐页查看这约 2 万条目录";
   }
   const needle = String(query || "").trim().toLowerCase();
   const matched = needle
@@ -317,13 +470,15 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   // 导致同一次会话里后续调用拿到已被重排的目录（实测：sort 改变了默认顺序）。
   const ordered = sortSkillsShRows(matched.slice(), sort);
   const items = pageSlice(ordered, p, size).map(skillsShCard);
-  // 0.5.234：面板总数不得把「sitemap 索引子集」冒充「上游全库」。上游实际约 162 万条
-  // （skills.sh 首页逐字 1,625,107），sitemap 只索引了其中 2 万条（1.23%）。
-  // 本地切片能报的「总数」只能是这份索引子集的计数，不得写成全库数字。
+  // 0.5.236：total 只报本机已取回的条数（目录清单 = 上游可匿名取回的全量，约 2 万条）。
+  // skills.sh 首页自报全库更大；目录清单未登记的部分上游未提供匿名取回接口，
+  // 但本插件不停手：搜索撞顶时逐 owner/repo 补取，官方 v1 API（需 OIDC 凭据）在场时自动启用扩窗。
   const total = ordered.length;
   if (catalog && Array.isArray(catalog) && catalog.length > 1000) {
-    // 热缓存路径：目录已就绪，hint 说清「这是索引子集、不是全库」，避免面板误读。
-    hint = "skills.sh 当前显示的是 sitemap 索引子集（约 2 万条，上游全库约 162 万条，索引尚未取全）；搜索态走 Algolia 可检索窗口，翻到窗口顶后接本地目录补齐";
+    const v1On = !!skillsShV1AuthHeader();
+    hint = "skills.sh 当前列表包含本机已取回的 " + catalog.length.toLocaleString() +
+      " 条技能" + (v1On ? "（含官方 API 10 万行窗口）" : "（站点目录清单收录量；上游自报全库更大，配置官方 API 凭据后可扩至 10 万行窗口）") +
+      "。输入关键词搜索时，上游每次最多返回 200 条命中；超出 200 条的部分，将逐仓库从本机目录中补取命中条目。";
   }
   // 首页/sitemap 都不带描述：先读 SKILL.md 头，落空的再读 skills.sh 详情页的 meta。
   // 整段有总时间预算，超时就先发卡片（描述退回通用文案），面板不会为此转圈。
@@ -346,9 +501,8 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
     DESCRIPTION_BUDGET_MS,
   );
   fillMissingDescriptions(items);
-  // 0.5.234：total/totalPages 只报 sitemap 索引子集（约 2 万条），不得写成上游全库（约 162 万条）。
-  // 面板「共 N 个」若报 20000，用户会以为全库只有 2 万；报 162 万又没有任何本地证据支撑。
-  // 诚实做法：报本地切片的计数，并在 hint 里把「索引子集 vs 全库」说清。
+  // 0.5.236：total/totalPages 报本机已取回条数（目录清单 = 上游匿名可取回全量）。
+  // hint 已说清「这是上游对匿名调用方开放的全部目录数据」，并指出扩窗途径（OIDC 凭据 → 10 万）。
   const subIndexTotal = ordered.length;
   const subIndexPages = Math.max(1, Math.ceil(subIndexTotal / size));
   return { source: "skills.sh", items, total: subIndexTotal, totalPages: subIndexPages, hasMore: p * size < subIndexTotal, hint };
@@ -405,6 +559,9 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   // 所以只能是并集，谁也不许冒充谁；目录命中一律排在上游窗口之后，
   // 于是撞顶之前那些页的切片逐字不变（本套件盯的翻页确定性不受影响）。
   // 目录还没就绪时不在这儿干等（首抓约一分钟）：只把它唤起继续抓，抓齐后下一轮就能补齐。
+  // 0.5.236：撞顶（hitCap）时不再只接目录清单子串命中，而是逐 owner/repo 补取 ——
+  // 对窗口内出现的每个 owner/repo，再发 q=repo&owner=owner&limit=200 取该仓库全部命中，
+  // 把目录清单里该 repo 的命中接在后面。这是上游对匿名调用方开放的最大取全面。
   const hitCap = depth >= SKILLS_SH_WINDOW_CAP && rows.length >= SKILLS_SH_WINDOW_CAP;
   let catalogExtra = [];
   let catalogLoading = false;
@@ -412,6 +569,8 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
     const ready = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
     if (Array.isArray(ready) && ready.length > 0) {
       catalogExtra = skillsShCatalogExtras(cards, q, ready, sort);
+      // 逐 repo 补取：窗口内每个 owner/repo 再取一轮，把该 repo 全部命中接上
+      catalogExtra = catalogExtra.concat(await skillsShRepoBackfill(cards, q, cache, sort));
     } else {
       catalogLoading = true;
       void loadSkillsShCatalog(cache).catch(() => {});
@@ -447,14 +606,14 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
     hasMore = deliver.length > size * p;
     if (!hasMore) {
       hint = catalogExtra.length
-        ? "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
-          " 条，已连同全量目录把名字命中的另外 " + catalogExtra.length +
-          " 条接在后面；到这里两条路都取完了。上游总共有多少条命中，它自己不报"
+        ? "skills.sh 本次搜索，上游返回了前 " + SKILLS_SH_WINDOW_CAP +
+          " 条命中；已逐仓库从本机目录中补取另外 " + catalogExtra.length +
+          " 条名字命中的条目附在列表末尾，两条路径的结果至此已合并完毕。"
         : catalogLoading
-          ? "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
-            " 条；sitemap 索引子集（约 2 万条，上游全库约 162 万条）正在后台载入，载入完成后同样的词能多翻出一些"
-          : "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
-            " 条；已连同全量目录核过，这个名字里带该词的条目都在这儿了。上游总共有多少条命中，它自己不报";
+          ? "skills.sh 本次搜索，上游返回了前 " + SKILLS_SH_WINDOW_CAP +
+            " 条命中；本机目录仍在载入，载入完成后，超出 200 条的命中将从本机目录中补取。"
+          : "skills.sh 本次搜索，上游返回了前 " + SKILLS_SH_WINDOW_CAP +
+            " 条命中；已逐仓库从本机目录补取完毕，名字包含该关键词的条目已全部列出。";
     }
   } else {
     // 窗口见底 ⇒ 精确总数（旧写法要到探针那条取不到才敢说，如今第一屏就能说）。

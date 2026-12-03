@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeCache, skillsShCatalog, searchSkills } from '../src/sources.js';
+import { makeCache, skillsShCatalog, skillsShFullCatalog, searchSkills } from '../src/sources.js';
 import { safeTempDir } from '../src/home.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -29,7 +29,7 @@ function check(name, ok, detail = '') {
   // （162 万条）。hint 里必须把「索引子集 vs 全库」说清，否则用户仍会误以为全库只有 2 万。
   // 冷缓存路径（catalog 未就绪）走首页推荐兜底，total 会是 highlights 的条数（~48）而非 20000；
   // 热缓存路径 total 才是 20000。所以 S1 只锁「hint 说清口径」，不锁 total 数字。
-  check('S1 browse 态 hint 必须说清是索引子集、不是全库（含 162 万 或 全库 或 索引字样）', /162 万|全库|索引|子集/.test(hint) || hint === '', hint.slice(0, 260));
+  check('S1 browse 态 hint 必须说清口径（含 首页/目录清单/全库/逐仓库 字样）', /首页|目录清单|全库|逐仓库|站点目录/.test(hint) || hint === '', hint.slice(0, 260));
 }
 
 // S1b：browse 态热缓存（目录已就绪）——total 报本地索引子集计数（~20000），hints 数组里说清「索引子集 vs 全库」
@@ -44,7 +44,7 @@ function check(name, ok, detail = '') {
   const hints = Array.isArray(r.hints) ? r.hints.join(' | ') : String(r.hint || '');
   const total = r.total;
   check('S1b browse 态热缓存 total 是本地索引子集计数（>10000，接近 2 万）', typeof total === 'number' && total > 10000, String(total));
-  check('S1b hints 说清「索引子集 vs 全库」（含 162 万 或 全库 或 索引字样）', /162 万|全库|索引|子集/.test(hints), hints.slice(0, 260));
+  check('S1b hints 说清口径（含 本机已取回 或 目录清单 或 全库 或 逐仓库 字样）', /本机已取回|目录清单|全库|逐仓库|站点目录/.test(hints), hints.slice(0, 260));
 }
 
 // S2：search 态撞窗口顶——hint 必须说清「这是可检索窗口」，不得暗示全库
@@ -57,32 +57,30 @@ function check(name, ok, detail = '') {
   const hint = String(r.hint || '');
   const total = r.total;
   check('S2 search 态 total 不得硬写成 20000', total !== 20000, String(total));
-  check('S2 撞窗口顶的 hint 必须说清是可检索窗口而非全库', /可检索|窗口|封顶|前 20000|前 2 万|只取到/.test(hint) || hint === '', hint.slice(0, 200));
+  check('S2 撞窗口顶的 hint 必须说清 200 条窗口 + 补取口径', /200 ?条|逐仓库|补取|本机目录/.test(hint) || hint === '', hint.slice(0, 200));
 }
 
-// S3：源码锁——hint 文本不再把 20K 写成全量目录，且 search 撞顶 hint 不再写「约 2 万条」
+// S3：源码锁——hint 不得把 2 万写成全库；「约 2 万条」每处必须搭配口径说明
 {
   check('S3 browse hint 不再写「全量目录（约 2 万条）」（冒充全库）', !/全量目录（约 2 万条）/.test(src), '');
-  // 0.5.234：所有 hint 里的「约 2 万条」必须搭配「索引子集/全库 162 万」字样，不得单独出现。
-  // 检查：每个出现「约 2 万条」的行，同一段（±80 字）内必须出现 162 万 或 全库 或 索引。
   const lines = src.split('\n');
   let ok = true;
   let offender = '';
   lines.forEach((line, i) => {
     if (!/约 2 万条/.test(line)) return;
     const ctx = lines.slice(Math.max(0, i - 2), Math.min(lines.length, i + 3)).join('\n');
-    if (!/162 万|全库|索引|子集/.test(ctx)) { ok = false; offender = line.slice(0, 120); }
+    if (!/全库|目录清单|站点目录|上游自报/.test(ctx)) { ok = false; offender = line.slice(0, 120); }
   });
-  check('S3 「约 2 万条」每处都必须搭配「索引子集/全库 162 万」字样', ok, offender);
-  check('S3 新 hint 带「索引」或「子集」字样（说清口径）', /索引|子集/.test(src), '');
+  check('S3 「约 2 万条」每处都必须搭配口径说明（全库/目录清单/站点目录/上游自报）', ok, offender);
+  check('S3 源码带「目录清单」或「逐仓库」字样（取全机制在场）', /目录清单|逐仓库/.test(src), '');
 }
 
-// S4：目录本身仍可取回（20K 行）——索引子集不是 bug，bug 是说谎
+// S4：目录本身仍可取回（20K 行）——取全机制（逐 repo 补取 + v1 扩窗）不得把目录取回能力弄丢
 {
   const dir = fs.mkdtempSync(path.join(safeTempDir(), 'dsh-skillsh-s4-'));
   const cache = makeCache(dir);
   const cat = await skillsShCatalog(cache);
-  check('S4 全量目录仍取回（>10000 行，索引子集保留）', Array.isArray(cat) && cat.length > 10000, String(cat && cat.length));
+  check('S4 全量目录仍取回（>10000 行）', Array.isArray(cat) && cat.length > 10000, String(cat && cat.length));
 }
 
 console.log('');

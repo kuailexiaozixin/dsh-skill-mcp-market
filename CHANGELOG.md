@@ -1,28 +1,11 @@
-# Changelog
-## 0.5.233+0.5.234 — 
-# 0.5.233 — skillsmp 403 / 429 诚实播报（把「取不到」和「取不全」都如实说清，不再甩 Python Traceback）
+## 0.5.236 — skills.sh 取全机制三路定型（0.5.235 提示语通俗化之后的取全硬令落地）
 
-- 缺陷形：0.5.232 只把关键词态迁到 v1，浏览态（无关键词、走 `extendSkillsMpCatalog`）仍打已整体 403 的旧端点 `https://skillsmp.com/api/skills`（真机 sk232/sk253 实锤：browser-UA / python-UA / no-UA / ref+json 四种头一律 Cloudflare 403，改头无解；而 v1 同机可用）；撞 403 时 `src/extra-sources.js` 的 `chain()` 会把 python 取数器的多行 Traceback 原样抛进面板（`python 取数失败：Traceback (most recent call last): ... urllib.error.HTTPError: HTTP Error 403`），面板归类层又只认 `HTTP 403` 泛化规则 ⇒ 用户看到的是「上游返回 HTTP 403」，不知道是「匿名浏览已关闭、需要 API key、带关键词仍可搜」。
-- 修法（`src/extra-sources.js` + `src/sources.js` 两处，纯诚实播报，不动取数逻辑）：
-  1. `chain()` 的 `catch (err)` 里、死游标自愈判定**之前**加 Cloudflare 403 分支：`if (/HTTP Error 403|Cloudflare|Just a moment/i.test(em)) { if (state.rows.length > 0) return { state, legacy: false, lastData, probed }; throw new Error('skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索'); }`（本地已有行就照旧服务、不为一次 403 把整源报废；一行都没有才抛人话）。
-  2. `searchSkillsMpV1` 的错误抛串扩成含 `resetAt` 的形：`skillsmp v1 搜索失败：DAILY_QUOTA_EXCEEDED（匿名每日配额已用完，00:00 UTC 重置；6220s 后可重试）`（否则用户不知道该等到什么时候）。
-  3. `src/sources.js` 的 `classifyFailure` 在泛化 `HTTP\s+(\d{3})` 规则**之前**加透传分支：`if (/对匿名|已关闭|API key|API密钥|配额|重置时刻/.test(msg)) return msg;`（源把话说全了，归类层原样转述；面板行截断仍由 `describeFailure` 的 80 字上限管）。
-- 面板级判据：冷缓存撞 403 ⇒ `sourceErrors` 里是「skillsmp：对匿名浏览已关闭（上游 Cloudflare 403）…」一句人话，不再出现 `Traceback` / `urllib.error`；本地已取回的目录照样服务（rows >= 本页所需时一次上游都不发、`hasMore` 仍为 true，不谎称取尽）。
-- TDD：`test/test-skillsmp-blocked-upstream.mjs`（T0 缓存键常量非空、T1 热缓存 403 不打上游、T2 本地 2 行不够一页照样服务不甩 Traceback、T3 冷缓存 403 诚实话术五条、T4 面板归类层透传四条、T5 v1 429 带 resetAt、T6 不把 403 说成「没有匹配」、T7 源码锁、T8 判据数 ≥18）；RED 15/20 → GREEN 20/0；挂链后 `SEG 109→110`。
-- 变异 `mut233.mjs` 五刀全抓（M1 403 正则失效、M2 本地行不服务、M3 resetAt 缺失、M4 透传分支被摘、M5 话术谎报「暂时不可用」），还原断言 `RESTORED_IDENTICAL=true`。
-- 姊妹件零回归：skillsmp-search 186/0、v1-search 23/0、pump 48/0、category-vocab 71/0、trusttools-resilience 26/0、ux-honesty 59/0、sort-server 45/0(3skip)、total-pages 48/0、unjudged-exports 118/0、index-runtime 26/0、rpc-surface 6/0、live-verify 114/0、suite-inventory 12/0。
-
-# 0.5.233+0.5.234 — 诚实播报收口（skillsmp 403/429 + skills.sh 总数口径）
-
-## 0.5.233 — skillsmp 403 / 429 诚实播报（把「取不到」和「取不全」都如实说清，不再甩 Python Traceback）
-
-- 缺陷形：0.5.232 只把关键词态迁到 v1，浏览态（无关键词、走 `extendSkillsMpCatalog`）仍打已整体 403 的旧端点 `https://skillsmp.com/api/skills`（真机 sk232/sk253 实锤：browser-UA / python-UA / no-UA / ref+json 四种头一律 Cloudflare 403，改头无解；而 v1 同机可用）；撞 403 时 `src/extra-sources.js` 的 `chain()` 会把 python 取数器的多行 Traceback 原样抛进面板（`python 取数失败：Traceback (most recent call last): ... urllib.error.HTTPError: HTTP Error 403`），面板归类层又只认 `HTTP 403` 泛化规则 ⇒ 用户看到的是「上游返回 HTTP 403」，不知道是「匿名浏览已关闭、需要 API key、带关键词仍可搜」。
-- 修法（`src/extra-sources.js` + `src/sources.js` 两处，纯诚实播报，不动取数逻辑）：
-  1. `chain()` 的 `catch (err)` 里、死游标自愈判定**之前**加 Cloudflare 403 分支：`if (/HTTP Error 403|Cloudflare|Just a moment/i.test(em)) { if (state.rows.length > 0) return { state, legacy: false, lastData, probed }; throw new Error('skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索'); }`（本地已有行就照旧服务、不为一次 403 把整源报废；一行都没有才抛人话）。
-  2. `searchSkillsMpV1` 的错误抛串扩成含 `resetAt` 的形：`skillsmp v1 搜索失败：DAILY_QUOTA_EXCEEDED（匿名每日配额已用完，50 次/日，<resetAt>（00:00 UTC）重置；6220s 后可重试）`（否则用户不知道该等到什么时候）。
-  3. `src/sources.js` 的 `classifyFailure` 在泛化 `HTTP\s+(\d{3})` 规则**之前**加透传分支：`if (/对匿名|已关闭|API key|API密钥|配额|重置时刻/.test(msg)) return msg;`（源把话说全了，归类层原样转述；面板行截断仍由 `describeFailure` 的 80 字上限管）。
-- 面板级判据：冷缓存撞 403 ⇒ `sourceErrors` 里是「skillsmp：对匿名浏览已关闭（上游 Cloudflare 403）…」一句人话，不再出现 `Traceback` / `urllib.error`；本地已取回的目录照样服务（rows >= 本页所需时一次上游都不发、`hasMore` 仍为 true，不谎称取尽）。
-- TDD：`test/test-skillsmp-blocked-upstream.mjs`（T0 缓存键常量非空、T1 热缓存 403 不打上游、T2 本地 2 行不够一页照样服务不甩 Traceback、T3 冷缓存 403 诚实话术五条、T4 面板归类层透传四条、T5 v1 429 带 resetAt、T6 不把 403 说成「没有匹配」、T7 源码锁、T8 判据数 ≥18）；RED 15/20 → GREEN 20/0；挂链后 `SEG 109→110`。
+- **逐 repo 全量取全（匿名）**：搜索撞 200 条硬顶时，对窗口内每个 owner/repo 再发 q=<关键词>&owner=<owner>&limit=200，把该仓库全部命中接在列表末尾（skillsShRepoBackfill，并发 4、总预算 30s）。
+- **官方 v1 API 扩窗通道（需 Vercel OIDC 凭据）**：src/skills-sh-v1.js 新增——SKILLS_SH_OIDC_TOKEN/SKILLS_SH_AUTH_HEADER 在场时，目录从 sitemap 的 2 万扩到官方 10 万行窗口（/api/v1/skills 真分页 hasMore，逐页 500 行翻完）。未认证静默退回匿名通道，不报错不谎报。
+- **total 字段口径**：只报本机已取回条数（目录清单 2 万或 v1 10 万），不得写上游自报全库数字（无本地证据 = 谎报）。hint 说清口径 + 扩窗途径。
+- **取全三路**：① sitemap 目录清单缓存 24h（匿名可取回全量）② 搜索撞顶逐 repo 补取 ③ OIDC v1 10 万扩窗。
+- **测试**：test-skillsh-full-retrieval.mjs（7 判据 R1–R7，挂链 SEG=112）+ test-skillsh-hint-plain.mjs（8 判据）+ test-skillsh-total-lie.mjs（9 判据，S1–S4 锚随 0.5.236 更新）。
+- **变异刀**：K3（hint 假承诺→RED）、K4b（browse total 写全库→RED）、K5（v1 端点锚删除→RED）；K1/K4 行为弱刀如实记录。
 
 ## 0.5.234 — skills.sh 总数口径：sitemap 只索引全库 1.23%，面板不得把 2 万条索引子集冒充全库
 
