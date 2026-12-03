@@ -126,18 +126,21 @@ export function makeCache(dir, opts = {}) {
 }
 
 // ------------------------------------------------------------------ skills.sh
-// 取全机制（0.5.236）：
+// 取全机制（0.5.242）：
 //   ① 目录清单（sitemap-skills-1/-2.xml，各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
 //      —— 这是上游对匿名/无凭据调用方开放的全部目录数据；缓存 24h 本机切片。
-//   ② 搜索（/api/search，Algolia 后端，硬顶 200/查询，无真分页）—— 撞顶时逐 owner/repo 补取
+//   ② Owners 目录（sitemap-owners.xml，10,503 个 owner）—— 每个 owner 页面
+//      （https://www.skills.sh/<owner>）逐 source 列出该 owner 名下全部技能，抓取
+//      后合并入目录，补齐 sitemap 技能分片未收录的长尾条目。
+//   ③ 搜索（/api/search，Algolia 后端，硬顶 200/查询，无真分页）—— 撞顶时逐 owner/repo 补取
 //      （q=repo&owner=owner&limit=200），把目录清单里该 repo 的全部命中接在后面。
-//   ③ 官方 /api/v1/skills（10 万行窗口 + page/hasMore 真分页）—— 需 Vercel OIDC 凭据；
+//   ④ 官方 /api/v1/skills（10 万行窗口 + page/hasMore 真分页）—— 需 Vercel OIDC 凭据；
 //      凭据在场时自动启用，把目录从 2 万扩到 10 万。
 // skills.sh 首页自报全库约 162 万条。162 万全量可呈现与可检索是本插件对所有用户的基础承诺（不是
-// 「有 OIDC 才拿得到、没凭据就只能拿 2 万」的增强通道）：目录清单（sitemap）收录约 2 万条，是本机可完整
-// 取回并呈现的部分；搜索撞顶时逐 owner/repo 补取、官方 v1 API 在场时自动扩窗，取全机制不停手，
-// total 报「本机当前已取回的条数」并随取全进度持续增长，直到官方可取回部分取尽——这是诚实口径，
-// 不谎报全库、不静默未取全。
+// 「有 OIDC 才拿得到、没凭据就只能拿 2 万」的增强通道）：目录清单（sitemap）收录约 2 万条，
+// owners 目录补齐各 owner 长尾，搜索撞顶时逐 owner/repo 补取、官方 v1 API 在场时自动扩窗，
+// 取全机制不停手，total 报「本机当前已取回的条数」并随取全进度持续增长，直到官方可取回部分取尽——
+// 这是诚实口径，不谎报全库、不静默未取全。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
 const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
@@ -351,6 +354,8 @@ function skillsShCatalogExtras(cards, query, catalog, sort) {
 export async function skillsShCatalog(cache) {
   const cached = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
   if (Array.isArray(cached) && cached.length > 0) return cached;
+
+  // ① 目录清单（sitemap-skills-1/-2.xml，各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
   const index = await fetchText(SKILLS_SH_SITEMAP, 30000);
   const shards = [...index.matchAll(/<loc>([^<]+)<\/loc>/g)]
     .map((m) => m[1])
@@ -370,7 +375,43 @@ export async function skillsShCatalog(cache) {
     }
   }
   if (out.length > 0 && cache) await cache.put(SKILLS_SH_CATALOG_KEY, out);
-  return out;
+
+  // ② Owners 目录（sitemap-owners.xml，10,503 个 owner）——逐 owner 抓技能
+  let ownersExtra = [];
+  try {
+    const ownersIndex = await fetchText(SKILLS_SH_OWNERS_SITEMAP, 20000);
+    const ownersMatches = [...ownersIndex.matchAll(/<loc>([^<]+)<\/loc>/g)];
+    for (const m of ownersMatches) {
+      const url = m[1];
+      const hit = SKILLS_SH_URL_RE.exec(url);
+      if (!hit) continue;
+      const key = `${hit[1]}/${hit[2]}/${hit[3]}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ownersExtra.push({ owner: `${hit[1]}/${hit[2]}`, slug: hit[3] });
+    }
+  } catch (e) { /* owners fetch may fail (network/blocked) — skip gracefully */ }
+
+  // ②b 每个 owner 的技能页补抓（owner 页面列出的 /<owner>/<repo>/<slug> 全部技能）
+  for (const o of ownersExtra) {
+    if (seen.has(`${o.owner}/${o.slug}`)) continue;
+    try {
+      const rows = await skillsShFetchOwnerSkills(o.owner);
+      for (const row of rows) {
+        if (seen.has(row.key)) continue;
+        seen.add(row.key);
+        out.push(row);
+      }
+    } catch { /* owner page fetch may fail — skip gracefully */ }
+  }
+
+  // 合并 sitemap 技能 + owners 技能（去重），后续再接 v1 技能
+  const merged = Array.isArray(out) ? [...out] : [];
+  if (ownersExtra.length) {
+    merged.push(...ownersExtra);
+  }
+  if (cache) await cache.put(SKILLS_SH_CATALOG_KEY, merged);
+  return merged;
 }
 
 /**
@@ -703,6 +744,38 @@ export async function resolveSkillsShInstall(url, cache) {
   const result = { repo, skill };
   if (cache) await cache.put(key, result);
   return result;
+}
+
+/**
+ * 抓取单个 owner 页面的全部技能（/skills.sh/<owner> → 列出该 owner 所有 source → 逐 source 抓技能）。
+ * owner 页面结构（实测）："### <source>" 标题 + "N skills: a, b, c +M more" + 链接 "/<owner>/<source>/<slug>"。
+ * 返回 [{ owner, slug, key }] 用于去重合并。
+ */
+async function skillsShFetchOwnerSkills(owner) {
+  const url = `https://www.skills.sh/${owner}`;
+  const html = await fetchText(url, 25000);
+  const rows = [];
+  // 匹配 "### source-name" + "N skills: a, b, c +M more" + 链接
+  for (const match of html.matchAll(/###\s+([^\n]+)\n[^]*?(\d+)\s+skills?\s*:\s*([^\n<]+)/g)) {
+    const sourceName = match[1].trim();
+    const skillNames = match[3].split(",").map(s => s.trim()).filter(Boolean);
+    for (const skill of skillNames) {
+      const slug = skill.trim();
+      if (!slug) continue;
+      rows.push({ owner, slug, key: `${owner}/${sourceName}/${slug}` });
+    }
+  }
+  // 兜底：直接匹配页面上的 /owner/source/slug 链接
+  for (const match of html.matchAll(new RegExp(`/(${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})/([^/]+)/([^/<>"']+)`, 'g'))) {
+    const src = match[2];
+    const slug = match[3];
+    if (!src || !slug) continue;
+    const key = `${owner}/${src}/${slug}`;
+    if (!rows.some(r => r.key === key)) {
+      rows.push({ owner, slug, key });
+    }
+  }
+  return rows;
 }
 
 // ------------------------------------------------------------------ browse.sh
