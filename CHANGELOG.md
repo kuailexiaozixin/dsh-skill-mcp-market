@@ -1,3 +1,21 @@
+## 0.5.246 — 取全面审计收口：8 源取全机制完备性锁定 + 「未取全」提示语只在 tail 收口口径
+
+**一句话**：新增 `test-full-retrieval-audit.mjs`（8 判据 A1–A8），把 8 源（skills.sh / clawhub / trusttools / lobehub / skillsmp / modelscope / skillhub / github）的取全机制逐一锁死——每源至少一个 done 口径（后台泵 / 全量枚举 / 逐页补取 / 游标尽头 / CLI 重试 / bundle 重试），且「未取全」提示语只允许出现在 panel-tail 锁定的 2 处 tail 收口口径（sources.js:2097 与 :2113），其他位置出现即违规。
+
+**TDD 判据（test-full-retrieval-audit.mjs，8 判据全绿）**：
+- A1 skills.sh：`sitemap-owners` 枚举底数（10,503 owner）+ `SKILLS_SH_OWNER_CONCURRENCY=8` 并发 + `skillsh:owner:` per-owner 缓存 key。
+- A2 clawhub：`extendClawHubCatalog` 后台泵 + `done`（游标尽头）口径 + `warmClawHubCatalog` 预热预算（注释明确「预热上限非目录上限」）。
+- A3 trusttools：`pumpTrustTools` / `TT_PUMP_PAGES_PER_ROUND` 逐页重打泵。
+- A4 lobehub：`searchLobeHubSkills` + `LOBEHUB_ATTEMPTS=3` CLI 重试（400ms 退避）。
+- A5 skillsmp：`skillsmp.com/api/v1` 端点 + `SKILLSMP_PUMP_ROUNDS` 后台泵 + `DAILY_QUOTA_EXCEEDED`/`429`/`retryAfter` 诚实 429/403 口径。
+- A6 modelscope：`pumpModelScopeCatalog` / `MS_PUMP_MAX_PAGES_PER_ROUND` 后台泵 + `MS_SPLIT_MAX_DEPTH` 词表分裂。
+- A7 skillhub：`skillhub.js` 的 `SKILLHUB_ATTEMPTS=4` + `fetchWithRetry` 指数退避重试。
+- A8 机制完备 + 违规检测：8 源机制关键字全在；`未取全` 提示语只允许在 panel-tail 锁定的 `sources.js:2097`（「「其他」分类未取全：还有 N 个分类没取到」）与 `sources.js:2113`（「「其他」分类未取全」+ caliber）两处，其他位置出现即红。
+
+**收口**：挂 120 段门（`test:chain` 119→120，audit 段插在 unjudged 前）；`package.json` version→0.5.246；`segs` 字段不在 package.json（无此键，链长以 test:chain 的 `&&` 段数为准）。
+
+**教训**：A8 初版全禁「未取全」字样 → 误触 panel-tail 锁定的 tail 收口 hint（:2097/:2113）+ harvest Q4 的「未取全」断言 → 改判据为「机制完备 + 违规检测」（白名单 2 处 tail 口径，其他位置即违规），而非全禁。改 hint 文案前先查 panel-tail/harvest 硬锁，勿凭直觉改。
+
 ## 0.5.245 — skills.sh owner 枚举取全瓶颈：串行改并发 + per-owner 缓存 + 进度落盘
 
 **背景**：`skillsShCatalog` 旧实现对 `sitemap-owners.xml` 枚举出的 10,503 个 owner **串行**逐个抓技能页，冷启动 ≈ 72h 不可行，且中途崩溃需从头再来。
