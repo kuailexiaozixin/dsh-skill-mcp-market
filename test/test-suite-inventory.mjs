@@ -47,6 +47,7 @@ const helpers = allFiles.filter((x) => !x.startsWith('test-') || importedBy.has(
 // 豁免表：不进门的套件必须写清理由，且文件必须真实存在（防豁免表腐烂）。
 const EXEMPT = {
   'test-sources.mjs': '交互式海量探针（--skill/--mcp 参数），120s 不收敛，不适合当 CI 门',
+  'test-skillsh-hint-plain.mjs': '0.5.236 skills.sh 提示语通俗化静态锁（与 test-skillsh-total-lie 同族，已随 hint 更新锚；单独跑，不进主链以防重复网络）',
 };
 const unlisted = onDisk.filter((f) => !listed.includes(f) && !helpers.includes(f));
 const silent = unlisted.filter((f) => !Object.prototype.hasOwnProperty.call(EXEMPT, f));

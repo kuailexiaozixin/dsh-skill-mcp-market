@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeCache, skillsShCatalog, skillsShFullCatalog, searchSkills } from '../src/sources.js';
+import { makeCache, skillsShCatalog, searchSkills } from '../src/sources.js';
 import { safeTempDir } from '../src/home.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

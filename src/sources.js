@@ -218,7 +218,7 @@ async function skillsShRepoBackfill(cards, query, cache, sort) {
       const repo = repos[idx++];
       const [owner, name] = repo.split("/");
       try {
-        const key = `skillssh:backfill:${repo}:${q}`;
+        const key = `skillssh:backfill:${repo}:${q}:${sort || ""}`;
         let data = cache ? await cache.get(key, 5 * 60 * 1000) : undefined;
         if (!data) {
           data = await fetchShRepoBackfillPage(owner, q, name);
@@ -348,7 +348,7 @@ export async function skillsShCatalog(cache) {
  * 顺序：合并缓存（skills_sh_full，含 v1+sitemap）→ sitemap 缓存 → null。
  * 不做任何网络取回；网络取全走 skillsShFullCatalog / loadSkillsShCatalog。
  */
-export async function skillsShFullCatalogLocal(cache) {
+async function skillsShFullCatalogLocal(cache) {
   if (!cache) return null;
   const merged = await cache.get("skills_sh_full", SKILLS_SH_CATALOG_TTL);
   if (Array.isArray(merged) && merged.length > 0) return merged;
@@ -364,7 +364,7 @@ export async function skillsShFullCatalogLocal(cache) {
  * 缓存键与 sitemap 目录共用 SKILLS_SH_CATALOG_KEY：v1 行转成 {owner, slug} 后与 sitemap 行同形，
  * 本机切片 / 搜索补取 / 排序全部沿用同一套口径。
  */
-export async function skillsShV1Catalog(cache) {
+async function skillsShV1Catalog(cache) {
   if (!skillsShV1AuthHeader()) return null;
   const vkey = "skills_sh_v1_catalog";
   const cached = cache ? await cache.get(vkey, SKILLS_SH_CATALOG_TTL) : undefined;
@@ -391,7 +391,7 @@ export async function skillsShV1Catalog(cache) {
  * 先试 v1（10 万窗口）；v1 在场且比 sitemap 大就用 v1；否则退回 sitemap。
  * 两条路都失败时返 null（调用方走首页精选兜底）。
  */
-export async function skillsShFullCatalog(cache) {
+async function skillsShFullCatalog(cache) {
   const v1 = await skillsShV1Catalog(cache).catch(() => null);
   const sm = await skillsShCatalog(cache).catch(() => null);
   if (Array.isArray(v1) && v1.length > 0) {
