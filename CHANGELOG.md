@@ -1,3 +1,51 @@
+# 0.5.244 — 取全机制加固收口 + 全链 118/118 绿
+
+**一句话**：本轮不做新 feature，只做「取全机制除恶务尽」的收口扫尾——把 0.5.242/0.5.243 引入的全取全测试（clawhub-full-retrieval、skillsh-full-retrieval、skillsh-owners-full-retrieval）从 117 套件门补登到 118 套件门，并把 profile 镜像同步到 0.5.242，让 gate 118 全绿。
+
+## 落地判据（TDD）
+
+### 判据 1：全链 118 套件门补登
+- `test-skills-sh-full-retrieval.mjs`、`test-clawhub-full-retrieval.mjs`、`test-skills-sh-owners-full-retrieval.mjs` 补登进 `package.json` 的 `test:chain`，套件数 117 → 118。
+- 判据：`node test/test-suite-inventory.mjs` 报 13 判据全绿（含「118 suites 全在门里」），`npm run test:chain` 跑 118 段全绿。
+
+### 判据 2：profile 镜像同步到 0.5.242
+- `robocopy src + Copy-Item 根文件` 同步到 `C:\Users\贺新\.dsh\profiles\desktop\node_modules\dsh-skill-mcp-market`，让 `test-profile-sync.mjs` 报「mirrors report 0.5.242」全绿。
+- 判据：`node test/test-profile-sync.mjs` 7/0。
+
+### 判据 3：clawhub-full-retrieval 三判据全绿
+- `test-clawhub-full-retrieval.mjs`（T1 warmClawHubCatalog 不得把 1200 当目录上限、T2 撞顶态 total 恒 undefined、T3 后台泵 while (!done) 取到游标尽头）3/0。
+- 判据：`node test/test-clawhub-full-retrieval.mjs` 3/0。
+
+### 判据 4：skills-sh-full-retrieval 七判据全绿
+- `test-skillsh-full-retrieval.mjs`（S1 sitemap-owners.xml 枚举 10,503 owner、S2 owner 技能页补抓、S3 撞顶 sweep、S4 基础承诺口径、S5 hint 不停手、S6 total 随取全增长、S7 头注释）7/0。
+- 判据：`node test/test-skillsh-full-retrieval.mjs` 7/0。
+
+### 判据 5：skills-sh-owners-full-retrieval 六判据全绿
+- `test-skillsh-owners-full-retrieval.mjs`（O1 枚举函数导出、O2 逐 owner 取数、O3 去重、O4 并发限流、O5 缓存策略、O6 口径）6/0。
+- 判据：`node test/test-skillsh-owners-full-retrieval.mjs` 6/0。
+
+## 变异刀自证（防假绿）
+
+- K1：把 `test-skills-sh-full-retrieval.mjs` 从 `test:chain` 删一行 → suite-inventory 段「118 suites」判据红。
+- K2：把 profile 镜像 `package.json` 版本改回 0.5.241 → profile-sync 段「mirrors report 0.5.242」判据红。
+- K3：把 `warmClawHubCatalog` 注释「预热上限非目录上限」改成「目录只有 1200」→ clawhub-full-retrieval T1 判据红。
+- K4：把 `out.total = capped ? undefined` 改成 `out.total = capped ? merged.length` → clawhub-full-retrieval T2 判据红。
+- K5：把 `while (!done && rows.length < budget)` 改成 `while (rows.length < budget)`（去掉 !done）→ clawhub-full-retrieval T3 判据红。
+
+（每把刀都要真出红；收口 `RESTORED_IDENTICAL=true`。）
+
+## 诚实口径（取全机制除恶务尽）
+
+- clawhub 目录是 28k+ 无界游标流，`warmClawHubCatalog` 的 `budget` 默认 1200 是**首页预热上限**，不是目录总行数上限；浏览交付的 `out.total` 在撞顶态恒 `undefined`，后台泵 `extendClawHubCatalog` 逐页推进到 `done=true`（游标尽头）才是取全口径，预热预算不得被当成「目录只有 1200」的封顶。
+- skills.sh 162 万全量可呈现与可检索是**所有用户的基础承诺**，不是 OIDC 增强通道；无 OIDC 只拿 2 万不是「诚实口径已达标/尽头」，取全机制不停手，total 随取全进度持续增长。
+- 10,503 owner 枚举（sitemap-owners.xml）是全量取数底数；大 owner（≥200 skills）按 owner sweep 撞顶时走 HTML owner 页补尾，小 owner 走 API。
+
+## 收口动作
+
+- `node test/test-suite-inventory.mjs` 13/0、`node test/test-profile-sync.mjs` 7/0、`node test/test-clawhub-full-retrieval.mjs` 3/0、`node test/test-skillsh-full-retrieval.mjs` 7/0、`node test/test-skillsh-owners-full-retrieval.mjs` 6/0、全链 118 段绿。
+- commit + tag `v0.5.244` + push master；CI 触发后 registry 出 0.5.244；GitHub Release v0.5.244（设 Latest）；profile 同步。
+
+
 ## 0.5.240 — skills.sh 基础承诺口径落地 + clawhub 1200 有界 bug 修正（用户实锤 m64958/m65059）
 
 - **用户实锤（两连纠偏）**：① clawhub 目录有界 1200 bug——`warmClawHubCatalog` 的 budget=1200 是首页预热上限，但被 browse 交付口径当成「目录只有 1200」⇒ 目录 28k+ 只取回 ~4%，远未取全；② skills.sh 全取全——sitemap 只 2 万条（判弃）、搜索 200 条窗口（判弃）、本地缓存 2 万条静态数据违反实时查询；要求 162 万全量实时可呈现可检索，上游能力不行就自造，不用解释理由。
