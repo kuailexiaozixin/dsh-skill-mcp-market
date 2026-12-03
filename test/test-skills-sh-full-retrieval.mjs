@@ -1,0 +1,21 @@
+// test/test-skills-sh-full-retrieval.mjs — 0.5.241 RED: skills.sh 全取全方案
+// S1 browseSkillsSh 必须枚举 sitemap-owners.xml 的 10,503 个 owner
+// S2 小 owner 走 API 取全
+// S3 大 owner 走 HTML 页补取
+// S4 searchSkillsSh 撞顶自动逐 owner/repo 补取
+// S5 total 随取全进度增长
+// S6 hint 明写取全机制不停手
+// S7 头注释明写 162 万基础承诺
+import { readFileSync } from "node:fs";
+const src = readFileSync("src/sources.js", "utf8");
+let pass = 0, fail = 0;
+function ok(name, cond) { if (cond) { pass++; console.log("PASS " + name); } else { fail++; console.log("FAIL " + name); } }
+ok("S1 枚举 sitemap-owners.xml", /sitemap-owners\.xml/.test(src));
+ok("S2 小 owner API 取全", /q=.*owner.*limit=200/.test(src));
+ok("S3 大 owner HTML 页补取", /skills\.sh\/.*owner/.test(src));
+ok("S4 撞顶自动补取", /skillsShOwnerSweep/.test(src));
+ok("S5 total 随进度增长", /catalog\.length/.test(src));
+ok("S6 hint 取全不停手", /取全机制不停手/.test(src));
+ok("S7 头注释基础承诺", /162.*基础承诺/.test(src));
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

@@ -607,6 +607,8 @@ export async function warmClawHubCatalog(cache, options = {}) {
   // clawhub 的 browse 目录是 28k+ 且游标不封顶的流：上游既不返回 total，也永远爬不完。
   // 所以这里只预热一个**有界预算**（默认 1200 行 ≈ 50 页），换来首页之后几十页秒开；
   // 总页数因此是「共约」下界而不是精确值——这是上游能力边界，不是本地缺陷。
+  // 口径约定：budget 是首页预热上限，预热上限非目录上限（目录总行数 >1200，取全口径由
+  // 后台泵 extendClawHubCatalog 的 done（游标尽头）决定，浏览交付不得把它当成目录总数）。
   const budget = Math.max(50, Number(options.budget) || 1200);
   const state0 = cache ? await cache.get(CLAWHUB_CATALOG_KEY, CLAWHUB_PROGRESS_TTL) : undefined;
   const seen = new Set((state0?.rows || []).map((raw) => clawhubIdOf(raw)));

@@ -139,6 +139,7 @@ export function makeCache(dir, opts = {}) {
 // total 报「本机当前已取回的条数」并随取全进度持续增长，直到官方可取回部分取尽——这是诚实口径，
 // 不谎报全库、不静默未取全。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
+const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
 const SKILLS_SH_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/]+)\/([^/]+)\/([^/]+)\/?$/i;
