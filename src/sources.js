@@ -125,8 +125,8 @@ export function makeCache(dir, opts = {}) {
 }
 
 // ------------------------------------------------------------------ skills.sh
-// 首页只挂了约 48 条精选；真正的目录在 sitemap（sitemap-skills-1/-2.xml，合计约 2 万条）。
-// 把整份目录缓存一天、再本地切片，「加载更多」才可能翻到第 49 条之后的技能。
+// 首页只挂了约 48 条精选；sitemap（sitemap-skills-1/-2.xml）索引了其中约 2 万条（上游全库约 162 万条，
+// 索引仅 1.23%）。把整份索引目录缓存一天、再本地切片，「加载更多」才可能翻到第 49 条之后的技能。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
@@ -307,7 +307,7 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   let hint;
   if (!catalog) {
     catalog = await skillsShHighlights(cache);
-    hint = "skills.sh 全量目录（约 2 万条）正在后台载入，首次约需 1 分钟；现在先显示首页推荐，稍后再点「加载更多」即可翻到更多";
+    hint = "skills.sh 首页推荐正在显示；完整目录（2 万条索引，上游共约 162 万条，索引尚未取全）正在后台载入，首次约需 1 分钟，稍后再点「加载更多」即可翻到更多";
   }
   const needle = String(query || "").trim().toLowerCase();
   const matched = needle
@@ -317,6 +317,14 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   // 导致同一次会话里后续调用拿到已被重排的目录（实测：sort 改变了默认顺序）。
   const ordered = sortSkillsShRows(matched.slice(), sort);
   const items = pageSlice(ordered, p, size).map(skillsShCard);
+  // 0.5.234：面板总数不得把「sitemap 索引子集」冒充「上游全库」。上游实际约 162 万条
+  // （skills.sh 首页逐字 1,625,107），sitemap 只索引了其中 2 万条（1.23%）。
+  // 本地切片能报的「总数」只能是这份索引子集的计数，不得写成全库数字。
+  const total = ordered.length;
+  if (catalog && Array.isArray(catalog) && catalog.length > 1000) {
+    // 热缓存路径：目录已就绪，hint 说清「这是索引子集、不是全库」，避免面板误读。
+    hint = "skills.sh 当前显示的是 sitemap 索引子集（约 2 万条，上游全库约 162 万条，索引尚未取全）；搜索态走 Algolia 可检索窗口，翻到窗口顶后接本地目录补齐";
+  }
   // 首页/sitemap 都不带描述：先读 SKILL.md 头，落空的再读 skills.sh 详情页的 meta。
   // 整段有总时间预算，超时就先发卡片（描述退回通用文案），面板不会为此转圈。
   await withDeadline(
@@ -338,7 +346,12 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
     DESCRIPTION_BUDGET_MS,
   );
   fillMissingDescriptions(items);
-  return { source: "skills.sh", items, total: matched.length, totalPages: Math.max(1, Math.ceil(matched.length / size)), hasMore: p * size < matched.length, hint };
+  // 0.5.234：total/totalPages 只报 sitemap 索引子集（约 2 万条），不得写成上游全库（约 162 万条）。
+  // 面板「共 N 个」若报 20000，用户会以为全库只有 2 万；报 162 万又没有任何本地证据支撑。
+  // 诚实做法：报本地切片的计数，并在 hint 里把「索引子集 vs 全库」说清。
+  const subIndexTotal = ordered.length;
+  const subIndexPages = Math.max(1, Math.ceil(subIndexTotal / size));
+  return { source: "skills.sh", items, total: subIndexTotal, totalPages: subIndexPages, hasMore: p * size < subIndexTotal, hint };
 }
 
 /** skills.sh exposes a real JSON search API (Algolia-backed). */
@@ -439,7 +452,7 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
           " 条接在后面；到这里两条路都取完了。上游总共有多少条命中，它自己不报"
         : catalogLoading
           ? "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
-            " 条；全量目录（约 2 万条）正在后台载入，载入完成后同样的词能多翻出一些"
+            " 条；sitemap 索引子集（约 2 万条，上游全库约 162 万条）正在后台载入，载入完成后同样的词能多翻出一些"
           : "skills.sh 这一轮上游只给前 " + SKILLS_SH_WINDOW_CAP +
             " 条；已连同全量目录核过，这个名字里带该词的条目都在这儿了。上游总共有多少条命中，它自己不报";
     }
@@ -1067,6 +1080,14 @@ const onelineFailure = (text) => String(text == null ? "" : text)
 const classifyFailure = (errorText) => {
   const msg = onelineFailure(errorText);
   if (/响应超时/.test(msg)) return msg.replace(/^来源/, "");
+  // 0.5.233：源把一句完整的人话写全了（「skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）」
+  // 「匿名每日配额已用完，00:00 UTC 重置」这类），归类层必须原样转述，否则下面那条泛化
+  // HTTP 规则会把整句换成「上游返回 HTTP 403（该来源拒绝或找不到这次请求）」—— 用户看到
+  // 的是「拒绝」，而不是「匿名浏览已关闭、需要 API key、带关键词仍可搜」。判定靠源句里
+  // 的标志性词（对匿名/已关闭/API key/配额/重置时刻），这些词只会在诚实播报句里出现。
+  if (/对匿名|已关闭|API key|API密钥|配额|重置时刻/.test(msg)) {
+    return msg.length > FAILURE_LINE_CAP ? msg.slice(0, FAILURE_LINE_CAP - 1) + "…" : msg;
+  }
   const http = msg.match(/HTTP\s+(\d{3})/i);
   if (http) return "上游返回 HTTP " + http[1] + "（该来源拒绝或找不到这次请求）";
   if (/取数脚本|Traceback|urlopen|urllib/.test(msg)) return "该来源的取数脚本异常，未取到数据";

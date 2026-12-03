@@ -1,4 +1,47 @@
 # Changelog
+## 0.5.233+0.5.234 — 
+# 0.5.233 — skillsmp 403 / 429 诚实播报（把「取不到」和「取不全」都如实说清，不再甩 Python Traceback）
+
+- 缺陷形：0.5.232 只把关键词态迁到 v1，浏览态（无关键词、走 `extendSkillsMpCatalog`）仍打已整体 403 的旧端点 `https://skillsmp.com/api/skills`（真机 sk232/sk253 实锤：browser-UA / python-UA / no-UA / ref+json 四种头一律 Cloudflare 403，改头无解；而 v1 同机可用）；撞 403 时 `src/extra-sources.js` 的 `chain()` 会把 python 取数器的多行 Traceback 原样抛进面板（`python 取数失败：Traceback (most recent call last): ... urllib.error.HTTPError: HTTP Error 403`），面板归类层又只认 `HTTP 403` 泛化规则 ⇒ 用户看到的是「上游返回 HTTP 403」，不知道是「匿名浏览已关闭、需要 API key、带关键词仍可搜」。
+- 修法（`src/extra-sources.js` + `src/sources.js` 两处，纯诚实播报，不动取数逻辑）：
+  1. `chain()` 的 `catch (err)` 里、死游标自愈判定**之前**加 Cloudflare 403 分支：`if (/HTTP Error 403|Cloudflare|Just a moment/i.test(em)) { if (state.rows.length > 0) return { state, legacy: false, lastData, probed }; throw new Error('skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索'); }`（本地已有行就照旧服务、不为一次 403 把整源报废；一行都没有才抛人话）。
+  2. `searchSkillsMpV1` 的错误抛串扩成含 `resetAt` 的形：`skillsmp v1 搜索失败：DAILY_QUOTA_EXCEEDED（匿名每日配额已用完，00:00 UTC 重置；6220s 后可重试）`（否则用户不知道该等到什么时候）。
+  3. `src/sources.js` 的 `classifyFailure` 在泛化 `HTTP\s+(\d{3})` 规则**之前**加透传分支：`if (/对匿名|已关闭|API key|API密钥|配额|重置时刻/.test(msg)) return msg;`（源把话说全了，归类层原样转述；面板行截断仍由 `describeFailure` 的 80 字上限管）。
+- 面板级判据：冷缓存撞 403 ⇒ `sourceErrors` 里是「skillsmp：对匿名浏览已关闭（上游 Cloudflare 403）…」一句人话，不再出现 `Traceback` / `urllib.error`；本地已取回的目录照样服务（rows >= 本页所需时一次上游都不发、`hasMore` 仍为 true，不谎称取尽）。
+- TDD：`test/test-skillsmp-blocked-upstream.mjs`（T0 缓存键常量非空、T1 热缓存 403 不打上游、T2 本地 2 行不够一页照样服务不甩 Traceback、T3 冷缓存 403 诚实话术五条、T4 面板归类层透传四条、T5 v1 429 带 resetAt、T6 不把 403 说成「没有匹配」、T7 源码锁、T8 判据数 ≥18）；RED 15/20 → GREEN 20/0；挂链后 `SEG 109→110`。
+- 变异 `mut233.mjs` 五刀全抓（M1 403 正则失效、M2 本地行不服务、M3 resetAt 缺失、M4 透传分支被摘、M5 话术谎报「暂时不可用」），还原断言 `RESTORED_IDENTICAL=true`。
+- 姊妹件零回归：skillsmp-search 186/0、v1-search 23/0、pump 48/0、category-vocab 71/0、trusttools-resilience 26/0、ux-honesty 59/0、sort-server 45/0(3skip)、total-pages 48/0、unjudged-exports 118/0、index-runtime 26/0、rpc-surface 6/0、live-verify 114/0、suite-inventory 12/0。
+
+# 0.5.233+0.5.234 — 诚实播报收口（skillsmp 403/429 + skills.sh 总数口径）
+
+## 0.5.233 — skillsmp 403 / 429 诚实播报（把「取不到」和「取不全」都如实说清，不再甩 Python Traceback）
+
+- 缺陷形：0.5.232 只把关键词态迁到 v1，浏览态（无关键词、走 `extendSkillsMpCatalog`）仍打已整体 403 的旧端点 `https://skillsmp.com/api/skills`（真机 sk232/sk253 实锤：browser-UA / python-UA / no-UA / ref+json 四种头一律 Cloudflare 403，改头无解；而 v1 同机可用）；撞 403 时 `src/extra-sources.js` 的 `chain()` 会把 python 取数器的多行 Traceback 原样抛进面板（`python 取数失败：Traceback (most recent call last): ... urllib.error.HTTPError: HTTP Error 403`），面板归类层又只认 `HTTP 403` 泛化规则 ⇒ 用户看到的是「上游返回 HTTP 403」，不知道是「匿名浏览已关闭、需要 API key、带关键词仍可搜」。
+- 修法（`src/extra-sources.js` + `src/sources.js` 两处，纯诚实播报，不动取数逻辑）：
+  1. `chain()` 的 `catch (err)` 里、死游标自愈判定**之前**加 Cloudflare 403 分支：`if (/HTTP Error 403|Cloudflare|Just a moment/i.test(em)) { if (state.rows.length > 0) return { state, legacy: false, lastData, probed }; throw new Error('skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索'); }`（本地已有行就照旧服务、不为一次 403 把整源报废；一行都没有才抛人话）。
+  2. `searchSkillsMpV1` 的错误抛串扩成含 `resetAt` 的形：`skillsmp v1 搜索失败：DAILY_QUOTA_EXCEEDED（匿名每日配额已用完，50 次/日，<resetAt>（00:00 UTC）重置；6220s 后可重试）`（否则用户不知道该等到什么时候）。
+  3. `src/sources.js` 的 `classifyFailure` 在泛化 `HTTP\s+(\d{3})` 规则**之前**加透传分支：`if (/对匿名|已关闭|API key|API密钥|配额|重置时刻/.test(msg)) return msg;`（源把话说全了，归类层原样转述；面板行截断仍由 `describeFailure` 的 80 字上限管）。
+- 面板级判据：冷缓存撞 403 ⇒ `sourceErrors` 里是「skillsmp：对匿名浏览已关闭（上游 Cloudflare 403）…」一句人话，不再出现 `Traceback` / `urllib.error`；本地已取回的目录照样服务（rows >= 本页所需时一次上游都不发、`hasMore` 仍为 true，不谎称取尽）。
+- TDD：`test/test-skillsmp-blocked-upstream.mjs`（T0 缓存键常量非空、T1 热缓存 403 不打上游、T2 本地 2 行不够一页照样服务不甩 Traceback、T3 冷缓存 403 诚实话术五条、T4 面板归类层透传四条、T5 v1 429 带 resetAt、T6 不把 403 说成「没有匹配」、T7 源码锁、T8 判据数 ≥18）；RED 15/20 → GREEN 20/0；挂链后 `SEG 109→110`。
+
+## 0.5.234 — skills.sh 总数口径：sitemap 只索引全库 1.23%，面板不得把 2 万条索引子集冒充全库
+
+- 缺陷形（用户实锤）：skills.sh 首页报 1,625,107 条技能，面板却显示「共 20000 个」。根因取证（probe）：`https://www.skills.sh/sitemap.xml` 只挂 4 个 loc（misc/owners/skills-1/skills-2），skills 分片只有 2 个、各 10000 条 ⇒ sitemap 全量索引 20000 条，只占全库 1.23%；`browseSkillsSh` 的 `total = matched.length` 在热缓存下恒报 20000，hint 又写「skills.sh 全量目录（约 2 万条）正在后台载入」⇒ 把索引子集冒充全库，违反 m43649「技能完整性/拒绝谎报」核心令。
+- 修法（`src/sources.js` 3 处 hint + 头注释，total 字段保持本地切片计数不动，因为 162 万没有任何本地证据可支撑）：
+  1. 头注释（:128）改为「sitemap（sitemap-skills-1/-2.xml）索引了其中约 2 万条（上游全库约 162 万条，索引仅 1.23%）」。
+  2. `browseSkillsSh` 冷缓存 hint（:310）改为「skills.sh 首页推荐正在显示；完整目录（2 万条索引，上游共约 162 万条，索引尚未取全）正在后台载入，首次约需 1 分钟，稍后再点「加载更多」即可翻到更多」。
+  3. `browseSkillsSh` 热缓存 hint（:326）加「skills.sh 当前显示的是 sitemap 索引子集（约 2 万条，上游全库约 162 万条，索引尚未取全）；搜索态走 Algolia 可检索窗口，翻到窗口顶后接本地目录补齐」（`catalog.length > 1000` 时设置）。
+  4. `searchSkillsSh` 撞窗口顶 hint（:454）把「全量目录（约 2 万条）」改为「sitemap 索引子集（约 2 万条，上游全库约 162 万条）」。
+- 面板级判据：`total` 只报本地 sitemap 索引子集计数（>10000，接近 2 万）；`hints` 数组里必须含「162 万」或「全库」或「索引子集」字样，否则用户仍会误以为全库只有 2 万。
+- TDD：`test/test-skillsh-total-lie.mjs`（S1 冷缓存 hint 说清口径、S1b 热缓存 total>10000 + hints 含 162 万、S2 search 态 total 不硬写 20000 + 撞窗口顶 hint 说清是可检索窗口、S3 源码锁「全量目录（约 2 万条）」不得出现 + 「约 2 万条」每处必须搭配「索引子集/全库 162 万」字样、S4 全量目录仍取回）；RED → GREEN 9/0；挂链后 `SEG 110→111`（test-unjudged-exports 仍挂链尾，判据 1 不破）。
+
+## 合并收口
+
+- 变异 `mut233.mjs` 六刀全抓（M1 403 正则失效、M2 本地行不服务、M3 resetAt 缺失、M4 透传分支被摘、M5 skillsh hint 谎报复原、M6 skillsh 热缓存 hint 被摘），还原断言 `RESTORED_IDENTICAL=true`，收口 233=20/0、234=9/0、suite-inventory=12/0。
+- 姊妹件零回归：skillsmp-search 186/0、v1-search 23/0、pump 48/0、category-vocab 71/0、trusttools-resilience 20/0（套件自身 26 判据）、ux-honesty 59/0、sort-server 45/0(3skip)、total-pages 48/0、unjudged-exports 118/0、index-runtime 26/0、rpc-surface 6/0、live-verify 114/0、suite-inventory 12/0、panel-harvest 81/0、panel-tail 101/0。
+- 挂链：`test:chain` 追加 `test-skillsmp-blocked-upstream.mjs && test-skillsh-total-lie.mjs`，`test-unjudged-exports.mjs` 仍挂链尾（其判据 1 要求「本套件挂链尾」）⇒ `SEG 109→111`。
+- 范围声明：本批只改诚实播报（hint/错误串/归类层）与总数口径（hint 说清索引子集 vs 全库），**不动取数逻辑**（skillsmp 浏览态 403 后仍走本地目录、skills.sh 仍走 sitemap 索引）；skills.sh 全库 162 万条的取全通路（sitemap 扩分片）是上游能力问题，不在本批范围，记入下一批候选。
+
 ## 0.5.232 — skillsmp 关键词搜索整体迁到 v1 端点：不再拿旧通路当搜索，也不再拿不可核验的 total 当命中总数
 
 ### 改动（src/extra-sources.js）

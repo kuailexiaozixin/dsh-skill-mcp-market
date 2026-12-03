@@ -1899,6 +1899,14 @@ async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, option
         data = await fetchJson(`https://skillsmp.com/api/skills?${sp.toString()}`, options);
       } catch (err) {
         const em = String((err && err.message) || err);
+        // 0.5.233：Cloudflare 403 —— 旧浏览端点对匿名客户端已整体关闭（sk232/sk253 真机实锤：
+        // browser-UA / python-UA / no-UA / ref+accept-json 四种头下一律 403，而 v1 同机可用，
+        // 改头无解、不是抖动）。这不是「这个分类没有」，也不许把 Python Traceback 甩进面板：
+        // 本地已有行就照旧服务（不为一次 403 把整源报废），一行都没有才抛人话。
+        if (/HTTP Error 403|Cloudflare|Just a moment/i.test(em)) {
+          if (state.rows.length > 0) return { state, legacy: false, lastData: (typeof data === "undefined" ? null : data), probed };
+          throw new Error("skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索");
+        }
         // 死游标只在「本次调用续起的第一跳」自愈重启：同一轮调用里第 2 跳之后的瞬时失败
         // 是限流抖动，链就地攒着、原样抛出让下一页再接（Test 22 锁死）。确定性 4xx 先让
         // 外层 facet 兜底，不冒充死游标。
@@ -2152,7 +2160,14 @@ export async function searchSkillsMpV1({ query = "", page = 1, pageSize = 24, so
   if (payload && payload.success === false) {
     const err = payload.error || {};
     const code = String(err.code || "UNKNOWN");
-    throw new Error(`skillsmp v1 搜索失败：${code}${err.retryAfter ? "（" + err.retryAfter + "s 后可重试）" : ""}`);
+    // 0.5.233：配额耗尽必须带上重置时刻（resetAt 是上游逐字给的 ISO 时刻）。只说
+    // 「6220s 后可重试」用户不知道该等到什么时候；带上「00:00 UTC 重置」才可据此安排。
+    // 静默换算成小时数会篡改上游承诺，所以 resetAt 原样转述，retryAfter 只做补充。
+    const resetAt = String(err.resetAt || "");
+    const quota = code === "DAILY_QUOTA_EXCEEDED"
+      ? "（匿名每日配额已用完，50 次/日，" + (resetAt ? resetAt + "（00:00 UTC）重置" : "00:00 UTC 重置") + (err.retryAfter ? "；" + err.retryAfter + "s 后可重试" : "") + "）"
+      : (err.retryAfter ? "（" + err.retryAfter + "s 后可重试）" : "");
+    throw new Error(`skillsmp v1 搜索失败：${code}${quota}`);
   }
   const data = payload && payload.data ? payload.data : payload;
   const rows = Array.isArray(data.skills) ? data.skills : [];
