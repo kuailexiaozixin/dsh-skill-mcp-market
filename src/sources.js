@@ -183,6 +183,13 @@ async function sweepOwnersConcurrent(owners, cache) {
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
 const SKILLS_SH_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/]+)\/([^/]+)\/([^/]+)\/?$/i;
+// 0.5.247：owners 目录（sitemap-owners.xml）的 loc 是**单段** owner 页 URL
+// （`https://www.skills.sh/<owner>`），既无 repo 也无 slug。复用上面那条要求三段路径的
+// 技能 URL 正则会 100% 失配（exec 返 null → `if (!hit) continue` 把 10,503 个 owner
+// 全丢掉 → ownersExtra 恒空 → ②b 的 owner sweep 从不执行 → 匿名 browse 目录只剩
+// sitemap 技能分片约 1.1 万行，而 10,503 owner 的 HTML 技能页本可匿名取回约 200 万行）。
+// 这是「取全通路变死代码」级缺陷：owner 枚举必须走自己的单段正则。
+const SKILLS_SH_OWNER_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/<]+)\/?$/i;
 
 /** skills.sh 的列表接口没有简介字段：读不到 SKILL.md 时给一句诚实的兜底，卡片才不会空着。 */
 function fillMissingDescriptions(items) {
@@ -400,6 +407,7 @@ export async function skillsShCatalog(cache) {
   const settled = await Promise.allSettled(shards.map((shard) => fetchText(shard, 180000)));
   const out = [];
   const seen = new Set();
+  const seenOwners = new Set();
   for (const item of settled) {
     if (item.status !== "fulfilled") continue;
     for (const match of String(item.value).matchAll(/<loc>([^<]+)<\/loc>/g)) {
@@ -414,34 +422,38 @@ export async function skillsShCatalog(cache) {
   if (out.length > 0 && cache) await cache.put(SKILLS_SH_CATALOG_KEY, out);
 
   // ② Owners 目录（sitemap-owners.xml，10,503 个 owner）——逐 owner 抓技能
+  // 0.5.247：owner 页 URL 是单段路径，必须用 SKILLS_SH_OWNER_URL_RE 解析；
+  // owner 只入 ownersExtra 供 ②b 逐 owner 抓取，**不**当技能行塞进目录
+  // （旧代码 `merged.push(...ownersExtra)` 会把 owner 页 URL 冒充技能行灌水目录计数）。
   let ownersExtra = [];
   try {
     const ownersIndex = await fetchText(SKILLS_SH_OWNERS_SITEMAP, 20000);
     const ownersMatches = [...ownersIndex.matchAll(/<loc>([^<]+)<\/loc>/g)];
     for (const m of ownersMatches) {
       const url = m[1];
-      const hit = SKILLS_SH_URL_RE.exec(url);
+      const hit = SKILLS_SH_OWNER_URL_RE.exec(url);
       if (!hit) continue;
-      const key = `${hit[1]}/${hit[2]}/${hit[3]}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      ownersExtra.push({ owner: `${hit[1]}/${hit[2]}`, slug: hit[3] });
+      const owner = hit[1];
+      if (!owner) continue;
+      if (seenOwners.has(owner)) continue;
+      seenOwners.add(owner);
+      ownersExtra.push({ owner });
     }
   } catch (e) { /* owners fetch may fail (network/blocked) — skip gracefully */ }
 
   // ②b 每个 owner 的技能页补抓（0.5.245：并发 + per-owner 缓存）
+  // 0.5.247：ownersExtra 现在真的有 owner 了（单段正则解析成功），sweep 才真正跑起来。
   const ownerRows = await sweepOwnersConcurrent(ownersExtra.map(o => o.owner), cache);
   for (const row of ownerRows) {
+    if (!row || !row.key) continue;
     if (seen.has(row.key)) continue;
     seen.add(row.key);
-    out.push(row);
+    out.push({ owner: row.owner, slug: row.slug });
   }
 
-  // 合并 sitemap 技能 + owners 技能（去重），后续再接 v1 技能
-  const merged = Array.isArray(out) ? [...out] : [];
-  if (ownersExtra.length) {
-    merged.push(...ownersExtra);
-  }
+  // 目录 = sitemap 技能 ∪ owner 页技能（均已按 key 去重），后续再由 skillsShFullCatalog 接 v1。
+  // 注意：owner 本身不是技能行，不得入目录（0.5.247 订正旧口径）。
+  const merged = Array.isArray(out) ? out : [];
   if (cache) await cache.put(SKILLS_SH_CATALOG_KEY, merged);
   return merged;
 }

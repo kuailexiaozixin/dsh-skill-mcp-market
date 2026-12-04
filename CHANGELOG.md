@@ -16,6 +16,24 @@
 
 **教训**：A8 初版全禁「未取全」字样 → 误触 panel-tail 锁定的 tail 收口 hint（:2097/:2113）+ harvest Q4 的「未取全」断言 → 改判据为「机制完备 + 违规检测」（白名单 2 处 tail 口径，其他位置即违规），而非全禁。改 hint 文案前先查 panel-tail/harvest 硬锁，勿凭直觉改。
 
+## 0.5.247 — skills.sh owner 枚举取全通路复活（10,503 owner 死代码 → 真跑）+ 取全面审计 A8 动态行号
+**一句话**：修掉 0.5.245/246 留下的最严重取全盲区——`sitemap-owners.xml` 的 owner 页 URL（单段路径）被三段技能 URL 正则误拒，导致 `ownersExtra` 恒空、②b 的 8 并发 owner sweep **从不执行**、匿名 browse 目录只剩 sitemap 约 11,327 行（而 10,503 owner 的 HTML 技能页本可匿名取回约 200 万行）。旧套件只锁「函数在场」没锁「真的跑起来」，这次用一条 functional 判据把解析通路钉死。
+**TDD 判据（test-skills-sh-owners-parse.mjs，10 判据全绿）**：
+- P1 owners 目录走**单段 owner** 专用正则 `SKILLS_SH_OWNER_URL_RE`，不再复用要求三段路径的 `SKILLS_SH_URL_RE`。
+- P2 functional：从源码取出该正则，对 4 条真实 shape 的 owner loc（`/vercel-labs`、`/anthropics`、`/google`、`/shadcn`）都产出 owner 名；P2b 该正则不得把三段技能 URL 误判为 owner。
+- P3 `ownersExtra` 按 `{ owner }` 入列且按 `seenOwners` 去重。
+- P4 `sweepOwnersConcurrent(ownersExtra.map(o => o.owner), cache)` 真的接到 owner 列表（sweep 才跑起来）。
+- P5 owner 页抓回行是 `{ owner, slug, key }` 真技能行；P5b sweep 结果按 `row.key` 去重并入目录。
+- P6 **口径订正**：不再把 owner 行 `merged.push(...ownersExtra)` 塞进目录冒充技能行（旧代码会把 owner 页 URL 灌水目录计数）；判据排除注释行。
+- P7 owner sweep 不受凭据门槛限制（匿名态也能走）。
+**取全面审计 A8 判据升级（test-full-retrieval-audit.mjs）**：
+- A8 原把「未取全」提示语白名单钉死在 `sources.js:2097`/`:2113`，本次加 owner 正则注释块后行号下移 → 改判据为**动态定位**两条 canonical tail 行（含字面「未取全」的「其他」分类 hint 构造），不再钉死行号。
+**收口动作**：
+- 挂 `package.json test:chain` 121 段（`test-skills-sh-owners-parse` 插在 owner-concurrency 之后）。
+- 5 把变异刀（改回三段正则 / 删 `SKILLS_SH_OWNER_URL_RE` / 删 `sweepOwnersConcurrent(ownersExtra…)` 调用 / 恢复 `merged.push(...ownersExtra)` / 把 owner sweep 加凭据门槛）全真出红。
+**诚实口径**：
+- 匿名 browse 的 skills.sh 目录现 = sitemap 技能分片（约 11,327 行）∪ 10,503 owner 逐 owner HTML 技能页（本可约 200 万行，受单 owner 200 条窗口与网络预算约束逐轮泵取）；**取全口径由 owner sweep 的 `skillsh:owner-progress` 落盘进度决定**，不得把 11,327 当目录总数。
+- skills.sh 162 万全量仍是所有用户的基础承诺（非 OIDC 增强通道）；OIDC v1 的 100,000 窗口在凭据在场时再补。
 ## 0.5.245 — skills.sh owner 枚举取全瓶颈：串行改并发 + per-owner 缓存 + 进度落盘
 
 **背景**：`skillsShCatalog` 旧实现对 `sitemap-owners.xml` 枚举出的 10,503 个 owner **串行**逐个抓技能页，冷启动 ≈ 72h 不可行，且中途崩溃需从头再来。

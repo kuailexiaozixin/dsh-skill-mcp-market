@@ -86,9 +86,16 @@ check("A8: 取全机制完备 + 未取全提示语只在 tail 收口口径", () 
       if (raw.includes("未取全")) bad.push(label + ":" + (idx + 1));
     }
   }
-  // 允许：panel-tail 锁定的 tail 收口 hint（sources.js 尾部「其他」分类口径 + 本测试文件里的锁）
-  const allowed = new Set(["sources.js:2097", "sources.js:2113"]);
-  const violation = bad.filter((b) => !allowed.has(b));
+  // 允许：panel-tail 锁定的 tail 收口 hint（sources.js 尾部「其他」分类口径）。
+  // 判据动态定位两条 canonical tail 行（含字面「未取全」的 `「其他」分类` hint 构造），
+  // 不钉死行号（后续加功能会把行号下移）。
+  const tailLines = new Set();
+  for (const [idx, raw] of SRC.split("\n").entries()) {
+    if (/「其他」分类未取全|「其他」分类还有一部分没翻到底/.test(raw) && !raw.trim().startsWith("//")) {
+      tailLines.add("sources.js:" + (idx + 1));
+    }
+  }
+  const violation = bad.filter((b) => !tailLines.has(b));
   assert(violation.length === 0, "未锁定的「未取全」提示语: " + violation.join(", "));
 });
 
