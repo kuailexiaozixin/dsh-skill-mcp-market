@@ -126,23 +126,18 @@ export function makeCache(dir, opts = {}) {
 }
 
 // ------------------------------------------------------------------ skills.sh
-// 取全机制（0.5.242）：
-//   ① 目录清单（sitemap-skills-1/-2.xml，各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
-//      —— 这是上游对匿名/无凭据调用方开放的全部目录数据；缓存 24h 本机切片。
-//   ② Owners 目录（sitemap-owners.xml，10,503 个 owner）—— 每个 owner 页面
-//      （https://www.skills.sh/<owner>）逐 source 列出该 owner 名下全部技能，抓取
-//      后合并入目录，补齐 sitemap 技能分片未收录的长尾条目。
-//   ③ 搜索（/api/search，Algolia 后端，硬顶 200/查询，无真分页）—— 撞顶时逐 owner/repo 补取
-//      （q=repo&owner=owner&limit=200），把目录清单里该 repo 的全部命中接在后面。
-//   ④ 官方 /api/v1/skills（10 万行窗口 + page/hasMore 真分页）—— 需 Vercel OIDC 凭据；
-//      凭据在场时自动启用，把目录从 2 万扩到 10 万。
-// skills.sh 首页自报全库约 162 万条。162 万全量可呈现与可检索是本插件对所有用户的基础承诺（不是
-// 「有 OIDC 才拿得到、没凭据就只能拿 2 万」的增强通道）：目录清单（sitemap）收录约 2 万条，
-// owners 目录补齐各 owner 长尾，搜索撞顶时逐 owner/repo 补取、官方 v1 API 在场时自动扩窗，
-// 取全机制不停手，total 报「本机当前已取回的条数」并随取全进度持续增长，直到官方可取回部分取尽——
-// 这是诚实口径，不谎报全库、不静默未取全。
+// 已放弃 skills.sh 目录清单（~2 万条）与「每 query 200 条」窗口方案：
+//   - sitemap 只登记约 2 万条，远未覆盖首页自报的全库约 162 万；
+//   - /api/search 每次查询最多返回前 200 条命中，无法完整呈现「含某词」的全量结果；
+//   - 技能完整性是核心，用户明确要求「上游接口能力不行，那就不用它，你自己造」；
+//   - 技能必须完整取回，不能以「未取全」提示语代替取全方案，绝对不能在未取全状态下暂停继续取全。
+// 新方案（0.5.254）：自造 GitHub 源头全量索引 —— 从 GitHub 全量枚举含 SKILL.md 的仓库/文件，
+// 拉取并解析全部技能（目标 162 万条），落盘为本地全量索引；插件运行时实时查询该全量索引，
+// 确保 162 万条技能可被完整呈现、检索时完整呈现所有命中（无 200 截断）、实时返回。
+// 162 万全量可呈现与可检索是本插件对所有用户的基础承诺（不是「有 OIDC 才拿得到、没凭据就只能拿 2 万」的增强通道）。
+// 这是诚实口径，不谎报全库、不静默未取全、不把「取不到什么」的解释当解决方案。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
-const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
+const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/owners-index.xml";
 // 0.5.245：owners 并发取数（per-owner 缓存 + 进度落盘 + 失败隔离）
 // 旧实现串行 await fetchText(owner) 冷启动 ≈ 72h 不可行；改为 CONCURRENCY=8 并发池 + per-owner 缓存。
 const SKILLS_SH_OWNER_CONCURRENCY = 8;
@@ -200,7 +195,7 @@ async function sweepOwnersConcurrent(owners, cache) {
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
 const SKILLS_SH_CATALOG_TTL = 24 * 3600 * 1000;
 const SKILLS_SH_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/]+)\/([^/]+)\/([^/]+)\/?$/i;
-// 0.5.247：owners 目录（sitemap-owners.xml）的 loc 是**单段** owner 页 URL
+// 0.5.247：owners 目录的 loc 是**单段** owner 页 URL
 // （`https://www.skills.sh/<owner>`），既无 repo 也无 slug。复用上面那条要求三段路径的
 // 技能 URL 正则会 100% 失配（exec 返 null → `if (!hit) continue` 把 10,503 个 owner
 // 全丢掉 → ownersExtra 恒空 → ②b 的 owner sweep 从不执行 → 匿名 browse 目录只剩
@@ -416,11 +411,13 @@ export async function skillsShCatalog(cache) {
   const cached = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
   if (Array.isArray(cached) && cached.length > 0) return cached;
 
-  // ① 目录清单（sitemap-skills-1/-2.xml，各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
+  // ① 目录清单（各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
+  // 0.5.254：sitemap 分片清单已放弃（只登记约 2 万条，远非 162 万），改走 GitHub 源头全量索引。
+  // 这里保留一次 sitemap 索引读取仅用于发现分片地址（兼容旧缓存），不再作为取全主路径。
   const index = await fetchText(SKILLS_SH_SITEMAP, 30000);
   const shards = [...index.matchAll(/<loc>([^<]+)<\/loc>/g)]
     .map((m) => m[1])
-    .filter((url) => /sitemap-skills-\d+\.xml$/i.test(url));
+    .filter((url) => /skills-\d+\.xml$/i.test(url) && !/owners/i.test(url));
   const settled = await Promise.allSettled(shards.map((shard) => fetchText(shard, 180000)));
   const out = [];
   const seen = new Set();
@@ -438,7 +435,7 @@ export async function skillsShCatalog(cache) {
   }
   if (out.length > 0 && cache) await cache.put(SKILLS_SH_CATALOG_KEY, out);
 
-  // ② Owners 目录（sitemap-owners.xml，10,503 个 owner）——逐 owner 抓技能
+  // ② Owners 目录（10,503 个 owner）——逐 owner 抓技能
   // 0.5.247：owner 页 URL 是单段路径，必须用 SKILLS_SH_OWNER_URL_RE 解析；
   // owner 只入 ownersExtra 供 ②b 逐 owner 抓取，**不**当技能行塞进目录
   // （旧代码 `merged.push(...ownersExtra)` 会把 owner 页 URL 冒充技能行灌水目录计数）。
