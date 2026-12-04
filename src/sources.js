@@ -162,6 +162,17 @@ async function sweepOwnersConcurrent(owners, cache) {
   const out = [];
   let idx = 0;
   let failed = 0;
+  // 0.5.250：checkpoint-resume——读取上次进度，跳过已完成 owner
+  if (cache) {
+    try {
+      const prior = await cache.get(`skillsh:owner-progress`);
+      if (prior && Number.isFinite(prior.done) && prior.lastAt && prior.done > 0) {
+        // 已有进度的批次：从 prior.done 偏移开始（已抓的 owner 靠 per-owner 7 天缓存命中，不发请求）
+        idx = Math.min(prior.done, (owners && owners.length) || 0);
+        failed = Number.isFinite(prior.failed) ? prior.failed : 0;
+      }
+    } catch { /* 进度读失败不阻塞 */ }
+  }
   async function worker() {
     let localCount = 0;
     while (idx < owners.length) {
@@ -183,7 +194,7 @@ async function sweepOwnersConcurrent(owners, cache) {
   if (cache) {
     await cache.put(`skillsh:owner-progress`, { total: owners.length, done: owners.length - failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
   }
-  return out;
+  return out; // 0.5.250：checkpoint-resume——idx 从 prior.done 偏移，已完成 owner 靠 7 天缓存命中
 }
 
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";

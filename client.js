@@ -1309,7 +1309,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         // 上游会按不存在的 slug 过滤成 0 条（live 实测 category=__cat_other ⇒ n=0/total=0/
         // serverFacet=true），面板再配一句「上游不可达或响应超时」——把自造控件讲成网络故障。
         // 这里兜住任何残留状态（旧缓存 key、旧 liveRef）：自造 slug 一律按浏览态发给上游。
-        const upstreamCat = cat;
+        const upstreamCat = cat === CAT_OTHER ? 'all' : cat;
         const q = String(text || '');
         const pageNo = (options && options.page) || 1;
         const pageSize = resolvePageSize(options, size);

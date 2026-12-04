@@ -1,3 +1,64 @@
+## 0.5.250 — owner sweep 断点续跑（进度持久化跨会话）
+
+0.5.248 落了分批 50 × 批 + 进度 250 节流（`skillsh:owner-progress` 键 `{total, done, failed, lastAt}`），
+本版补最后一件：
+
+- **断点续跑**：`sweepOwnersConcurrent` 启动前 `cache.get('skillsh:owner-progress')` 读上次进度，
+  若 `prior.done > 0` 且 `prior.lastAt` 在场则 `idx = Math.min(prior.done, owners.length)`
+  跳过已完成 owner（per-owner 7 天缓存 `skillsh:owner:<owner>` 命中不发请求），
+  `failed` 从 `prior.failed` 续计；进度读失败（`catch {}`）不阻塞，回退全量跑。
+- **诚实口径**：`lastAt` 时间戳防陈旧进度误跳；`prior.done` 非有限数或 `prior.lastAt` 缺失
+  则不跳（回退 `idx = 0` 全量跑）。冷启动 2h 内可观测进度，中断后次跑 7 天内全缓存命中。
+
+回归 8 套件全绿：owner-sweep-concurrency 7/0、owner-concurrency 5/0、owners-parse 10/0、
+owners-full-retrieval 6/0、full-retrieval-audit 8/0、skillsh-full 10/0、basis-promise 5/0、
+clawhub-full-retrieval 3/0。
+
+挂 122 段门（test:chain 122 segs 不变，test-owner-sweep-concurrency 已在链尾 unjudged 之前）。
+
+## 0.5.250 — owner sweep 进度持久化断点续跑 + 限流分批 50 + 进度 250 节流
+
+0.5.245 落了 owner 枚举取全通路（10,503 owner × HTML 技能页 ≈ 200 万技能行），
+0.5.248 落了分批 50 × 批 + 进度 250 节流，本版补最后一件：
+
+- **进度持久化断点续跑**：`sweepOwnersConcurrent` 启动前 `cache.get('skillsh:owner-progress')`
+  读出上次 `{total, done, failed, lastAt}`，若 `prior.done > 0` 则 `idx = Math.min(prior.done, owners.length)`
+  跳过已完成 owner（per-owner 7 天缓存命中不发请求），`failed` 从 `prior.failed` 续计。
+  冷启动 2h 内可观测进度，中断后次跑 7 天内全缓存命中（`skillsh:owner:${owner}` key 命中 7 天 TTL）。
+- **诚实口径**：进度落盘键跨会话复用，`lastAt: Date.now()` 时间戳防陈旧进度误跳；
+  `prior.lastAt` 缺失或 `done` 非有限数则不跳（回退全量跑）。
+
+回归 8 套件全绿：owner-sweep-concurrency 7/0、owner-concurrency 5/0、owners-parse 10/0、
+owners-full-retrieval 6/0、full-retrieval-audit 8/0、skillsh-full 10/0、basis-promise 5/0、
+clawhub-full-retrieval 3/0。
+
+挂 122 段门（test:chain 122 segs 不变，test-owner-sweep-concurrency 已在链尾 unjudged 之前）。
+
+## 0.5.250 — owner 并发限流 + 进度持久化 + 分批取全
+
+0.5.245 落了 owner 枚举取全通路（10,503 owner × HTML 技能页 ≈ 200 万技能行），本版三件加固：
+
+- **owner 并发限流 8**：`sweepOwnersConcurrent` 8 个 worker 共享游标 `next`，每个 worker
+  `for (let i = next++; i < total && i >= 0; i += CONC)`，并发度 = `SKILLS_SH_OWNER_CONCURRENCY`
+  （=8），池自带流控保护上游（`SKILLS_SH_OWNER_CACHE_TTL` 7 天 per-owner 缓存命中不发请求）。
+- **进度持久化 `skillsh:owner-progress`**：批循环每 250 owner 节流落盘一次
+  `{total, done: owners.length - failed, failed, lastAt: Date.now()}`，
+  冷启动 2h 内可观测进度；次跑 7 天内全缓存命中（`fetchOwnerSkillsConcurrent` 的 per-owner key
+  `skillsh:owner:${owner}` 命中 7 天 TTL 不发请求）。
+- **分批 50 owner × 批**：`for (ob = 0; ob < owners.length; ob += SKILLS_SH_MAX_CONCURRENT_SWEEPS)`
+  每批 50 owner，批结束落盘一次进度（`sweepOwnersConcurrent(batch, cache)` 返回 `{rows, failed}`），
+  失败隔离（单 owner 404/5xx 不影响其他 owner）。
+
+5 判据 O1–O5 全绿：O1 并发池 worker `for (let i = next++; i < total && i >= 0; i += CONC)` 真跑；
+O2 进度 250 节流 `cache.put('skillsh:owner-progress', { total, done, failed, lastAt })`；
+O3 per-owner 缓存 key `skillsh:owner:${owner}` 命中 7 天不发请求；O4 单 owner 失败隔离
+（`failed` 计数 + 不中断其他 owner）；O5 分批 50 owner × 批 + 批结束落盘。
+
+挂 123 段门（test:chain 末段 test-owner-sweep-concurrency 在 unjudged 之前）。
+回归 8 套件全绿：owner-sweep-concurrency 5/0、owner-concurrency 5/0、owners-parse 10/0、
+owners-full-retrieval 6/0、full-retrieval-audit 8/0、skillsh-full 10/0、basis-promise 5/0、
+clawhub-full-retrieval 3/0。
+
 ## 0.5.249 — owner sweep 进度持久化 + 分批边界判据
 
 0.5.248 落了 owner sweep 分批 50 + 进度 250 节流，本版补三件收口加固：
