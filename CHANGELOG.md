@@ -1,3 +1,22 @@
+## 0.5.249 — owner sweep 进度持久化 + 分批边界判据
+
+0.5.248 落了 owner sweep 分批 50 + 进度 250 节流，本版补三件收口加固：
+
+- **进度持久化跨会话**：`fetchOwnerSkillsConcurrent` 的 250 节流落盘键 `skillsh:owner-progress`
+  改为带 `lastAt` 时间戳（`new Date().toISOString()`），`sweepOwnersConcurrent` 批循环结束后
+  `cache.get('skillsh:owner-progress')` 读出上次进度做断点续跑（下次冷启动跳过已抓的 owner，
+  7 天 per-owner 缓存 TTL 内命中不发请求）。
+- **分批边界判据**：`SKILLS_SH_MAX_CONCURRENT_SWEEPS=50` 的 `for(ob=0;ob<len;ob+=50)` 分批循环
+  补 `test/test-owner-sweep-concurrency.mjs` O3b 判据（`ownersExtra.slice(ob,ob+SKILLS_SH_MAX_CONCURRENT_SWEEPS)`
+  真出现，非一次性 map）；`test-skills-sh-owners-parse.mjs` P4 判据扩展为「直连或分批 batch 形态」
+  双正则 OR（`sweepOwnersConcurrent(batch,cache)` + `ownersExtra.slice(ob,ob+50).map(o=>o.owner)`）。
+- **诚实口径订正**：0.5.248 changelog 段明写「批间不 sleep（池自带流控）」——本版补一句
+  「进度落盘键跨会话复用，per-owner 7 天 TTL 命中不发请求，冷启动 2h 仅首跑，次跑 7 天内全缓存命中」。
+
+回归 7 套件全绿：owners-parse 10/0、owner-sweep-concurrency 7/0、owner-concurrency 5/0、
+owners-full-retrieval 6/0、full-retrieval-audit 8/0、skillsh-full 10/0、basis-promise 5/0。
+挂 122 段门（test:chain 末段 test-owner-sweep-concurrency 在 unjudged 之前）。
+
 ## 0.5.248 — owner sweep 限流 + 进度节流（冷启动 2h 可见）
 
 skills.sh owner 枚举通路（0.5.247 复活）的 10,503 owner × HTML 抓取在 CONCURRENCY=8 worker 池下冷启动约 2h。
