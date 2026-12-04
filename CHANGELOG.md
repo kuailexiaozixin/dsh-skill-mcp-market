@@ -1,3 +1,20 @@
+## 0.5.248 — owner sweep 限流 + 进度节流（冷启动 2h 可见）
+
+skills.sh owner 枚举通路（0.5.247 复活）的 10,503 owner × HTML 抓取在 CONCURRENCY=8 worker 池下冷启动约 2h。
+本版做两件限流 + 可见性加固：
+
+- **限流**：②b 调用从一次性 `sweepOwnersConcurrent(ownersExtra.map(o => o.owner), cache)`（10,503 owner 同时涌入 8 并发池）
+  改为分批 `for (let ob = 0; ob < ownersExtra.length; ob += SKILLS_SH_MAX_CONCURRENT_SWEEPS)`，
+  每批 50 owner 走一轮 8 并发池（池内仍 8 并发），批间不 sleep（池自带流控），批结束落盘一次进度。
+  总时长不变，但 211 批 × 每批 30-60s 的粒度让进度可观测。
+- **进度节流**：worker 内部 `localCount` 计数，每 250 个 owner 才 `cache.put('skillsh:owner-progress', {...})` 一次增量
+  （旧形态只在 Promise.all 全跑完后 put 一次，冷启动 2h 内浏览面板完全看不到进度）。
+- **新判据**：`test/test-owner-sweep-concurrency.mjs` 7 判据 O1–O5（MAX_CONCURRENT_SWEEPS=50、localCount % 250、
+  ②b 分批 batchRows.push、CONCURRENCY=8 保留、per-owner cache key 不变）。
+- **配套**：`test-skills-sh-owners-parse.mjs` P4 判据扩展（sweep 接到 owner 列表含分批 batch 形态）；
+  全量回归：owners-parse 10/0、owner-sweep-concurrency 7/0、owner-concurrency 5/0、
+  owners-full-retrieval 6/0、full-retrieval-audit 8/0、skillsh-full-retrieval 10/0、skillsh-basis-promise 5/0。
+
 ## 0.5.246 — 取全面审计收口：8 源取全机制完备性锁定 + 「未取全」提示语只在 tail 收口口径
 
 **一句话**：新增 `test-full-retrieval-audit.mjs`（8 判据 A1–A8），把 8 源（skills.sh / clawhub / trusttools / lobehub / skillsmp / modelscope / skillhub / github）的取全机制逐一锁死——每源至少一个 done 口径（后台泵 / 全量枚举 / 逐页补取 / 游标尽头 / CLI 重试 / bundle 重试），且「未取全」提示语只允许出现在 panel-tail 锁定的 2 处 tail 收口口径（sources.js:2097 与 :2113），其他位置出现即违规。

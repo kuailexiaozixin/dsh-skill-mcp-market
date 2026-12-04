@@ -78,10 +78,12 @@ const OWNER_LOCS = [
 // P3: ownersExtra 收集去重后的 owner，且不得再 push owner URL 行进目录
 ok("P3 ownersExtra 收集 owner 且去重", /ownersExtra\.push\(\{\s*owner\s*:/.test(SRC) || /ownersExtra\.push\(\{\s*owner\b/.test(SRC), "ownersExtra 未按 owner 入列");
 
-// P4: sweep 真的拿到这批 owner
-ok("P4 sweepOwnersConcurrent 收到 ownersExtra 的 owner 列表",
+// P4: sweep 真的拿到这批 owner（0.5.248：分批调用，sweepOwnersConcurrent(batch, cache) 的 batch 来自 ownersExtra.slice）
+ok("P4 sweepOwnersConcurrent 收到 ownersExtra 的 owner 列表（直连或分批 batch）",
   /sweepOwnersConcurrent\(\s*ownersExtra\.map\(\s*\(\s*\w+\s*\)\s*=>\s*\w+\.owner\s*\)/.test(SRC)
-  || /sweepOwnersConcurrent\(\s*ownersExtra\.map\(\s*o\s*=>\s*o\.owner\s*\)/.test(SRC),
+  || /sweepOwnersConcurrent\(\s*ownersExtra\.map\(\s*o\s*=>\s*o\.owner\s*\)/.test(SRC)
+  || (/sweepOwnersConcurrent\(\s*batch\s*,\s*cache\s*\)/.test(SRC)
+      && /ownersExtra\.slice\(ob,\s*ob\s*\+\s*SKILLS_SH_MAX_CONCURRENT_SWEEPS\)\.map\(\s*\w+\s*=>\s*\w+\.owner\s*\)/.test(SRC)),
   "sweep 未接到 owner 列表");
 
 // P5: owner 页抓回行带 { owner, slug, key }，并入目录时按 key 去重

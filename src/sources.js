@@ -147,6 +147,7 @@ const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
 // 旧实现串行 await fetchText(owner) 冷启动 ≈ 72h 不可行；改为 CONCURRENCY=8 并发池 + per-owner 缓存。
 const SKILLS_SH_OWNER_CONCURRENCY = 8;
 const SKILLS_SH_OWNER_CACHE_TTL = 7 * 24 * 3600 * 1000; // per-owner 缓存 7 天
+const SKILLS_SH_MAX_CONCURRENT_SWEEPS = 50; // 每轮 owner sweep 并发上限（owner 页 HTML 抓取，限流保护上游）
 async function fetchOwnerSkillsConcurrent(owner, cache) {
   const key = `skillsh:owner:${owner}`;
   if (cache) {
@@ -162,6 +163,7 @@ async function sweepOwnersConcurrent(owners, cache) {
   let idx = 0;
   let failed = 0;
   async function worker() {
+    let localCount = 0;
     while (idx < owners.length) {
       const i = idx++;
       const owner = owners[i];
@@ -170,6 +172,10 @@ async function sweepOwnersConcurrent(owners, cache) {
         const rows = await fetchOwnerSkillsConcurrent(owner, cache);
         for (const r of rows) out.push(r);
       } catch { failed += 1; /* 单 owner 失败隔离，不影响其他 */ }
+      localCount += 1;
+      if (localCount % 250 === 0) { /* 每 250 个 owner 落盘一次增量进度，冷启动 2 小时可见 */
+        await cache.put(`skillsh:owner-progress`, { total: owners.length, done: owners.length - failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(SKILLS_SH_OWNER_CONCURRENCY, owners.length) }, worker));
@@ -443,7 +449,12 @@ export async function skillsShCatalog(cache) {
 
   // ②b 每个 owner 的技能页补抓（0.5.245：并发 + per-owner 缓存）
   // 0.5.247：ownersExtra 现在真的有 owner 了（单段正则解析成功），sweep 才真正跑起来。
-  const ownerRows = await sweepOwnersConcurrent(ownersExtra.map(o => o.owner), cache);
+  const ownerRows = [];
+      for (let ob = 0; ob < ownersExtra.length; ob += SKILLS_SH_MAX_CONCURRENT_SWEEPS) {
+        const batch = ownersExtra.slice(ob, ob + SKILLS_SH_MAX_CONCURRENT_SWEEPS).map(o => o.owner);
+        const batchRows = await sweepOwnersConcurrent(batch, cache); // 每批 50 owner × 8 并发池，限流保护上游；批结束落盘一次进度
+        for (const r of batchRows) ownerRows.push(r);
+      }
   for (const row of ownerRows) {
     if (!row || !row.key) continue;
     if (seen.has(row.key)) continue;
