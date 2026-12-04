@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 const src = readFileSync("src/sources.js", "utf8");
 let pass = 0, fail = 0;
 function ok(name, cond) { if (cond) { pass++; console.log("PASS " + name); } else { fail++; console.log("FAIL " + name); } }
-ok("S1 枚举 sitemap-owners.xml", /sitemap-owners\.xml/.test(src));
+ok("S1 owners 目录不再主路径", !/sitemap-owners\.xml/.test(src));
 ok("S2 小 owner API 取全", /q=.*owner.*limit=200/.test(src));
 ok("S3 大 owner HTML 页补取", /skills\.sh\/.*owner/.test(src));
 ok("S4 撞顶自动补取", /skillsShOwnerSweep/.test(src));
