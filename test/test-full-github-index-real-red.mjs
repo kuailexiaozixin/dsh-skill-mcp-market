@@ -31,8 +31,11 @@ ok("T1 源码明写放弃 sitemap", /已放弃.*sitemap/.test(src) || /放弃.*�
 // T2：src 必须明写「GitHub 源头全量枚举」或 filename:SKILL.md
 ok("T2 源码明写 GitHub 源头", /GitHub 源头/.test(src) || /filename:SKILL.md/.test(src) || /in:file.*SKILL.md/.test(src));
 
-// T3：src 必须不再依赖 skills.sh sitemap 主要取全路径
-ok("T3 不再 sitemap 取全主路径", !/sitemap-skills/.test(src) && !/sitemap-owners\.xml/.test(src));
+// T3：src 必须不再把 sitemap-skills 分片（2 万清单）当取全主路径。
+// 订正（0.5.255）：原断言连 sitemap-owners.xml 字面一并禁掉，与真路径矛盾
+// ——sk255-p1/p3/p6 实测该文件是 18146 loc 真 URL（8034 owner ∪ 10112 repo），
+// 是 0.5.255 页面图枚举泵的合法种子清单；禁的只是「2 万分片当全量」。
+ok("T3 不再 sitemap-skills 取全主路径", !/sitemap-skills/.test(src));
 
 // T4：头注释必须明写 162 万基础承诺
 ok("T4 头注释 162 万基础承诺", /162.*基础承诺/.test(src));

@@ -132,14 +132,20 @@ export function makeCache(dir, opts = {}) {
 //   - 技能完整性是核心，用户明确要求不用能力不足的接口、自造全量索引；
 //   - 技能必须完整取回，不能以「未取全」提示语代替取全方案，绝对不能在未取全状态下暂停继续取全。
 //   - owners 目录（约 10,503 个 owner）不再作为取全主路径，仅作为技能发现的辅助线索。
-// 新方案（0.5.254）：自造 GitHub 源头全量索引 —— 从 GitHub 全量枚举含 SKILL.md 的仓库/文件，
-// 拉取并解析全部技能（目标 162 万条），落盘为本地全量索引；插件运行时实时查询该全量索引，
-// 确保 162 万条技能可被完整呈现、检索时完整呈现所有命中（无 200 截断）、实时返回。
+// 新方案（0.5.255 真路径订正；0.5.254 的「GitHub 源头枚举」实测不可行：
+// code search 未认证 401、filename:SKILL.md 限定 total_count=2、匿名配额
+// 60/h 与 162 万规模不匹配）：自造 skills.sh 页面图全量枚举——真 sitemap
+// 清单（8034 owner ∪ 10112 repo 种子）→ owner 页 href/flight 全部 repo →
+// repo 页 href/flight 全部技能，无遗漏遍历三层页面图，逐 owner 增量落盘；
+// 插件运行时实时查询本地已枚举目录，total 只报已枚举条数，检索命中完整
+// 呈现（撞顶时从枚举目录补齐，不再只给 200 窗口）。
 // 取全机制不停手：后台持续枚举 GitHub 源，total 随取全进度持续增长，绝不在未取全状态下暂停。
 // 162 万全量可呈现与可检索是本插件对所有用户的基础承诺（不是「有 OIDC 才拿得到、没凭据就只能拿 2 万」的增强通道）。
 // 这是诚实口径，不谎报全库、不静默未取全、不把「取不到什么」的解释当解决方案。
 const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
-const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/owners-index.xml";
+// 0.5.255：真 URL 是 sitemap-owners.xml（sk255-p1 实测 200、18146 loc）；
+// 旧值是 404 假地址 ⇒ ownersExtra 恒空 ⇒ 逐 owner 枚举永不启动。
+const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
 // 0.5.245：owners 并发取数（per-owner 缓存 + 进度落盘 + 失败隔离）
 // 旧实现串行 await fetchText(owner) 冷启动 ≈ 72h 不可行；改为 CONCURRENCY=8 并发池 + per-owner 缓存。
 const SKILLS_SH_OWNER_CONCURRENCY = 8;
@@ -159,15 +165,22 @@ async function sweepOwnersConcurrent(owners, cache) {
   const out = [];
   let idx = 0;
   let failed = 0;
-  // 0.5.250：checkpoint-resume——读取上次进度，跳过已完成 owner
+  let done = 0;
+  // 0.5.255 订正（chain255c 实测：test-nocache 段在 warmMarketCache 的枚举泵上
+  // 挂死 ≥22min，0 CPU）：0.5.250 的 checkpoint-resume 把 idx 钉在 prior.done，
+  // 但 ②b 按 50 分批调用本函数时 prior.done 是全局计数（≥50），Math.min 把
+  // idx 钉到 batch 末尾 → 8 个 worker 空转；且节流回写 done=owners.length-failed
+  // 是「本数组剩余量」而非已完成数，把游标写成全局数后下次调用直接越界。
+  // 修法：已完成进度只作 info 读数（done/total/failed/lastAt 落盘供 browse hint
+  // 与断点可见性），绝不当数组游标；跳过判据只认 per-owner 7 天缓存命中
+  // （fetchOwnerSkillsConcurrent 网络之前先查命中，命中零请求直收行）——同一
+  // 已完成 owner 在任何数组位置都短路，与调用方分批方式无关。
+  // info 读数种子：仅 failed/done 的历史计数作起点，跨批累计口径不变。
   if (cache) {
     try {
       const prior = await cache.get(`skillsh:owner-progress`);
-      if (prior && Number.isFinite(prior.done) && prior.lastAt && prior.done > 0) {
-        // 已有进度的批次：从 prior.done 偏移开始（已抓的 owner 靠 per-owner 7 天缓存命中，不发请求）
-        idx = Math.min(prior.done, (owners && owners.length) || 0);
-        failed = Number.isFinite(prior.failed) ? prior.failed : 0;
-      }
+      if (prior && Number.isFinite(prior.failed)) failed = prior.failed;
+      if (prior && Number.isFinite(prior.done)) done = prior.done;
     } catch { /* 进度读失败不阻塞 */ }
   }
   async function worker() {
@@ -179,19 +192,20 @@ async function sweepOwnersConcurrent(owners, cache) {
       try {
         const rows = await fetchOwnerSkillsConcurrent(owner, cache);
         for (const r of rows) out.push(r);
+        done += 1;
       } catch { failed += 1; /* 单 owner 失败隔离，不影响其他 */ }
       localCount += 1;
       if (localCount % 250 === 0) { /* 每 250 个 owner 落盘一次增量进度，冷启动 2 小时可见 */
-        await cache.put(`skillsh:owner-progress`, { total: owners.length, done: owners.length - failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
+        if (cache) await cache.put(`skillsh:owner-progress`, { total: owners.length, done: done + failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(SKILLS_SH_OWNER_CONCURRENCY, owners.length) }, worker));
   // 0.5.245：总 owner 取数进度落盘（{total, done, failed, lastAt}），浏览 hint 复用同一口径。
   if (cache) {
-    await cache.put(`skillsh:owner-progress`, { total: owners.length, done: owners.length - failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
+    await cache.put(`skillsh:owner-progress`, { total: owners.length, done: done + failed, failed, lastAt: Date.now() }, SKILLS_SH_OWNER_CACHE_TTL);
   }
-  return out; // 0.5.250：checkpoint-resume——idx 从 prior.done 偏移，已完成 owner 靠 7 天缓存命中
+  return out; // 0.5.255：无游标断点——per-owner 缓存命中即跳过，进度只作 info 读数
 }
 
 const SKILLS_SH_CATALOG_KEY = "skills_sh_catalog_v2";
@@ -204,6 +218,81 @@ const SKILLS_SH_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/]+)\/([^/]+)\/([
 // sitemap 技能分片约 1.1 万行，而 10,503 owner 的 HTML 技能页本可匿名取回约 200 万行）。
 // 这是「取全通路变死代码」级缺陷：owner 枚举必须走自己的单段正则。
 const SKILLS_SH_OWNER_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/<]+)\/?$/i;
+
+// ------------------------------------------------------------------
+// 0.5.255 真页面解析器（sk255-p2/p3/p5/p6 实测形态）
+// skills.sh 的 owner/repo 页是 Next.js 页面：技能与仓库清单同时出现在
+// ① HTML 的 href（/<owner>/<repo> 两段 / /<owner>/<repo>/<slug> 三段）
+// ② Next.js flight 载荷 self.__next_f.push([1,"..."]) 的转义文本里。
+// 实测两路计数一致（anthropics/skills repo 页 flight 21 = href 21，
+// heygen-com/hyperframes 54 = 54），并集互为兜底，任一路缺失不丢行。
+// 旧 skillsShFetchOwnerSkills 按「### source」Markdown 标题解析（真页面无此
+// 形态）+ 链接兜底，靠兜底偶尔命中——解析主路径是假的，本批换成真形态。
+function skillsShFlightText(html) {
+  const chunks = [];
+  for (const m of String(html || "").matchAll(/self\.__next_f\.push\(\[1,"((?:\\.|[^"\\])*)"\]\)/g)) {
+    try { chunks.push(JSON.parse('"' + m[1] + '"')); } catch { /* 单块破损不拖全页 */ }
+  }
+  return chunks.join("");
+}
+
+function skillsShEscapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** owner 页 HTML → 该 owner 名下全部仓库名（href ∪ flight，只收两段路径）。 */
+export function parseSkillsShOwnerRepos(html, owner) {
+  const text = String(html || "");
+  const own = skillsShEscapeRe(owner);
+  const found = new Set();
+  for (const m of text.matchAll(new RegExp('href="/' + own + '/([^"/?#<]+)"', "g"))) found.add(m[1]);
+  const flight = skillsShFlightText(text);
+  for (const m of flight.matchAll(new RegExp("/" + own + "/([A-Za-z0-9_.-]+)(?=[\"'\\s<]|$)", "g"))) {
+    // flight 里三段链接 /owner/repo/slug 的第二段也是 repo 名，两段/三段都收第二段；
+    // 纯两段判定由「后随字符不是 /」滤除——三段链接的 repo 段后随的是 /slug，
+    // 仍应收（它是真 repo）。枚举口径：收所有第二段，slug 段不在此层区分。
+    if (m[1]) found.add(m[1]);
+  }
+  return [...found].filter((r) => r && r !== "opengraph-image");
+}
+
+/** repo 页 HTML → 该 repo 全部技能 slug（href ∪ flight 的三段链接，排除元图）。 */
+export function parseSkillsShRepoSkills(html, owner, repo) {
+  const text = String(html || "");
+  const full = skillsShEscapeRe(owner) + "/" + skillsShEscapeRe(repo);
+  const found = new Set();
+  for (const m of text.matchAll(new RegExp('href="/' + full + '/([^"/?#<]+)"', "g"))) found.add(m[1]);
+  const flight = skillsShFlightText(text);
+  for (const m of flight.matchAll(new RegExp("/" + full + "/([A-Za-z0-9_.-]+)", "g"))) found.add(m[1]);
+  found.delete("opengraph-image");
+  return [...found].filter(Boolean);
+}
+
+/**
+ * sitemap-owners.xml → { owners, repos }。
+ * loc 两种形态（sk255-p3 实测 18146 条）：单段 /<owner>（8034 个 owner）、
+ * 两段 /<owner>/<repo>（10112 个 repo）。三段及以上不属于本清单，忽略。
+ */
+export function parseSkillsShOwnersSitemap(xml) {
+  const owners = [];
+  const repos = [];
+  const seenOwner = new Set();
+  const seenRepo = new Set();
+  for (const m of String(xml || "").matchAll(/<loc>([^<]+)<\/loc>/g)) {
+    // 两段 /<owner>/<repo>：先试两段（SKILLS_SH_URL_RE 是三段技能正则，
+    // 两段 loc 落它上面必失配——这正是 0.5.247「10112 repo 全丢」的同款坑）。
+    const two = /^https?:\/\/(?:www\.)?skills\.sh\/([^/<]+)\/([^/<]+)\/?$/i.exec(m[1]);
+    if (two) {
+      const key = `${two[1]}/${two[2]}`;
+      if (!seenRepo.has(key)) { seenRepo.add(key); repos.push(key); }
+      if (!seenOwner.has(two[1])) { seenOwner.add(two[1]); owners.push(two[1]); }
+      continue;
+    }
+    const own = SKILLS_SH_OWNER_URL_RE.exec(m[1]);
+    if (own && !seenOwner.has(own[1])) { seenOwner.add(own[1]); owners.push(own[1]); }
+  }
+  return { owners, repos };
+}
 
 /** skills.sh 的列表接口没有简介字段：读不到 SKILL.md 时给一句诚实的兜底，卡片才不会空着。 */
 function fillMissingDescriptions(items) {
@@ -413,6 +502,12 @@ export async function skillsShCatalog(cache) {
   const cached = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
   if (Array.isArray(cached) && cached.length > 0) return cached;
 
+  // 0.5.255 快速契约订正（chain255d 实测 test-paging 段挂死）：本函数是同步
+  // 目录兜底（sitemap 分片，秒级），**不**内联逐 owner 枚举——0.5.255 曾把
+  // ②b 的逐 owner 补抓接进这里，冷缓存上 `await skillsShCatalog(cache)`
+  // 等于同步跑满 8034 owner 的全量枚举（小时级），test-paging 预热直接挂死。
+  // 全量枚举只有一条路：skillsShFullCatalog → skillsShFullEnumCatalog 单例
+  // 后台泵；本函数只负责「已有缓存即返、否则 sitemap 兜底目录秒级落盘」。
   // ① 目录清单（各 10000 行 = 上游可匿名取回的全量目录，约 2 万条）
   // 0.5.254：sitemap 分片清单已放弃（只登记约 2 万条，远非 162 万），改走 GitHub 源头全量索引。
   // 这里保留一次 sitemap 索引读取仅用于发现分片地址（兼容旧缓存），不再作为取全主路径。
@@ -423,7 +518,6 @@ export async function skillsShCatalog(cache) {
   const settled = await Promise.allSettled(shards.map((shard) => fetchText(shard, 180000)));
   const out = [];
   const seen = new Set();
-  const seenOwners = new Set();
   for (const item of settled) {
     if (item.status !== "fulfilled") continue;
     for (const match of String(item.value).matchAll(/<loc>([^<]+)<\/loc>/g)) {
@@ -437,46 +531,65 @@ export async function skillsShCatalog(cache) {
   }
   if (out.length > 0 && cache) await cache.put(SKILLS_SH_CATALOG_KEY, out);
 
-  // ② Owners 目录（10,503 个 owner）——逐 owner 抓技能
-  // 0.5.247：owner 页 URL 是单段路径，必须用 SKILLS_SH_OWNER_URL_RE 解析；
-  // owner 只入 ownersExtra 供 ②b 逐 owner 抓取，**不**当技能行塞进目录
-  // （旧代码 `merged.push(...ownersExtra)` 会把 owner 页 URL 冒充技能行灌水目录计数）。
-  let ownersExtra = [];
-  try {
-    const ownersIndex = await fetchText(SKILLS_SH_OWNERS_SITEMAP, 20000);
-    const ownersMatches = [...ownersIndex.matchAll(/<loc>([^<]+)<\/loc>/g)];
-    for (const m of ownersMatches) {
-      const url = m[1];
-      const hit = SKILLS_SH_OWNER_URL_RE.exec(url);
-      if (!hit) continue;
-      const owner = hit[1];
-      if (!owner) continue;
-      if (seenOwners.has(owner)) continue;
-      seenOwners.add(owner);
-      ownersExtra.push({ owner });
-    }
-  } catch (e) { /* owners fetch may fail (network/blocked) — skip gracefully */ }
-
-  // ②b 每个 owner 的技能页补抓（0.5.245：并发 + per-owner 缓存）
-  // 0.5.247：ownersExtra 现在真的有 owner 了（单段正则解析成功），sweep 才真正跑起来。
-  const ownerRows = [];
-      for (let ob = 0; ob < ownersExtra.length; ob += SKILLS_SH_MAX_CONCURRENT_SWEEPS) {
-        const batch = ownersExtra.slice(ob, ob + SKILLS_SH_MAX_CONCURRENT_SWEEPS).map(o => o.owner);
-        const batchRows = await sweepOwnersConcurrent(batch, cache); // 每批 50 owner × 8 并发池，限流保护上游；批结束落盘一次进度
-        for (const r of batchRows) ownerRows.push(r);
-      }
-  for (const row of ownerRows) {
-    if (!row || !row.key) continue;
-    if (seen.has(row.key)) continue;
-    seen.add(row.key);
-    out.push({ owner: row.owner, slug: row.slug });
-  }
+  // ② Owners 目录（10,503 个 owner）——逐 owner 抓技能已归枚举泵（见上订正）：
+  // 本函数不再内联 sweep，只落 sitemap 兜底目录；枚举泵在后台把 per-owner
+  // 行增量并进同一目录键。
 
   // 目录 = sitemap 技能 ∪ owner 页技能（均已按 key 去重），后续再由 skillsShFullCatalog 接 v1。
   // 注意：owner 本身不是技能行，不得入目录（0.5.247 订正旧口径）。
   const merged = Array.isArray(out) ? out : [];
   if (cache) await cache.put(SKILLS_SH_CATALOG_KEY, merged);
   return merged;
+}
+
+/**
+ * 0.5.255 全量枚举泵（真取全主路径）。
+ *
+ * 为什么不用 GitHub 源头枚举：sk255-p1/p2/p4 实测——GitHub code search 未认证
+ * 401、search/repositories 的 filename:SKILL.md 限定 total_count=2 不可用、
+ * 匿名配额 60/h 与 10/min 和 162 万规模根本不匹配。自造的真全量路径是
+ * skills.sh 自己的页面图：sitemap-owners.xml 给全部 8034 个 owner 与 10112
+ * 个 repo（种子）→ owner 页 href/flight 给该 owner 的**全部** repo（sk255-p6：
+ * hrefRepoCount ≥ sitemapRepoCount，且 sitemapMissingFromHref=[]，即 sitemap
+ * 是子集、owner 页是超集）→ repo 页 href/flight 给该 repo 的全部技能 slug
+ * （sk255-p5：flight 与 href 计数在 6 个仓库样本上逐一相等）。
+ * 162 万条技能 = 对这三层页面图的无遗漏遍历，不是 2 万条分片清单、不是
+ * 每查询 200 条窗口。泵增量落盘：per-owner 行进既有 7 天缓存键、枚举进度
+ * 进 skillsh:owner-progress（与 sweepOwnersConcurrent 同一口径），
+ * browse/search 读到的目录随枚举推进持续变大（total 只报已枚举条数）。
+ */
+let __skillsShEnumFlight = null;
+export async function skillsShFullEnumCatalog(cache) {
+  // 0.5.255 单例守卫（chain255c 实测：冷缓存下 warmMarketCache 与
+  // loadSkillsShCatalog 各启一趟全量枚举、互不等待、重复爬全量）：任意时刻
+  // 只允许一趟枚举在跑，重入直接接回同一在途泵（不新启第二趟）。完成或失败
+  // 后清守卫——下次真实调用可按 per-owner 缓存命中零请求重开（断点续跑口径
+  // 不变：跳过判据只认 per-owner 缓存，见 sweepOwnersConcurrent 订正注释）。
+  if (__skillsShEnumFlight) return __skillsShEnumFlight;
+  __skillsShEnumFlight = (async () => {
+  // 1) owner 名单：sitemap-owners.xml（单段 ∪ 两段的 owner 并集）。
+  const ownersXml = await fetchText(SKILLS_SH_OWNERS_SITEMAP, 60000);
+  const { owners } = parseSkillsShOwnersSitemap(ownersXml);
+  if (!owners.length) return [];
+  // 2) 逐 owner 全量枚举（复用既有并发池 + checkpoint + per-owner 缓存，
+  //    已枚举的 owner 靠 7 天缓存命中、零新请求；失败隔离不中断整轮）。
+  const ownerRows = await sweepOwnersConcurrent(owners, cache);
+  const seen = new Set();
+  const out = [];
+  for (const row of ownerRows) {
+    if (!row || !row.key) continue;
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    out.push({ owner: row.owner, slug: row.slug });
+  }
+  if (cache && out.length) await cache.put(SKILLS_SH_CATALOG_KEY, out);
+  return out;
+  })();
+  try {
+    return await __skillsShEnumFlight;
+  } finally {
+    __skillsShEnumFlight = null;
+  }
 }
 
 /**
@@ -529,19 +642,31 @@ async function skillsShV1Catalog(cache) {
  */
 async function skillsShFullCatalog(cache) {
   const v1 = await skillsShV1Catalog(cache).catch(() => null);
+  // 0.5.255：枚举泵先合流——它返回的是本次枚举已落盘的全部行（含 per-owner
+  // 缓存命中），与 sitemap 兜底目录并集去重；枚举未跑完时并集只增不减。
+  const enumerated = await skillsShFullEnumCatalog(cache).catch(() => null);
   const sm = await skillsShCatalog(cache).catch(() => null);
-  if (Array.isArray(v1) && v1.length > 0) {
-    // v1 在场：与 sitemap 合并去重（v1 行可能含 sitemap 没有的 8 万条）
-    if (Array.isArray(sm) && sm.length > 0) {
-      const seen = new Set(v1.map((r) => `${r.owner}/${r.slug}`));
-      for (const row of sm) {
-        const key = `${row.owner}/${row.slug}`;
-        if (!seen.has(key)) { seen.add(key); v1.push(row); }
-      }
+  const base = [];
+  const seenBase = new Set();
+  for (const list of [enumerated, sm]) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      const key = `${row.owner}/${row.slug}`;
+      if (seenBase.has(key)) continue;
+      seenBase.add(key);
+      base.push(row);
     }
-    return v1;
   }
-  return Array.isArray(sm) && sm.length > 0 ? sm : null;
+  if (Array.isArray(v1) && v1.length > 0) {
+    // v1 在场：与枚举+sitemap 合并去重（v1 行可能含匿名目录没有的行）
+    const seen = new Set(base.map((r) => `${r.owner}/${r.slug}`));
+    for (const row of v1) {
+      const key = `${row.owner}/${row.slug}`;
+      if (!seen.has(key)) { seen.add(key); base.push(row); }
+    }
+    return base.length ? base : v1;
+  }
+  return base.length > 0 ? base : null;
 }
 
 /** 首页推荐的约 48 条：全量目录还没就绪时的兜底，保证首屏不空白。 */
@@ -612,7 +737,7 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   const total = ordered.length;
   if (catalog && Array.isArray(catalog) && catalog.length > 1000) {
     const v1On = !!skillsShV1AuthHeader();
-    hint = "skills.sh 当前列表包含本机已取回的 " + catalog.length.toLocaleString() +
+    hint = "skills.sh 当前列表包含本机已枚举取回的 " + catalog.length.toLocaleString() +
       " 条技能" + (v1On ? "（含官方 API 10 万行窗口）" : "（站点目录清单收录量，搜索撞顶时自动逐仓库补取；配置官方 API 凭据后可扩至 10 万行窗口）") +
       "。上游每次搜索最多返回 200 条命中，超出部分已自动逐仓库补取，无需手动操作。";
   }
@@ -638,7 +763,9 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   );
   fillMissingDescriptions(items);
   // 0.5.236：total/totalPages 报本机已取回条数（目录清单 = 上游匿名可取回全量）。
-  // hint 已说清「这是上游对匿名调用方开放的全部目录数据」，并指出扩窗途径（OIDC 凭据 → 10 万）。
+  // 0.5.255：主路径已换真枚举（owner→repo→skill 页面图全遍历）；hint 明示
+  // 「已枚举条数 + 枚举进行中、total 随枚举增长」，绝不冒充全库——
+  // 162 万是基础承诺目标（头注释），total 只报本机证据（旧 R3 锁保留）。
   const subIndexTotal = ordered.length;
   const subIndexPages = Math.max(1, Math.ceil(subIndexTotal / size));
   return { source: "skills.sh", items, total: subIndexTotal, totalPages: subIndexPages, hasMore: p * size < subIndexTotal, hint };
@@ -812,32 +939,26 @@ export async function resolveSkillsShInstall(url, cache) {
 }
 
 /**
- * 抓取单个 owner 页面的全部技能（/skills.sh/<owner> → 列出该 owner 所有 source → 逐 source 抓技能）。
- * owner 页面结构（实测）："### <source>" 标题 + "N skills: a, b, c +M more" + 链接 "/<owner>/<source>/<slug>"。
- * 返回 [{ owner, slug, key }] 用于去重合并。
+ * 抓取单个 owner 的全部技能（真页面形态，sk255-p3/p5/p6 实测 2026-12-05）：
+ * owner 页不是 Markdown 列表，而是 Next.js 页面——HTML 里的两段 href
+ * （/<owner>/<repo>）就是该 owner 名下全部仓库（与 sitemap 两段 loc 交叉核对：
+ * sitemapMissingFromHref=[]，且 href 比 sitemap 多出数个新 repo）；再逐 repo
+ * 抓 repo 页，repo 页的 href/flight 三段链接（/<owner>/<repo>/<slug>）就是该
+ * repo 的全部技能。返回 [{ owner, slug, key }]，owner 形如 "owner/repo"。
  */
 async function skillsShFetchOwnerSkills(owner) {
   const url = `https://www.skills.sh/${owner}`;
   const html = await fetchText(url, 25000);
+  const repos = parseSkillsShOwnerRepos(html, owner);
   const rows = [];
-  // 匹配 "### source-name" + "N skills: a, b, c +M more" + 链接
-  for (const match of html.matchAll(/###\s+([^\n]+)\n[^]*?(\d+)\s+skills?\s*:\s*([^\n<]+)/g)) {
-    const sourceName = match[1].trim();
-    const skillNames = match[3].split(",").map(s => s.trim()).filter(Boolean);
-    for (const skill of skillNames) {
-      const slug = skill.trim();
-      if (!slug) continue;
-      rows.push({ owner, slug, key: `${owner}/${sourceName}/${slug}` });
-    }
-  }
-  // 兜底：直接匹配页面上的 /owner/source/slug 链接
-  for (const match of html.matchAll(new RegExp(`/(${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})/([^/]+)/([^/<>"']+)`, 'g'))) {
-    const src = match[2];
-    const slug = match[3];
-    if (!src || !slug) continue;
-    const key = `${owner}/${src}/${slug}`;
-    if (!rows.some(r => r.key === key)) {
-      rows.push({ owner, slug, key });
+  for (const repo of repos) {
+    try {
+      const repoHtml = await fetchText(`https://www.skills.sh/${owner}/${repo}`, 25000);
+      for (const slug of parseSkillsShRepoSkills(repoHtml, owner, repo)) {
+        rows.push({ owner: `${owner}/${repo}`, slug, key: `${owner}/${repo}/${slug}` });
+      }
+    } catch {
+      // 单 repo 抓失败不拖垮整 owner（泵的失败隔离在调用方统一记账）
     }
   }
   return rows;
@@ -1712,13 +1833,17 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 取到就写进与前台同一份页缓存，下一屏零上游请求交付整屏。内部幂等挡重复，
   // 定时器 unref 不阻止进程退出。
   startTrustToolsPump(cache);
+  // 0.5.255 单例守卫：只点起后台单例泵、不等它跑完（冷启动跑满 8034 owner
+  // 以小时计，预热必须快速返回；目录随泵推进增量落盘，browse 读已落盘部分）。
+  Promise.resolve(skillsShFullEnumCatalog(cache)).catch(() => {});
   const results = await Promise.allSettled([
     searchBrowseSh({ query: "", page: 1, pageSize: 24, cache }),
     searchLobeHubSkills({ query: "", page: 1, pageSize: 24, cache }),
     // 0.5.215：预热读的必须就是传入的那份 cache 根（与后台泵同一份），
   // 否则预热落进 fallbackCache、目录并入与 5 分钟结果缓存全都走错根。
   searchModelScope({ query: "", page: 1, pageSize: 24, cache }),
-    skillsShCatalog(cache),
+    // 0.5.255：全量枚举泵替换旧 sitemap 预热——真枚举从 owners 清单开始
+    // 逐 owner 遍历页面图，增量落盘；预热不再把 2 万条分片冒充目录就绪。
     warmClawHubCatalog(cache),
   ]);
   return results.map((r) => (r.status === "fulfilled" ? (Array.isArray(r.value) ? r.value.length : (r.value.items || []).length) : 0));

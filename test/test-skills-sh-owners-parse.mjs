@@ -75,21 +75,26 @@ const OWNER_LOCS = [
     badOnSkillUrl ? "仍匹配 owner/repo/slug 三段" : "");
 }
 
-// P3: ownersExtra 收集去重后的 owner，且不得再 push owner URL 行进目录
-ok("P3 ownersExtra 收集 owner 且去重", /ownersExtra\.push\(\{\s*owner\s*:/.test(SRC) || /ownersExtra\.push\(\{\s*owner\b/.test(SRC), "ownersExtra 未按 owner 入列");
+// P3: owners 名单仍被收集（真形态解析器产出 owner 列表），且不得再 push owner URL 行冒充目录行
+// 0.5.255 订正（chain255d 实测 test-paging 挂死）：旧「ownersExtra.push({owner}) 进
+// skillsShCatalog 再 ②b 内联 sweep」已删——skillsShCatalog 是同步快速兜底（秒级），
+// 逐 owner 枚举只走 skillsShFullEnumCatalog 单例泵。判据改为：①真形态解析器
+//  parseSkillsShOwnersSitemap 在场且被枚举泵消费；②owners 名单去重收集（seenOwner）；
+// ③不得再 push owner 行当技能行。
+ok("P3 owners 名单真形态解析+去重收集（枚举泵消费）", has("parseSkillsShOwnersSitemap") && /seenOwner/.test(SRC) && /parseSkillsShOwnersSitemap\(ownersXml\)/.test(SRC), "真形态解析器未被枚举泵消费");
 
-// P4: sweep 真的拿到这批 owner（0.5.248：分批调用，sweepOwnersConcurrent(batch, cache) 的 batch 来自 ownersExtra.slice）
-ok("P4 sweepOwnersConcurrent 收到 ownersExtra 的 owner 列表（直连或分批 batch）",
-  /sweepOwnersConcurrent\(\s*ownersExtra\.map\(\s*\(\s*\w+\s*\)\s*=>\s*\w+\.owner\s*\)/.test(SRC)
-  || /sweepOwnersConcurrent\(\s*ownersExtra\.map\(\s*o\s*=>\s*o\.owner\s*\)/.test(SRC)
-  || (/sweepOwnersConcurrent\(\s*batch\s*,\s*cache\s*\)/.test(SRC)
-      && /ownersExtra\.slice\(ob,\s*ob\s*\+\s*SKILLS_SH_MAX_CONCURRENT_SWEEPS\)\.map\(\s*\w+\s*=>\s*\w+\.owner\s*\)/.test(SRC)),
-  "sweep 未接到 owner 列表");
+// P4: sweep 真的拿到这批 owner——枚举泵入口把 owners 名单交 sweepOwnersConcurrent
+// （0.5.255：旧 ②b 内联分批调用已删，改为 skillsShFullEnumCatalog(owners, cache) 直连）
+ok("P4 sweepOwnersConcurrent 收到 owners 名单（枚举泵直连）",
+  /sweepOwnersConcurrent\(\s*owners\s*,\s*cache\s*\)/.test(SRC), "sweep 未接到 owner 列表");
 
 // P5: owner 页抓回行带 { owner, slug, key }，并入目录时按 key 去重
+// 0.5.255 订正（页面图真形态）：行形仍是 {owner, slug, key}，但 owner 字段是
+// `${owner}/${repo}`（键 = owner/repo/slug），不再是旧 Markdown 解析的纯 owner——
+// 判据跟随真形态；keyFromSrc 那段旧字符串恒假、与 0.5.255 真页面路径无关，
 {
-  const rowShape = /rows\.push\(\{\s*owner,\s*slug,\s*key/.test(SRC);
-  const keyFromSrc = /const key = `\$\{owner\}\/\$\{src\}\/\$\{slug\}`/.test(SRC);
+  const rowShape = /rows\.push\(\{\s*owner: `\$\{owner\}\/\$\{repo\}`, slug, key: `\$\{owner\}\/\$\{repo\}\/\$\{slug\}`/.test(SRC);
+  const keyFromSrc = /key: `\$\{owner\}\/\$\{repo\}\/\$\{slug\}`/.test(SRC);
   ok("P5 owner 抓回行是 {owner, slug, key} 真技能行", rowShape && keyFromSrc, rowShape ? "" : "owner 行形状不符 {owner, slug, key}");
 }
 ok("P5b sweep 结果按 key 去重并入目录", /for \(const row of ownerRows\)[\s\S]{0,200}seen\.has\(row\.key\)/.test(SRC), "sweep 结果未按 key 去重");

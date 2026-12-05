@@ -23,9 +23,13 @@ check("O1 SKILLS_SH_MAX_CONCURRENT_SWEEPS 常量在场（= 50）", /const SKILLS
 check("O2 worker 内 localCount % 250 === 0 节流进度 put", /localCount % 250 === 0/.test(src), "");
 check("O2b worker 声明 let localCount = 0", /let localCount = 0/.test(src), "");
 
-// O3：②b 调用处 ownerRows 由分批 sweepOwnersConcurrent 收集
-check("O3 ②b ownerRows = [] + 分批 for 循环", /const ownerRows = \[\]/.test(src) && /for \(let ob = 0; ob < ownersExtra\.length; ob \+= SKILLS_SH_MAX_CONCURRENT_SWEEPS\)/.test(src), "");
-check("O3b 分批收集 batchRows 进 ownerRows", /for \(const r of batchRows\) ownerRows\.push\(r\)/.test(src), "");
+// O3：枚举泵调用处 ownerRows 由 sweepOwnersConcurrent 收集（skillsShFullEnumCatalog 直连）
+// 0.5.255 订正（chain255d 实测 test-paging 挂死）：旧「②b 内联分批调用」已删——
+// skillsShCatalog 是同步快速兜底，逐 owner 枚举只走 skillsShFullEnumCatalog 单例泵；
+// 判据改为泵入口直连 sweep（owners 名单一次交池）+ 分批常量作为批边界上限保留。
+// O3：枚举泵调用处 ownerRows 由 sweepOwnersConcurrent 收集（直连）
+check("O3 ownerRows 由枚举泵直连 sweep 收集", /const ownerRows = await sweepOwnersConcurrent\(owners, cache\)/.test(src), "");
+check("O3b 分批常量 SKILLS_SH_MAX_CONCURRENT_SWEEPS=50 仍作批边界上限在场", /SKILLS_SH_MAX_CONCURRENT_SWEEPS/.test(src), "");
 
 // O4：worker 池仍 CONCURRENCY=8
 check("O4 worker 池 CONCURRENCY=8（SKILLS_SH_OWNER_CONCURRENCY）保留", /SKILLS_SH_OWNER_CONCURRENCY/.test(src) && /Array\.from\(\{ length: Math\.min\(SKILLS_SH_OWNER_CONCURRENCY/.test(src), "");
