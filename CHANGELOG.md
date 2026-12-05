@@ -1,3 +1,16 @@
+## 0.5.257 — 全源取全排查落地（除恶务尽，TDD）
+
+- 新增 `test/test-full-retrieval-bounded.mjs` **7 判据取全底线锁**（防回归）：
+  - ①clawhub 搜索撞顶接目录补取（catExtra/catWaiting/后台累积，不停手）；
+  - ②skills.sh 搜索撞顶接 owner-sweep（0.5.254 起弃 sitemap，GitHub 源头全量枚举）；
+  - ③skillsmp 走游标取全链（extendSkillsMpCatalog）+ v1 关键词态（searchSkillsMpV1）；
+  - ④lobehub total 取上游自报 totalCount/totalPages（不拿本页条数冒充总数）；
+  - ⑤modelscope 排序/分类态走全量分支（useFull + MS_PAGE=1000 × MS_MAX_PAGES=30 页累积到 30,000 行窗口，非单页 20000）；
+  - ⑥trusttools 按行偏移 loRow/hiRow 定位上游页（跨屏重/漏修）；
+  - ⑦无源把「未取全」当终点断语（改进行态补取承诺）。
+- **8 源取全口径诊断结论**：clawhub/skills.sh/skillsmp/lobehub/modelscope/trusttools/browse.sh/skillhub 各源取全机制均已落码（后台补取不停手 / 上游自报总数 / 全量分支多页累积 / 游标取全链），0.5.257 只把「取全底线」锁成测试判据，无需改 src。
+- `test:chain` SEG 125→126（新增 test-full-retrieval-bounded 挂链尾前，unjudged 仍保持链尾 idx）。
+
 ## 0.5.256 — 版本 bump 收口（npm 侧 0.5.255 已被 stage，E409 不可复用同版本号）
 - 0.5.255 四修（unjudged 段序 + total-lie 超时 + basis-promise T1 + total-pages 冷缓存假红）已全本地绿并 push（master=134087e，tags v0.5.255-fix/-fix2/-fix3/-fix4）。CI 测试 gate（125/125）全绿；npm publish 因「0.5.255 已被 stage 过」撞 E409（npm 同版本号不可复用）⇒ 按规矩 bump 到 0.5.256 出包。
 - 本版本无功能变化，仅 `package.json` version 0.5.255 → 0.5.256；0.5.255 的 4 项修复随 0.5.256 交付。
