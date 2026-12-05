@@ -1,3 +1,8 @@
+## 0.5.256 — 版本 bump 收口（npm 侧 0.5.255 已被 stage，E409 不可复用同版本号）
+- 0.5.255 四修（unjudged 段序 + total-lie 超时 + basis-promise T1 + total-pages 冷缓存假红）已全本地绿并 push（master=134087e，tags v0.5.255-fix/-fix2/-fix3/-fix4）。CI 测试 gate（125/125）全绿；npm publish 因「0.5.255 已被 stage 过」撞 E409（npm 同版本号不可复用）⇒ 按规矩 bump 到 0.5.256 出包。
+- 本版本无功能变化，仅 `package.json` version 0.5.255 → 0.5.256；0.5.255 的 4 项修复随 0.5.256 交付。
+- 收口动作：push master + tag v0.5.256 → CI 绿 → `gh release create v0.5.256`（Latest）→ npm 0.5.256 trusted publishing 核对（_npmUser=GitHub Actions）→ 安装验证。
+
 ## 0.5.255 —
 
 - **feat: skills.sh 全量枚举真路径落地（owner→repo→skill 页面图遍历）+ 0.5.254 假验收订正**
