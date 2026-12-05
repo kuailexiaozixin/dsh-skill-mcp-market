@@ -185,7 +185,11 @@ console.log('Test 12: SkillHub 钳制后的请求页宽必须用于分页判据�
   check('上游没报 total 时不给数字', !SH.includes('Number(data.total ?? items.length) || items.length'), '仍拿本页条数兜底');
   let shSeen = null;
   globalThis.fetch = async (url) => {
-    shSeen = String(url);
+    // 0.5.255：这条路径上 searchSkills 在冷缓存时会顺带去取 skills.sh 目录（暖缓存），
+    // 旧写法无条件记「最后一次 fetch」会把 skills.sh 的 URL 记成 shSeen，于是 CI 冷缓存
+    // 必红、本地热缓存偶尔假绿。判据只认 skillhub 域发出的那一条，别的域一律不记。
+    const u = String(url);
+    if (u.indexOf('api.skillhub.cn') >= 0) shSeen = u;
     const skills = [];
     for (let i = 0; i < 50; i++) skills.push({ slug: 'lead-s' + i, name: 'n', description: '', displayName: 'd' });
     const data = { skills };
