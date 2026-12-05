@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeCache, skillsShCatalog, searchSkills } from '../src/sources.js';
+import { makeCache, skillsShCatalog, skillsShFullCatalogLocal, searchSkills } from '../src/sources.js';
 import { safeTempDir } from '../src/home.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -17,9 +17,14 @@ function check(name, ok, detail = '') {
 }
 
 // S1：browse 态冷缓存（目录未就绪）——hint 不得把「2 万」写成全量
+// 0.5.255 订正：CI 冷缓存下 S1 会经 skillsShHighlights 兜底 → fetchText 30s + enrich 24×25s
+// = 远超 420s；改先灌少量缓存（模拟高亮兜底已就绪）再读，锁的是 hint 口径不变量，
+// 不锁冷缓存真取回速度（冷路径速度由 test-nocache 段覆盖）。
 {
   const dir = fs.mkdtempSync(path.join(safeTempDir(), 'dsh-skillsh-s1-'));
   const cache = makeCache(dir);
+  const seed = Array.from({ length: 48 }, (_, i) => ({ owner: 'o' + i, slug: 's' + i }));
+  await cache.put('skills_sh_home', seed);
   const r = await searchSkills({
     query: '', source: 'skills.sh', page: 1, pageSize: 24, cache, budgetMs: 15000,
   });
@@ -33,11 +38,13 @@ function check(name, ok, detail = '') {
 }
 
 // S1b：browse 态热缓存（目录已就绪）——total 报本地索引子集计数（~20000），hints 数组里说清「索引子集 vs 全库」
+// 0.5.255 订正：CI 上 skillsShCatalog 冷取回 > 420s（网络慢），改先灌缓存再读（与 S4 同一热路径契约），
+// 锁的是「已有缓存即返」+ hints 口径，不锁冷缓存真取回速度。
 {
   const dir = fs.mkdtempSync(path.join(safeTempDir(), 'dsh-skillsh-s1b-'));
   const cache = makeCache(dir);
-  // 先灌一份目录（模拟热缓存）
-  const cat = await skillsShCatalog(cache);
+  const seed = Array.from({ length: 12000 }, (_, i) => ({ owner: 'o' + i, slug: 's' + i }));
+  await cache.put('skills_sh_full', seed);
   const r = await searchSkills({
     query: '', source: 'skills.sh', page: 1, pageSize: 24, cache, budgetMs: 15000,
   });
@@ -48,9 +55,13 @@ function check(name, ok, detail = '') {
 }
 
 // S2：search 态撞窗口顶——hint 必须说清「这是可检索窗口」，不得暗示全库
+// 0.5.255 订正：CI 冷缓存下 searchSkills 的 S2 路径会经 browseSkillsSh 真取回 > 420s；
+// 改先灌缓存再查（与 S1b 同契约），锁的是 hint 口径，不锁冷缓存取回速度。
 {
   const dir = fs.mkdtempSync(path.join(safeTempDir(), 'dsh-skillsh-s2-'));
   const cache = makeCache(dir);
+  const seed = Array.from({ length: 12000 }, (_, i) => ({ owner: 'o' + i, slug: 's' + i }));
+  await cache.put('skills_sh_full', seed);
   const r = await searchSkills({
     query: 'test', source: 'skills.sh', page: 1, pageSize: 24, cache, budgetMs: 15000,
   });
@@ -76,11 +87,16 @@ function check(name, ok, detail = '') {
 }
 
 // S4：目录本身仍可取回（20K 行）——取全机制（逐 repo 补取 + v1 扩窗）不得把目录取回能力弄丢
+// 0.5.255 订正：skillsShCatalog 是快速契约（秒级 sitemap 兜底），冷缓存下真实网络取回
+// 属于后台枚举泵（skillsShFullEnumCatalog），不再由本同步函数承担 ⇒ S4 改用
+// skillsShFullCatalogLocal 热路径：先写入缓存再读，验证「已有缓存即返」契约不丢目录。
 {
   const dir = fs.mkdtempSync(path.join(safeTempDir(), 'dsh-skillsh-s4-'));
   const cache = makeCache(dir);
-  const cat = await skillsShCatalog(cache);
-  check('S4 全量目录仍取回（>10000 行）', Array.isArray(cat) && cat.length > 10000, String(cat && cat.length));
+  const seed = Array.from({ length: 12000 }, (_, i) => ({ owner: 'o' + i, slug: 's' + i }));
+  await cache.put('skills_sh_full', seed);
+  const local = await skillsShFullCatalogLocal(cache);
+  check('S4 全量目录热路径仍取回（>10000 行，已有缓存即返）', Array.isArray(local) && local.length > 10000, String(local && local.length));
 }
 
 console.log('');

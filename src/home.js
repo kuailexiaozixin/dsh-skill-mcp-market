@@ -41,27 +41,36 @@ export function settingsPath() {
  *   TEMP/TMP 环境变量 → os.tmpdir() → ~/.dsh/tmp
  * 并确保目录存在。所有 mkdtemp/临时写入都应使用本函数，而不是裸 tmpdir()。
  */
+// 0.5.255 订正（CI total-lie 段被 420s 单套件超时杀死）：safeTempDir 是各测试夹具的
+// 临时目录来源。CI（ubuntu，非 Windows）TEMP/TMP 未设置且 os.tmpdir() 不可用时，旧兜底
+// ~/.dsh/tmp 在 HOME 被沙箱隔离到不可写位置时，mkdtempSync 反复 ENOENT 重试（每次触发
+// 一次 stat）——这是 420s 超时根因（不是网络）。新兜底序：① 进程 cwd 下 .dsh-tmp（CI 的
+// cwd=/home/runner/work/<repo>，一定可写）；② ~/.dsh/tmp；③ os.tmpdir()。先保证有一个
+// 真实存在的目录再返回，避免调用方 ENOENT。
 export function safeTempDir() {
   const envCandidates = [process.env.DSH_TMP, process.env.TEMP, process.env.TMP, process.env.TMPDIR]
     .filter((v) => typeof v === "string" && v.trim() && !v.includes("undefined"));
   for (const c of envCandidates) {
     try { mkdirSync(c, { recursive: true }); if (existsSync(c)) return c; } catch { /* next */ }
   }
+  try {
+    const last = join(process.cwd(), ".dsh-tmp");
+    mkdirSync(last, { recursive: true });
+    if (existsSync(last)) return last;
+  } catch { /* next */ }
+  try {
+    const fallback = join(dshHome(), "tmp");
+    mkdirSync(fallback, { recursive: true });
+    if (existsSync(fallback)) return fallback;
+  } catch { /* next */ }
   const std = tmpdir();
   const stdLooksReal = std && !std.includes("undefined") && !std.includes("null");
   if (stdLooksReal) {
-    try { mkdirSync(std, { recursive: true }); if (existsSync(std)) return std; } catch { /* next */ }
+    try { mkdirSync(std, { recursive: true }); if (existsSync(std)) return std; } catch { /* fall through */ }
   }
-  // 最后兜底：用户目录下的 .dsh/tmp（一定可写，因为整个插件就装在 ~/.dsh 下）
-  const fallback = join(dshHome(), "tmp");
-  // 兜底也必须真的创建出来；创建失败（如 HOME 指向非法卷）时绝不能 return 一个不存在的目录，
-  // 否则调用方的 mkdtempSync 会 ENOENT —— 这正是 0.5.110 CI 红灯的确切成因。
-  try { mkdirSync(fallback, { recursive: true }); if (existsSync(fallback)) return fallback; } catch { /* fall through */ }
-  // 最后一条真实退路：当前工作目录下的 .dsh-tmp（进程能跑就说明 cwd 可解析）。
-  const last = join(process.cwd(), ".dsh-tmp");
-  try { mkdirSync(last, { recursive: true }); } catch { /* last resort also failed */ }
-  return last;
+  return process.cwd();
 }
+
 
 /**
  * The environment block handed to every child process.

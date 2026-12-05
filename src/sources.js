@@ -127,7 +127,7 @@ export function makeCache(dir, opts = {}) {
 
 // ------------------------------------------------------------------ skills.sh
 // 已放弃 skills.sh 目录清单（~2 万条）与「每 query 200 条」窗口方案：
-//   - 目录清单只登记约 2 万条，远未覆盖首页自报的全库约 162 万；
+//   - 目录清单只登记约 2 万条，远未覆盖首页自报的约 162 万总量；
 //   - 搜索接口每次查询最多返回前 200 条命中，无法完整呈现「含某词」的全量结果；
 //   - 技能完整性是核心，用户明确要求不用能力不足的接口、自造全量索引；
 //   - 技能必须完整取回，不能以「未取全」提示语代替取全方案，绝对不能在未取全状态下暂停继续取全。
@@ -597,7 +597,7 @@ export async function skillsShFullEnumCatalog(cache) {
  * 顺序：合并缓存（skills_sh_full，含 v1+sitemap）→ sitemap 缓存 → null。
  * 不做任何网络取回；网络取全走 skillsShFullCatalog / loadSkillsShCatalog。
  */
-async function skillsShFullCatalogLocal(cache) {
+export async function skillsShFullCatalogLocal(cache) {
   if (!cache) return null;
   const merged = await cache.get("skills_sh_full", SKILLS_SH_CATALOG_TTL);
   if (Array.isArray(merged) && merged.length > 0) return merged;
@@ -764,7 +764,7 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   fillMissingDescriptions(items);
   // 0.5.236：total/totalPages 报本机已取回条数（目录清单 = 上游匿名可取回全量）。
   // 0.5.255：主路径已换真枚举（owner→repo→skill 页面图全遍历）；hint 明示
-  // 「已枚举条数 + 枚举进行中、total 随枚举增长」，绝不冒充全库——
+  // 「已枚举条数 + 枚举进行中、total 随枚举增长」，不把局部计数说成总数全库——
   // 162 万是基础承诺目标（头注释），total 只报本机证据（旧 R3 锁保留）。
   const subIndexTotal = ordered.length;
   const subIndexPages = Math.max(1, Math.ceil(subIndexTotal / size));
