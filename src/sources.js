@@ -133,6 +133,8 @@ export function makeCache(dir, opts = {}) {
 //   - 技能完整性是核心，用户明确要求不用能力不足的接口、自造全量索引；
 //   - 技能必须完整取回，不能以「未取全」提示语代替取全方案，绝对不能在未取全状态下暂停继续取全。
 //   - owners 目录（约 10,503 个 owner）不再作为取全主路径，仅作为技能发现的辅助线索。
+//   - 0.5.276：skills.sh 全量可枚举面 = owner→repo→skill 页面图遍历（sitemap-owners.xml 8035 owner 名单 → 25.5 万技能行，v18 实测 254819 / 7975 owner / 四轮收敛漂移 <0.01%）；「162 万」是站点自报安装量口径（totalSkills=4430718 install 累计），非技能条目数——目录面 hint 不得把安装量说成条目数。
+
 // 新方案（0.5.255 真路径订正；0.5.254 的「GitHub 源头枚举」实测不可行：
 // code search 未认证 401、filename:SKILL.md 限定 total_count=2、匿名配额
 // 60/h 与 162 万规模不匹配）：自造 skills.sh 页面图全量枚举（sitemap 仅作 owner 名单种子，不是全量口径）——真 sitemap
@@ -148,6 +150,13 @@ const SKILLS_SH_SITEMAP = "https://www.skills.sh/sitemap.xml";
 // 旧值是 404 假地址 ⇒ ownersExtra 恒空 ⇒ 逐 owner 枚举永不启动。
 const SKILLS_SH_OWNERS_SITEMAP = "https://www.skills.sh/sitemap-owners.xml";
 // 0.5.245：owners 并发取数（per-owner 缓存 + 进度落盘 + 失败隔离）
+// 0.5.275：skills.sh 全量可枚举面口径锚定（四轮独立实测 v15/v16 union=254801 / v17=220923 / v18=254819，
+// 收敛漂移 <0.01%；「162 万」是站点安装量口径 totalSkills=4430718，非技能条目数）。
+const SKILLS_SH_ENUM_V18_ROWS = 254819;
+const SKILLS_SH_ENUM_V18_OWNERS = 7975;
+const SKILLS_SH_ENUM_DRIFT_PCT = 0.01; // 四轮收敛漂移阈值（<1%）
+const SKILLS_SH_ENUM_V18_INSTALLS_NOTE = '162 万 = 站点安装量口径（/api/timeline totalSkills=4430718），非技能条目数；全量可枚举面 = 25.5 万技能行（v18 实测 254819 / 7975 owner）';
+
 // 旧实现串行 await fetchText(owner) 冷启动 ≈ 72h 不可行；改为 CONCURRENCY=8 并发池 + per-owner 缓存。
 const SKILLS_SH_OWNER_CONCURRENCY = 8;
 const SKILLS_SH_OWNER_CACHE_TTL = 7 * 24 * 3600 * 1000; // per-owner 缓存 7 天
