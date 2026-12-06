@@ -151,7 +151,7 @@ const REG_SRC = readRepo("src/mcp-registry.js");
 const LOB_SRC = readRepo("src/lobehub-market.js");
 const IDX_SRC = readRepo("index.js");
 const idxHas = (needle) => IDX_SRC.split(NL).some((l) => l.indexOf(needle) >= 0);
-const ENV_LINE = 25, REG_KEY_LINE = 232, REG_FB_LINE = 322, LOB_REG_LINE = 29, LOB_VIEW_LINE = 249;
+const ENV_LINE = 25, REG_KEY_LINE = 232, REG_FB_LINE = 327, LOB_REG_LINE = 29, LOB_VIEW_LINE = 249;
 // 0.5.267 行号重登记：REG_KEY_LINE 228→232、REG_FB_LINE 318→322（0.5.267 在 mcp-registry.js
 // searchMcpRegistry 内加 4 行注释 + 1 行 terms.map 改动，使其后所有行号 +4；ENV/LOB 文件未动）。
 check("导出位置锁死（改签名/挪函数=重新登记行号，判据本身也要重新看）",
@@ -667,30 +667,30 @@ await block("Test 9: 反证 —— fallbackCards 的五个变异（对应 Test 2
     const f = fallbackCore(mutateLine(stripExports(REG_SRC), n, (l) => l.replace(nd, rep)));
     return f && ((q) => f(rows)(q));
   };
-  await counterproof("src/mcp-registry.js:324", "空 query 全量判据红（漏掉 !q 的取反后 index.js:237 的分类首屏拿到空列表）",
-    clean, mut(324, "!q ||", "q &&"),
+  await counterproof("src/mcp-registry.js:329", "空 query 全量判据红（漏掉 !q 的取反后 index.js:237 的分类首屏拿到空列表）",
+    clean, mut(329, "!q ||", "q &&"),
     (g) => g("").length === rows.length && g().length === rows.length,
-    () => lineAt(REG_SRC, 324).indexOf("!q ||") >= 0);
-  await counterproof("src/mcp-registry.js:324", "只命中描述也算命中判据红（匹配面缩到只剩 name，搜「结构检查」的用户看不到那张卡）",
-    clean, mut(324, DOLLAR + "{entry.description}", ""),
+    () => lineAt(REG_SRC, 329).indexOf("!q ||") >= 0);
+  await counterproof("src/mcp-registry.js:329", "只命中描述也算命中判据红（匹配面缩到只剩 name，搜「结构检查」的用户看不到那张卡）",
+    clean, mut(329, DOLLAR + "{entry.description}", ""),
     (g) => { const s = g("结构检查"); return s.length === 1 && s[0].slug === "io.github.arifulislamat/database-mcp-sqlite"; },
-    () => lineAt(REG_SRC, 324).indexOf(DOLLAR + "{entry.description}") >= 0);
-  await counterproof("src/mcp-registry.js:324", "query 归一判据红（去掉 toLowerCase，面板大写查询直接筛空）",
-    clean, mut(324, BT + ".toLowerCase().includes(q)", BT + ".includes(q)"),
+    () => lineAt(REG_SRC, 329).indexOf(DOLLAR + "{entry.description}") >= 0);
+  await counterproof("src/mcp-registry.js:329", "query 归一判据红（去掉 toLowerCase，面板大写查询直接筛空）",
+    clean, mut(329, BT + ".toLowerCase().includes(q)", BT + ".includes(q)"),
     (g) => { const h = g("CHROME devtools"); return h.length === 1 && h[0].slug === "io.github.Async23/chrome-devtools-mcp"; },
-    () => lineAt(REG_SRC, 324).indexOf(BT + ".toLowerCase().includes(q)") >= 0);
-  await counterproof("src/mcp-registry.js:328", "字段自洽判据红（name 不再是 slug 末段，面板标题与安装命令对不上）",
-    clean, mut(328, "entry.name.split(" + DQ + "/" + DQ + ").pop()", "entry.name"),
+    () => lineAt(REG_SRC, 329).indexOf(BT + ".toLowerCase().includes(q)") >= 0);
+  await counterproof("src/mcp-registry.js:333", "字段自洽判据红（name 不再是 slug 末段，面板标题与安装命令对不上）",
+    clean, mut(333, "entry.name.split(" + DQ + "/" + DQ + ").pop()", "entry.name"),
     (g) => g().every((c) => c.name === c.slug.split("/").pop()),
-    () => lineAt(REG_SRC, 328).indexOf("entry.name.split(") >= 0);
-  await counterproof("src/mcp-registry.js:337", "可安装判据红（installable 翻假，兜底卡从「可安装」退化成只能看的死条目）",
-    clean, mut(337, "installable: true", "installable: false"),
+    () => lineAt(REG_SRC, 333).indexOf("entry.name.split(") >= 0);
+  await counterproof("src/mcp-registry.js:342", "可安装判据红（installable 翻假，兜底卡从「可安装」退化成只能看的死条目）",
+    clean, mut(342, "installable: true", "installable: false"),
     (g) => g().every((c) => c.installable === true),
-    () => lineAt(REG_SRC, 337).indexOf("installable: true") >= 0);
-  await counterproof("src/mcp-registry.js:330", "不编造上游数字判据红（兜底清单没有分类，硬塞 category 后面板会把它当真实分类筛选面）",
-    clean, mut(330, "category: " + DQ + DQ, "category: " + DQ + "developer-tools" + DQ),
+    () => lineAt(REG_SRC, 342).indexOf("installable: true") >= 0);
+  await counterproof("src/mcp-registry.js:335", "不编造上游数字判据红（兜底清单没有分类，硬塞 category 后面板会把它当真实分类筛选面）",
+    clean, mut(335, "category: " + DQ + DQ, "category: " + DQ + "developer-tools" + DQ),
     (g) => g().every((c) => c.category === ""),
-    () => lineAt(REG_SRC, 330).indexOf("category: " + DQ + DQ) >= 0);
+    () => lineAt(REG_SRC, 335).indexOf("category: " + DQ + DQ) >= 0);
 });
 
 // ================================================================ Test 10: 反证 lobehubRegistered
