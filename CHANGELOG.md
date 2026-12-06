@@ -1,3 +1,14 @@
+## 0.5.267 — MCP registry 多词搜索逐词全查（除恶务尽，TDD）
+
+- **修复「截断词表」未取全隐患**（`src/mcp-registry.js` searchMcpRegistry）：
+  - 多词搜索此前只并查前 3 个 term（`terms.slice(0, 3).map(...)`），第 4+ 个词永不查；打分却用全量 terms，取数与打分口径不一致。
+  - 改为逐词全查（`terms.map(...)`），词数通常 ≤5 并发无压力；打分口径与取数词表一致。
+- **TDD**：`test/test-full-retrieval-bounded.mjs` 加 Test 8 两判据（词表不截断 + 逐词并查在场），10→12 判据；RED 10/2 → GREEN 12/0；变异刀自证（改回截断版咬红 10/2、还原 12/0、RESTORED_IDENTICAL=true）。
+- **测试段行号重登记（0.5.267，test-unjudged-exports.mjs，因 0.5.267 在 mcp-registry.js:173 加 4 行注释 +1 行 terms.map 改动致行号漂移）**：
+  - `REG_KEY_LINE` 228→232（`registryCatalogueCacheKey` export 行）；`REG_FB_LINE` 318→322（`fallbackCards` export 行）。
+  - Test 8/9 反证锚点：`:229/:230` 键形态/query归一/空query落all/size钳位/pageSize回落 → `:233/:234`；`:320/:324/:326/:333` fallbackCards 锚点 → `:324/:328/:330/:337`。
+- **复验勘误（0.5.267，除恶务尽）**：0.5.266 报告的「126 段全绿」未含本批复验——test:chain 实际 125 段，SEG51 profile-sync 本机 2/0（镜像漂移，非回归）；test-unjudged-exports 因上条行号漂移曾 106/12 红，重登记后 111/0。本版已修。
+
 ## 0.5.266 — 搜索源逆向研究轮（8 源取全口径复核全保持，无新改动）
 
 - **8 源取全口径只读复核（本轮无 src 改动，仅版本号推进）**：

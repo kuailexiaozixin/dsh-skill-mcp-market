@@ -170,7 +170,11 @@ export async function searchMcpRegistry({ query = "", pageSize = 60, cursor = ""
   // while each word alone returns hits. Search the tokens separately and rank the union by
   // how many of them a card actually matches.
   if (!cursor && terms.length > 1) {
-    const lists = await Promise.all(terms.slice(0, 3).map((term) => searchRegistryTerm(term, pageSize, cache)));
+    // Every token is searched (0.5.267): a previous slice(0, 3) silently dropped the 4th+
+    // token, so a query like "playwright stealth browser automation" never looked up
+    // "automation" while still scoring against it. Query word counts are small, so the
+    // per-token fan-out needs no hard cap.
+    const lists = await Promise.all(terms.map((term) => searchRegistryTerm(term, pageSize, cache)));
     const merged = new Map();
     for (const item of lists.flatMap((list) => list.items)) {
       const hay = `${item.slug} ${item.name} ${item.description}`.toLowerCase();
