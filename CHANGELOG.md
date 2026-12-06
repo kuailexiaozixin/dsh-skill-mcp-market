@@ -1,3 +1,11 @@
+## 0.5.265 — 回退后基线收口（npm 跳号 0.5.258–0.5.264 已被误发占用，跳至 0.5.265）
+
+- **工作区漂移订正（与 0.5.257 基线一致）**：
+  - 还原工作区 `client.js` 到 HEAD（合并入口 title 回「未列出的分类已合并到这里」+ harvest 下发回条件展开 `...(env.tailCovers ? { tailCategories } : {})`，非合并态 body 无 tailCategories 键）；
+  - `test-full-retrieval-bounded.mjs` 的 `const W` 由硬编码绝对路径改 `process.cwd()`（CI runner 路径 ENOENT 修，本地/CI 同口径）；
+  - `publish.yml` 加 `rollback_deprecate` 输入步骤（CI 侧尝试弃用误发版，OIDC 权限不足时如实失败须走本机 2FA）。
+- **版本说明**：0.5.258–0.5.264 曾被误发到 npm（内容含已回退的 js-reverse 改动），npm 版本号不可复用，故本版跳至 0.5.265；功能面与 0.5.257 基线一致（全链 126 段绿）。
+
 ## 0.5.257 — 全源取全排查落地（除恶务尽，TDD）
 
 - 新增 `test/test-full-retrieval-bounded.mjs` **7 判据取全底线锁**（防回归）：
