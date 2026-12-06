@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 
-const repoDir = path.resolve('D:/DeepSeek Harness WorkSpace/dsh-market');
+const repoDir = process.cwd();
 function read(p) {
   try { return fs.readFileSync(path.join(repoDir, p), 'utf8'); } catch { return ''; }
 }
