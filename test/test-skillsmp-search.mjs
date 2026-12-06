@@ -217,10 +217,11 @@ check('v1 的请求参数形是 {q,page,limit}（唯一出口）', !!v1Params, b
 check('浏览通路里不再有 URLSearchParams({ q ... }) 形式', !/new URLSearchParams\(\s*\{\s*q[,:]/.test(browseBody), JSON.stringify((browseBody.match(/new URLSearchParams\([^)]{0,40}/g) || [])));
   check('searchSkillsMp 区域内不再以 p * size 造总数', !/p\s*\*\s*size\s*\+/.test(body), '');
   check('请求参数键只有 page/limit/search', /params\.set\("search", q\)/.test(body) && !/params\.set\("(q|keyword|query)"/.test(body), '');
-  check('limit 上限取自实测接受值（SKILLSMP_MAX_LIMIT）', /Math\.min\(SKILLSMP_MAX_LIMIT/.test(body), '');
+  check('limit 上限取自实测接受值（SKILLSMP_LEGACY_MAX_LIMIT，0.5.272 按端点分治后）', /Math\.min\([^)]*SKILLSMP_LEGACY_MAX_LIMIT/.test(body), '');
   // 边界值必须有上游原文支撑（用户 2026-11-22 点名：48 落在 40 与 50 之间的未知区）：
   // 交错重放 4 轮实测 48 → HTTP 200 n=48，49/50 → HTTP 400 且错误体自己写「between 1 and 48」。
-  check('SKILLSMP_MAX_LIMIT 等于上游自报的边界 48', /const SKILLSMP_MAX_LIMIT = 48;/.test(src), '边界与上游原文不符');
+  // 0.5.272 注：该组取证只绑旧端点；v1 自己的上限 50 与 INVALID_LIMIT 原文由 test-skillsmp-limit50 锁。
+  check('SKILLSMP_LEGACY_MAX_LIMIT 等于上游自报的边界 48', /const SKILLSMP_LEGACY_MAX_LIMIT = 48;/.test(src), '边界与上游原文不符');
   check('边界取证写明上游原文与重放轮次', /Invalid limit; expected one integer between 1 and 48/.test(src) && /交错重放 4 轮/.test(src), '注释里没有可复核的上游证据');
 }
 

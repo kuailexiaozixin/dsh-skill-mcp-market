@@ -1689,14 +1689,19 @@ export async function lobehubAgentSkill(identifier) {
 //     documents 那一轮探针超时（可浏览性未知，不是被拒）。没有公开的编目端点可查，所以运行时必须保留 400 兜底。
 // 其余判据（search= 键、limit 上界）同样以那组实测为准，注释只写复核过的事实。
 const SKILLSMP_TTL = 10 * 60 * 1000;
-// limit 上界不是推测值：上游自己把边界写在错误体里。交错重放 4 轮（48/49/40/50 交替，排除
-// 「请求次数触发 Cloudflare 挑战」这一混淆项）原文：limit=48 → HTTP 200 n=48（4/4 轮），
+// limit 上界按端点分治（0.5.272）：两端的取证各绑自己的端点，不许再共用一个值——
+// 关键词态的 v1（/api/v1/skills/search）上限是 50，浏览/分类态的旧端点（/api/skills）
+// 上限是 48。历史上「48」来自旧端点的一组交错重放 4 轮（48/49/40/50 交替，排除
+// 「请求次数触发 Cloudflare 挑战」这一混淆项），原文：limit=48 → HTTP 200 n=48（4/4 轮），
 // limit=49 与 limit=50 → HTTP 400 Bad Request，body =
 //   {"error":"Invalid limit; expected one integer between 1 and 48",...}（4/4 轮同形）；
 // 44/45/46/47 另经 getJsonEscalating（插件真实取数路径）逐个实测 n=limit。
-// 注意：裸 fetch 对这些请求拿到的是 403「Just a moment...」挑战页，那不是上游对 limit 的答复，
-// 所以取证必须走 getJsonEscalating/python 传输。旧实现钳到 50 = 每页宽 48~50 的请求都会被拒。
-const SKILLSMP_MAX_LIMIT = 48;
+// 注意：裸 fetch 对旧端点请求拿到的是 403「Just a moment...」挑战页（整族现已 403），
+// 那不是上游对 limit 的答复，所以取证必须走 getJsonEscalating/python 传输。
+// v1 自己的上界另有实测（2026-12-06 本机直连）：limit=49/50 → 200 回满 49/50 行，
+// limit=51 → 400，错误信封 code=INVALID_LIMIT，message 写明「integer between 1 and 50」。
+const SKILLSMP_LEGACY_MAX_LIMIT = 48;
+const SKILLSMP_V1_MAX_LIMIT = 50;
 const SKILLSMP_UNBOUNDED_NOTE = "skillsmp 没有给出总数，先显示这一页；继续翻页或换个关键词都能看到更多";
 // 0.5.206 两条收口话术（取证 sk86/sk87/sk89b，日志 C:\Users\Public\dsh-scratch\sk86\sk86.log、
 // sk87\sk87.log、sk89\sk89b.log；形状见 test-skillsmp-search Test 30 上方注释）。
@@ -1897,7 +1902,7 @@ async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, option
       let data;
       try {
         // 起链发 cursor=start 且不带 page（实测 page+cursor 同带被上游拒）。
-        const sp = new URLSearchParams({ limit: String(SKILLSMP_MAX_LIMIT), cursor: String(state.cursor || "start") });
+        const sp = new URLSearchParams({ limit: String(SKILLSMP_LEGACY_MAX_LIMIT), cursor: String(state.cursor || "start") });
         // 关键词态（0.5.207）：search 交给上游（sk92 E 腿 filters 回显即服务端真生效），此时绝不能
         // 再带 category——sk92b B2 腿实测 search+category+cursor 三者同带两次全被上游硬拒。
         if (needle) sp.set("search", needle);
@@ -2156,7 +2161,7 @@ function skillsMpProgressHint(all, taken, done, pumpedAt, now = Date.now, query 
 export async function searchSkillsMpV1({ query = "", page = 1, pageSize = 24, sort = "", cache, fetchJson = getJsonEscalating }) {
   const q = String(query || "").trim();
   const p = Math.max(1, Number(page) || 1);
-  const size = Math.max(1, Math.min(50, Number(pageSize) || 24));
+  const size = Math.max(1, Math.min(SKILLSMP_V1_MAX_LIMIT, Number(pageSize) || 24));
   const key = `skillsmp:v1:${q.toLowerCase()}:${p}:${size}:${sort || ""}`;
   const cached = cache ? await cache.get(key, SKILLSMP_TTL) : undefined;
   if (cached && Array.isArray(cached.items) && cached.items.length) return { ...cached, source: "skillsmp" };
@@ -2212,7 +2217,9 @@ export async function searchSkillsMpV1({ query = "", page = 1, pageSize = 24, so
 export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "", fetchJson = getJsonEscalating }) {
   const q = String(query || "").trim();
   const p = Math.max(1, Number(page) || 1);
-  const size = Math.max(1, Math.min(SKILLSMP_MAX_LIMIT, Number(pageSize) || 24));
+  // limit 上限按端点分治（0.5.272）：关键词态走 v1（上限 50），纯浏览/分类态走旧端点链
+  //（上限 48）。入口先按「本页真要发的端点」选上限再钳，绝不先用旧端点值把合法 50 缩成 48。
+  const size = Math.max(1, Math.min(q ? SKILLSMP_V1_MAX_LIMIT : SKILLSMP_LEGACY_MAX_LIMIT, Number(pageSize) || 24));
   // 关键词态只在 v1 上搜：旧端点对 skillsmp 已整体 403，它的 bearer token（legacy
   // api_token.js）与 cursor 链在真机上都不可用。v1 的分页由服务端负责，链路里不再
   // 掺「本地目录切片/进度」，免得同一个词在不同页看到同一批行。

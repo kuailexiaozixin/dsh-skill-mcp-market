@@ -1,3 +1,10 @@
+## 0.5.272 — skillsmp limit 上限按端点分治（48 只绑旧端点，v1 自己的 50）
+
+- **真缺陷（入口钳制缩页）**：`searchSkillsMp` 入口用单一上限 `SKILLSMP_MAX_LIMIT=48` 先把 `size` 钳住、再把钳后值传给 v1 ⇒ 关键词搜索（整条在 v1）每页被白白缩 2 行（pageSize=50 时合法 50 被压成 48）。0.5.272 拆为 `SKILLSMP_LEGACY_MAX_LIMIT=48`（旧端点链）与 `SKILLSMP_V1_MAX_LIMIT=50`（v1），入口按端点选上限（`q ? V1 : LEGACY`），`searchSkillsMpV1` 内部钳制改引用 V1 常量。
+- **取证分治**：旧端点「49/50 被拒、between 1 and 48」的历史证据（交错重放 4 轮）只绑旧常量、不动；v1 的 50 来自本机直连实测（2026-12-06：limit=49/50 → 200 回满，limit=51 → 400 INVALID_LIMIT「integer between 1 and 50」），注释写明自己的上游证据。旧端点整族现已 403，48 只是口径惰性而非在跑的门。
+- **存量锁处置**：`test-skillsmp-search` 中仅 2 格绑旧常量名（Test 9 的两条静态锁）随拆分改指 LEGACY 常量并注 0.5.272；其余 21 处「48」是历史现状形状/夹具页宽/时间账（skillsmp 已整族 403、那些形状不在本版射程），逐条判定后不动、不冒充修复。在跑通路两端均无 48 硬编码残留（`Math.min(SKILLSMP_MAX_LIMIT` 与旧名赋值全文件清零）。
+- **新套件** `test-skillsmp-limit50.mjs` 13 判据（RED 3/9 → GREEN 13/0；变异自证双刀：V1 50→48 红 3、LEGACY 48→50 红 1，均还原绿）。chain SEG 130→131。
+
 ## 0.5.271 — clawhub 无分类浏览面 limit 50→200，取全速度 ×4（2026-12-06）
 
 ### 死因与修复（实测钉死，非猜测）
