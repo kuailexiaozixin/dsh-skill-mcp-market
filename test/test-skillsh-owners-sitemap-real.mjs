@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const REPO = 'D:\\DeepSeek Harness WorkSpace\\dsh-market';
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = fs.readFileSync(path.join(REPO, 'src', 'sources.js'), 'utf8');
 
 let pass = 0, fail = 0;
