@@ -10,6 +10,10 @@ on:
         description: "只打包，不发布"
         type: boolean
         default: false
+      rollback_deprecate:
+        description: "弃用误发版本并把 latest 指回 0.5.257"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -43,6 +47,14 @@ jobs:
       # 闸门：测试不绿就不发布（此前 25 个版本零测试，分页/排序改坏多次都进了 npm）
       - name: Run tests (gates the publish)
         run: npm test
+
+      - name: Deprecate mistaken versions (rollback only)
+        if: ${{ inputs.rollback_deprecate == true }}
+        run: |
+          for v in 0.5.258 0.5.259 0.5.260 0.5.261 0.5.262 0.5.264; do
+            npm deprecate "dsh-skill-mcp-market@$v" "Rolled back to 0.5.257. Do not use; use latest (0.5.257)." || echo "deprecate $v FAILED (continuing)"
+          done
+          npm dist-tag add dsh-skill-mcp-market@0.5.257 latest || echo "dist-tag add FAILED (continuing)"
 
       - name: Publish package (trusted publishing)
         if: ${{ inputs.dry_run != true }}
