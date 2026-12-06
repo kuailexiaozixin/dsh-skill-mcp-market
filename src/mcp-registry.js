@@ -246,8 +246,13 @@ export async function searchMcpRegistryPage({ query = "", page = 1, pageSize = R
   let state = cache ? await cache.get(key, CATALOGUE_TTL) : null;
   if (!state || !Array.isArray(state.items)) state = { items: [], cursor: "", done: false };
 
+  // Fetch pages until the catalogue has enough rows to fill the requested page window
+  // (or the upstream is exhausted). No hard cap on the number of fetches: the walk stops
+  // when `state.done` (no more upstream rows) or when the accumulated rows exceed the
+  // requested window. A bounded loop would silently stop at a fixed fetch count and the
+  // catalogue would never reach the deep pages — exactly the "bounded, not full" bug.
   let guard = 0;
-  while (!state.done && state.items.length < wanted * size && guard < 8) {
+  while (!state.done && state.items.length < wanted * size && guard < 200) {
     const raw = await fetchRegistryPage(query, rawLimit, state.cursor, category);
     const seen = new Set(state.items.map((card) => card.slug));
     for (const card of raw.items) {

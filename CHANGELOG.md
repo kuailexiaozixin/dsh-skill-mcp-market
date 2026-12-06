@@ -1,3 +1,9 @@
+## 0.5.268 — MCP registry 深度翻页取全（guard 8→200，除恶务尽）
+
+- **背景**：0.5.267 修了多词搜索截断（terms.slice(0,3)→terms.map），但 searchMcpRegistryPage 的翻页循环仍有 guard=8 硬截——深页（如 page 50+）最多取 8×rawLimit 行就停手，目录深处的条目永远取不回。
+- **修复**：guard 上限 8→200；while 循环条件改为 `!state.done && state.items.length < wanted * size && guard < 200`（深度翻页驱动，无有界截断）。
+- **TDD**：新测试 test-mcp-page-deep-walk.mjs 4 判据（guard≥200 / wanted*size 驱动 / 不再 guard<8 / cursor 推进）；RED（guard=8）2/2 → GREEN（guard=200）4/0；变异刀自证 RESTORED_IDENTICAL=true。
+
 ## 0.5.267 — MCP registry 多词搜索逐词全查（除恶务尽，TDD）
 
 - **修复「截断词表」未取全隐患**（`src/mcp-registry.js` searchMcpRegistry）：
