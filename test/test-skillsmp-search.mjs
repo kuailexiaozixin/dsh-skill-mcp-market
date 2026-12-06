@@ -619,7 +619,7 @@ console.log('Test 26: 盘上中毒终态（done=true 而 rows<totalAll）不得�
   // 这个分类永远停在 576。done 只在「取满 totalAll」或「上游明说没有下一页」时成立。
   const urls = [];
   const c = makeCache(safeTempDir() + '/smp-poison-' + Date.now());
-  const KEY = "{{SECRET_b94gck2c}}pdf-tools";
+  const KEY = "skillsmp_catalogpdf-tools";
   const poisoned = { rows: Array.from({ length: 48 }, (u, i) => rawRow(i)), cursor: 'C1', done: true, totalAll: 545886 };
   await c.put(KEY, poisoned);
   const fetch = async (u) => {

@@ -54,7 +54,7 @@ function mkStore(seed) {
     async put(key, value) { map.set(key, JSON.parse(JSON.stringify(value))); },
   };
 }
-const CAT = '{{SECRET_b94gck2c}}';
+const CAT = 'skillsmp_catalog';
 const catKey = (f, s) => CAT + (f || 'any') + (s ? ':' + s : '');
 const stateOf = (store, f, s) => store.map.get(catKey(f, s));
 

@@ -602,7 +602,13 @@ export async function skillsShFullEnumCatalog(cache) {
   const flushedRows = (cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : null) || [];
   const seen = new Set();
   const out = [];
-  for (const row of [...flushedRows, ...ownerRows]) {
+  for (const row of flushedRows) {
+    if (!row || !row.key) continue;
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    out.push({ owner: row.owner, slug: row.slug });
+  }
+  for (const row of ownerRows) {
     if (!row || !row.key) continue;
     if (seen.has(row.key)) continue;
     seen.add(row.key);
