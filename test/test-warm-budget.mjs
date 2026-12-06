@@ -35,7 +35,9 @@ let rowsFromTest1 = 0;
   if (!r.rows.length && !r.done) {
     skip('clawhub 不可达（rows=0 且 done=false），预算与耗时断言无从判定');
   } else {
-    check('rows <= budget + slack (300..360)', r.rows.length >= 200 && r.rows.length <= 360, 'got ' + r.rows.length);
+    // 0.5.271：单页 limit 50→200（实测上游诚实回满 200），最后一页的整页冲量
+    // 从 ≤60 变为 ≤200 行，合法上界 = budget + 单页粒度(200) = 500。
+    check('rows <= budget + slack (300..500)', r.rows.length >= 200 && r.rows.length <= 500, 'got ' + r.rows.length);
     // 耗时上限的量纲交代（2026-11-25 本机实测）：干净页 ~7s（Test 2 从零 24 页 165s），
     // 命中重试的页 ~28s（Test 1 六页 167s：每页降级链 fetch→curl→python 各带 25s 超时 + 3s 退避）。
     // 120s 的旧门等于「六页一次都不许重试」，那是上游抖动不是本侧逻辑，门内因此长期不可靠；

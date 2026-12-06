@@ -4,7 +4,7 @@
 // 契约来源（勿凭记忆改）：0.5.89 引入并行预热；0.5.91「honest pagination」把
 // totalPages 改成「只有游标真正耗尽（done=true）才报精确值，无界流报 undefined」。
 // clawhub browse 是 28k+ 的无界游标流，而 warmClawHubCatalog 的 budget 默认 1200，
-// 循环条件 `!done && rows.length < budget` 决定 rows 上限 ≈ budget + 一页(50)，
+// 循环条件 `!done && rows.length < budget` 决定 rows 上限 ≈ budget + 一页(200，0.5.271 起)，
 // 且 done 恒为 false —— 因此 totalPages 恒为 undefined。
 // 旧版本此套件断言 done===true / totalPages 为数字 / rows>2000，与上述三条互斥，
 // 自 0.5.91 起恒红（约 18 个版本）。done=true 的精确页数路径由离线确定性的
@@ -32,7 +32,7 @@ console.log('Test 1: warmClawHubCatalog 返回结构稳定且有界');
   check('rows 是数组', Array.isArray(result.rows), typeof result.rows);
   check('done 是布尔', typeof result.done === 'boolean', typeof result.done);
   check('rows 达到预算量级', result.rows.length > 50, result.rows.length);
-  check('rows 不超过 budget + 一页', result.rows.length <= budget + 50, result.rows.length);
+  check('rows 不超过 budget + 一页', result.rows.length <= budget + 200, result.rows.length);
 }
 
 console.log('');
@@ -59,7 +59,7 @@ console.log('Test 3: 预热结果被缓存复用（第二次不再从零开始�
   const a = await warmClawHubCatalog(cache, { budget: 120 });
   const b = await warmClawHubCatalog(cache, { budget: 120 });
   check('第二次不减少行数', b.rows.length >= a.rows.length, a.rows.length + '→' + b.rows.length);
-  check('第二次不超预算上限', b.rows.length <= 120 + 50, b.rows.length);
+  check('第二次不超预算上限', b.rows.length <= 120 + 200, b.rows.length);
 }
 
 console.log('');
@@ -70,7 +70,7 @@ console.log('Test 4: 预热在合理时间内完成（默认预算）');
   const warm = await warmClawHubCatalog(cache);
   const elapsed = Math.round((Date.now() - t0) / 1000);
   check('默认预算下 < 10 分钟', elapsed < 600, elapsed + 's');
-  check('默认预算 rows ≤ 1200+50', warm.rows.length <= 1250, warm.rows.length);
+  check('默认预算 rows ≤ 1200+200', warm.rows.length <= 1400, warm.rows.length);
   console.log('  (actual: ' + elapsed + 's, rows=' + warm.rows.length + ', done=' + warm.done + ')');
 }
 

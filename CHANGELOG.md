@@ -1,3 +1,22 @@
+## 0.5.271 — clawhub 无分类浏览面 limit 50→200，取全速度 ×4（2026-12-06）
+
+### 死因与修复（实测钉死，非猜测）
+- `src/extra-sources.js` 无分类浏览面（`extendClawHubCatalog` 无 category 时）与预热泵（`warmClawHubCatalog`）此前写死 `limit=50`，建立在「上游硬顶 50 行」的旧假设上。
+- 2026-12-06 实测上游诚实回行数：`GET /api/v1/skills?limit=50/100/200` 均 200 且 rows=50/100/200，`nextCursor` 在场 —— 50 不是上游顶，200 才是。旧假设让游标多跳 3 倍，取全速度砍 1/4。
+- 修复：新增 `CLAWHUB_BROWSE_LIMIT = 200` 常量；`extendClawHubCatalog` 无分类时用该常量，带分类时仍用 50；`warmClawHubCatalog` 用该常量。
+- 分类面保持 50 的依据是实测而非惯例：`category=security&limit=200` 只回 9 行（短页是上游 Bounded category reads 口径，与 limit 无关），抬 limit 只会多发无效请求。
+- 订正同文件 :530 邻近历史注释「保持 size*(p+2)」不涉 limit 数值，无需改动；:526 历史注释里的 `limit=50/100/197` 是分类面实测记录（保留，非硬编码）。
+
+### 测试
+- 新增 `test/test-clawhub-browse-limit200.mjs`（3 判据，RED→GREEN）：①`CLAWHUB_BROWSE_LIMIT = 200` 常量存在；②`extendClawHubCatalog` 无分类用该常量（`limit=${category ? 50 : CLAWHUB_BROWSE_LIMIT}`）；③非注释代码无 `limit=50` 硬编码。
+- `test/test-warm-budget.mjs` Test 1 上界订正：单页粒度从 50 变 200 后，最后一页整页冲量 ≤200，合法上界 = budget(300) + 单页粒度(200) = 500（原 360）。判据名同步更新，下界 200 不变。
+- 相邻套件复跑全绿：warm-budget 17/0、category-vocab 62/0、bounded-bug 3/0、full-retrieval 3/0、hint-plain 3/0、paging-deterministic 43/0。
+- test:chain SEG=130（新增段登记在 unjudged 尾段之前，尾段守卫不变）。
+
+### 未验证项（如实）
+- 200 行/页的响应体大小与解析耗时未做性能对比；`extendClawHubCatalog` 的 `need` 计算（`Math.min(2000, size*p)`）在 200/页下会提前满足 need 而停，分类面不受影响（仍 50）。
+- clawhub 全量游标走通（done=true）仍未实测一次（28k+ 行 × 200/页 ≈ 140 页，后台泵口径不变）。
+
 ## 0.5.270 — skills.sh owner 名单注释口径订正 + unjudged 行号钉位更新
 
 - **头部注释与现行 sitemap-owners 名单来源对齐**：`src/sources.js` 头部「已放弃 skills.sh 目录清单」旧口径（声称放弃 sitemap、仅把 owners 当辅助线索）与现行实现矛盾——现行取全枚举起点正是 sitemap-owners.xml（2026-12-06 实测 200、18147 owner；`owners-index.xml` 是 404 假端点）。注释订正为：技能分片清单（~2 万条）已放弃作为取全主路径、单 query 200 窗口方案放弃、owner 名单来源仍是 sitemap-owners 名单（18147 owner 起点）→ 页面图遍历拿全部技能。不保留任何 `owners-index.xml` 字面量。

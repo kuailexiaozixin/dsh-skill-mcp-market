@@ -259,6 +259,12 @@ const CLAWHUB_PROGRESS_TTL = 7 * 24 * 3600 * 1000;
 // CLAWHUB_MAX_ROUNDS = 翻页通路的既有上界（40，逐毫秒行为不变，
 // test-clawhub-category-vocab Test 10 数着它：病态上游下调用次数必须 ≤60）。
 const CLAWHUB_MAX_ROUNDS = 40;
+
+// 0.5.271：无分类浏览面单页 limit——实测上游 limit=200 诚实回满 200 行
+// （limit=50 时游标多跳 3 倍、取全速度砍 1/4）。分类面仍用 50：实测分类面
+// 短页（9–13 条/页，与 limit 无关，Bounded category reads 文档口径），
+// 抬 limit 不增行只增无效请求。
+const CLAWHUB_BROWSE_LIMIT = 200;
 const CLAWHUB_PUMP_ROUNDS = 12;
 const CLAWHUB_PUMP_GAP_MS = 30000;
 // 0.5.193：文案说「后台正在继续补取」的唯一凭据是进度里那个落盘的 pumpedAt 戳，
@@ -337,7 +343,7 @@ async function extendClawHubCatalog(cache, need, sortBy = "", category = "", fet
     }
     guard += 1;
     const cursor = chainCursor ? `&cursor=${encodeURIComponent(chainCursor)}` : "";
-    const data = await fetchJson(`https://clawhub.ai/api/v1/skills?limit=50${sortBy ? `&sort=${encodeURIComponent(sortBy)}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${cursor}`);
+    const data = await fetchJson(`https://clawhub.ai/api/v1/skills?limit=${category ? 50 : CLAWHUB_BROWSE_LIMIT}${sortBy ? `&sort=${encodeURIComponent(sortBy)}` : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${cursor}`);
     const rows = Array.isArray(data.items) ? data.items : Array.isArray(data.results) ? data.results : [];
     let added = 0;
     for (const raw of rows) {
@@ -620,7 +626,7 @@ export async function warmClawHubCatalog(cache, options = {}) {
   while (!done && rows.length < budget && consecutiveErrors < 3) {
     const qs = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
     try {
-      const data = await getJsonClawHub(`https://clawhub.ai/api/v1/skills?limit=50${qs}`);
+      const data = await getJsonClawHub(`https://clawhub.ai/api/v1/skills?limit=${CLAWHUB_BROWSE_LIMIT}${qs}`);
       const batch = Array.isArray(data.items) ? data.items : Array.isArray(data.results) ? data.results : [];
       for (const raw of batch) {
         const key = clawhubIdOf(raw);
