@@ -1,8 +1,17 @@
+## 0.5.270 — skills.sh owner 名单注释口径订正 + unjudged 行号钉位更新
+
+- **头部注释与现行 sitemap-owners 名单来源对齐**：`src/sources.js` 头部「已放弃 skills.sh 目录清单」旧口径（声称放弃 sitemap、仅把 owners 当辅助线索）与现行实现矛盾——现行取全枚举起点正是 sitemap-owners.xml（2026-12-06 实测 200、18147 owner；`owners-index.xml` 是 404 假端点）。注释订正为：技能分片清单（~2 万条）已放弃作为取全主路径、单 query 200 窗口方案放弃、owner 名单来源仍是 sitemap-owners 名单（18147 owner 起点）→ 页面图遍历拿全部技能。不保留任何 `owners-index.xml` 字面量。
+- **inline 兼容注释同步订正**：`skillsShCatalog` 的「① 目录清单」注释改为「技能分片清单（各 10000 行 ≈ 2 万条；仅作种子/兼容，不作取全主路径——全量目录走 sitemap-owners 名单枚举）」，与头部口径一致。
+- **新测试 `test/test-skillsh-owners-sitemap-real.mjs`（3 判据）**：①`SKILLS_SH_OWNERS_SITEMAP` 常量指向真实端点 `sitemap-owners.xml`；②源码无 `owners-index.xml` 字面量；③注释声明「真 URL 是 sitemap-owners.xml」且「sitemap-owners 名单」在场。RED（口径矛盾）→ GREEN。
+- **unjudged 行号钉位随 registry 增长更新**：`test/test-unjudged-exports.mjs` 中 `src/mcp-registry.js:228/233/234` → `232`（`registryCatalogueCacheKey` 真行）、`:318/329/333/335/342` → `327`（`fallbackCards` 真行，盘上复核）。纯注释字符串钉位，不改运行时逻辑；unjudged 118/0 绿。
+
+---
+
 ## 0.5.269 — skills.sh 低资源全量枚举 + 脱敏占位符清零（除恶务尽，TDD）
 
 - **背景**：0.5.268 收口后，用户 m72186 三约束（实时查询 + 全量取全 + 低内存/CPU/空间，避免 DSH 崩溃）暴露两处隐患：
   - **无界内存累积**：`sweepOwnersConcurrent` 的 `out` 数组把 162 万行全量技能一次性驻留内存，冷启动全量枚举会把宿主 DSH 顶爆（OOM 风险）——与「低资源占用、避免 DSH 崩溃」直接冲突。
-  - **脱敏占位符入 commit**：`src/extra-sources.js:1712` 的 `SKILLSMP_CATALOG_KEY` 字面量在盘上被写成脱敏占位符形式（`{{SECRET_b94gck2c}}`），违反「`{{…}}` 占位符不得入 commit」硬规则，且使该缓存键漂移。
+  - **脱敏占位符入 commit**：`src/extra-sources.js:1712` 的 `SKILLSMP_CATALOG_KEY` 字面量在盘上被写成脱敏占位符形式（`（已脱敏占位符，原文被掩码）`），违反「`{{…}}` 占位符不得入 commit」硬规则，且使该缓存键漂移。
 - **修复**：
   - 新增预算常量 `SKILLS_SH_ENUM_FLUSH_ROWS = 20000`：枚举泵每攒满 2 万行即去重合并进落盘目录键（`SKILLS_SH_CATALOG_KEY`）并清空内存 `out`——内存驻留恒 ≤ 一批，落盘目录持续增长（**全量取全不牺牲**，查询走 `pageSlice` 本地切片、不整载入内存）。
   - `skillsShFullEnumCatalog` 读回落盘目录并并集去重 `sweepOwnersConcurrent` 的尾部行，避免 flush 后的历史行被 `cache.put` 覆盖丢弃。

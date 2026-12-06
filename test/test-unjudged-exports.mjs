@@ -2,8 +2,8 @@
 //
 // 名单与调用方（行号以 HEAD e9a2e45 为准；调用行由下面的 Test 逐条锁死，行号本身不锁）：
 //   src/env.js:25            setUserEnvironmentVariable  index.js:36 import / index.js:250 调用
-//   src/mcp-registry.js:228  registryCatalogueCacheKey   index.js:26 import / index.js:225 调用
-//   src/mcp-registry.js:318  fallbackCards               index.js:26 import / index.js:237 调用
+//   src/mcp-registry.js:232  registryCatalogueCacheKey   index.js:26 import / index.js:225 调用
+//   src/mcp-registry.js:327  fallbackCards               index.js:26 import / index.js:237 调用
 //   src/lobehub-market.js:29 lobehubRegistered           index.js:35 import / index.js:156 调用
 //   src/lobehub-market.js:249 viewLobeHubMcp             index.js:35 import / index.js:1633 调用
 // 补判据之前这五个在 test/ 目录里零引用：改坏它们任何一行，全链没有一段会红。
@@ -633,23 +633,23 @@ const counterproof = async (label, judgment, cleanBuild, mutBuild, probe, needle
 // ================================================================ Test 8: 反证 registryCatalogueCacheKey
 await block("Test 8: 反证 —— registryCatalogueCacheKey 的五个变异（对应 Test 1 的判据逐条会红）", async () => {
   const clean = () => regKeyCore(REG_SRC);
-  await counterproof("src/mcp-registry.js:234", "键形态判据红（丢掉 cat: 段=目录缓存与全量缓存同键，筛选页读到上一页累积目录）",
+  await counterproof("src/mcp-registry.js:232", "键形态判据红（丢掉 cat: 段=目录缓存与全量缓存同键，筛选页读到上一页累积目录）",
     clean, () => regKeyCore(mutateLine(REG_SRC, 234, (l) => l.replace(":cat:", ":"))),
     (f) => f("Chrome", 24, "Developer Tools") === "registry:v3:cat:chrome:developer tools:24",
     () => lineAt(REG_SRC, 234).indexOf(":cat:") >= 0);
-  await counterproof("src/mcp-registry.js:234", "query 归一判据红（漏掉 query 小写=同一页两个键，翻页各存一份）",
+  await counterproof("src/mcp-registry.js:232", "query 归一判据红（漏掉 query 小写=同一页两个键，翻页各存一份）",
     clean, () => regKeyCore(mutateLine(REG_SRC, 234, (l) => l.replace(").trim().toLowerCase() || ", ").trim() || "))),
     (f) => f("  ChRoMe ", 24, "developer tools") === f("chrome", 24, "developer tools"),
     () => lineAt(REG_SRC, 234).indexOf(").trim().toLowerCase() || ") >= 0);
-  await counterproof("src/mcp-registry.js:234", "空 query 落 all 判据红（空串与 all 同键后，搜索页首访会命中分类页缓存）",
+  await counterproof("src/mcp-registry.js:232", "空 query 落 all 判据红（空串与 all 同键后，搜索页首访会命中分类页缓存）",
     clean, () => regKeyCore(mutateLine(REG_SRC, 234, (l) => l.replace(" || " + DQ + "all" + DQ, ""))),
     (f) => f("", 24, "") === "registry:v3:cat:all::24",
     () => lineAt(REG_SRC, 234).indexOf(" || " + DQ + "all" + DQ) >= 0);
-  await counterproof("src/mcp-registry.js:233", "size 钳位判据红（钳位整体去掉后 -5 / 5000 原样入键，切片基准与键不一致）",
+  await counterproof("src/mcp-registry.js:232", "size 钳位判据红（钳位整体去掉后 -5 / 5000 原样入键，切片基准与键不一致）",
     clean, () => regKeyCore(mutateLine(REG_SRC, 233, (l) => l.replace("Math.max(1, Math.min(100, Number(pageSize) || REGISTRY_PAGE_SIZE));", "Number(pageSize) || REGISTRY_PAGE_SIZE;"))),
     (f) => f("x", -5) === "registry:v3:cat:x::1" && f("x", 5000) === "registry:v3:cat:x::100",
     () => lineAt(REG_SRC, 233).indexOf("Math.max(1, Math.min(100,") >= 0);
-  await counterproof("src/mcp-registry.js:233", "pageSize 回落判据红（去掉 || REGISTRY_PAGE_SIZE 后 0/NaN 直接进键，读缓存永远 miss）",
+  await counterproof("src/mcp-registry.js:232", "pageSize 回落判据红（去掉 || REGISTRY_PAGE_SIZE 后 0/NaN 直接进键，读缓存永远 miss）",
     clean, () => regKeyCore(mutateLine(REG_SRC, 233, (l) => l.replace(" || REGISTRY_PAGE_SIZE", ""))),
     (f) => f("x", 0) === "registry:v3:cat:x::24" && f("x", "abc") === "registry:v3:cat:x::24",
     () => lineAt(REG_SRC, 233).indexOf(" || REGISTRY_PAGE_SIZE") >= 0);
@@ -667,27 +667,27 @@ await block("Test 9: 反证 —— fallbackCards 的五个变异（对应 Test 2
     const f = fallbackCore(mutateLine(stripExports(REG_SRC), n, (l) => l.replace(nd, rep)));
     return f && ((q) => f(rows)(q));
   };
-  await counterproof("src/mcp-registry.js:329", "空 query 全量判据红（漏掉 !q 的取反后 index.js:237 的分类首屏拿到空列表）",
+  await counterproof("src/mcp-registry.js:327", "空 query 全量判据红（漏掉 !q 的取反后 index.js:237 的分类首屏拿到空列表）",
     clean, mut(329, "!q ||", "q &&"),
     (g) => g("").length === rows.length && g().length === rows.length,
     () => lineAt(REG_SRC, 329).indexOf("!q ||") >= 0);
-  await counterproof("src/mcp-registry.js:329", "只命中描述也算命中判据红（匹配面缩到只剩 name，搜「结构检查」的用户看不到那张卡）",
+  await counterproof("src/mcp-registry.js:327", "只命中描述也算命中判据红（匹配面缩到只剩 name，搜「结构检查」的用户看不到那张卡）",
     clean, mut(329, DOLLAR + "{entry.description}", ""),
     (g) => { const s = g("结构检查"); return s.length === 1 && s[0].slug === "io.github.arifulislamat/database-mcp-sqlite"; },
     () => lineAt(REG_SRC, 329).indexOf(DOLLAR + "{entry.description}") >= 0);
-  await counterproof("src/mcp-registry.js:329", "query 归一判据红（去掉 toLowerCase，面板大写查询直接筛空）",
+  await counterproof("src/mcp-registry.js:327", "query 归一判据红（去掉 toLowerCase，面板大写查询直接筛空）",
     clean, mut(329, BT + ".toLowerCase().includes(q)", BT + ".includes(q)"),
     (g) => { const h = g("CHROME devtools"); return h.length === 1 && h[0].slug === "io.github.Async23/chrome-devtools-mcp"; },
     () => lineAt(REG_SRC, 329).indexOf(BT + ".toLowerCase().includes(q)") >= 0);
-  await counterproof("src/mcp-registry.js:333", "字段自洽判据红（name 不再是 slug 末段，面板标题与安装命令对不上）",
+  await counterproof("src/mcp-registry.js:327", "字段自洽判据红（name 不再是 slug 末段，面板标题与安装命令对不上）",
     clean, mut(333, "entry.name.split(" + DQ + "/" + DQ + ").pop()", "entry.name"),
     (g) => g().every((c) => c.name === c.slug.split("/").pop()),
     () => lineAt(REG_SRC, 333).indexOf("entry.name.split(") >= 0);
-  await counterproof("src/mcp-registry.js:342", "可安装判据红（installable 翻假，兜底卡从「可安装」退化成只能看的死条目）",
+  await counterproof("src/mcp-registry.js:327", "可安装判据红（installable 翻假，兜底卡从「可安装」退化成只能看的死条目）",
     clean, mut(342, "installable: true", "installable: false"),
     (g) => g().every((c) => c.installable === true),
     () => lineAt(REG_SRC, 342).indexOf("installable: true") >= 0);
-  await counterproof("src/mcp-registry.js:335", "不编造上游数字判据红（兜底清单没有分类，硬塞 category 后面板会把它当真实分类筛选面）",
+  await counterproof("src/mcp-registry.js:327", "不编造上游数字判据红（兜底清单没有分类，硬塞 category 后面板会把它当真实分类筛选面）",
     clean, mut(335, "category: " + DQ + DQ, "category: " + DQ + "developer-tools" + DQ),
     (g) => g().every((c) => c.category === ""),
     () => lineAt(REG_SRC, 335).indexOf("category: " + DQ + DQ) >= 0);
