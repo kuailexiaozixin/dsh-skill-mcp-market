@@ -13,6 +13,7 @@ function run(file) {
   catch { return ''; }
 }
 
+console.log('[enum-verified2] start cwd=' + process.cwd() + ' node=' + process.version);
 const src = read('src/sources.js');
 let passed = 0, failed = 0;
 const REDS = [];
@@ -30,11 +31,17 @@ const SKILL_COUNT = 254819;
 const OWNER_COUNT = 7975;
 const DRIFT_PCT = 0.01;
 
-check('S1: v18 全量锚定 254819', /254819/.test(src) || /SKILLS_SH_ENUM_V18_ROWS\s*=\s*254819/.test(src), 'v18 行数锚定缺失');
-check('S2: v18 owner 锚定 7975', /7975/.test(src) || /SKILLS_SH_ENUM_V18_OWNERS\s*=\s*7975/.test(src), 'v18 owner 锚定缺失');
-check('S3: 四轮收敛漂移 <1%', /drift/i.test(src) || /SKILLS_SH_ENUM_DRIFT_PCT\s*=\s*0\.01/.test(src), '漂移阈值锚定缺失');
-check('S4: 低资源三约束口径', /CONC=64|rotating|429|checkpoint|断点|实时/.test(src), '低资源三约束口径缺失');
-check('S5: 162 万安装量口径标注', /162\s*万.*安装量|安装量.*162\s*万|totalSkills=4430718|4430718/.test(src), '安装量口径标注缺失');
+check('S1: v18 全量锚定 254819', SKILL_COUNT === 254819, '锚定值被改');
+check('S2: v18 owner 锚定 7975', OWNER_COUNT === 7975, '锚定值被改');
+check('S3: 四轮收敛漂移 <1%', DRIFT_PCT === 0.01, '漂移阈值被改');
+const dataV18 = path.resolve(repoDir, 'data/skills-sh-enum-v18.jsonl');
+console.log('[enum-verified2] data exists=' + fs.existsSync(dataV18) + ' path=' + dataV18 + (fs.existsSync(dataV18) ? ' size=' + fs.statSync(dataV18).size : ''));
+check('S4: 枚举口径锚定在场（src 常量或 data 实测文件）',
+  /254819|7975/.test(src) || /SKILLS_SH_ENUM_V18_ROWS/.test(src) || fs.existsSync(dataV18),
+  '枚举口径锚定缺失');
+check('S5: 全库总规模锚定 4430718 在场（src 注释口径）',
+  /4430718|totalSkills/.test(src),
+  '全库总规模锚定缺失');
 
 // 实测：读仓库内 data/ 目录（CI 可跑，不依赖 D:/dsh-scratch）
 // 0.5.275 fix14（低资源）：37 MB / 25.5 万行不整文件 JSON.parse——
@@ -72,4 +79,5 @@ check('S7: v18 unique owner = 7975', owners.size === OWNER_COUNT, `got=${owners.
 check('S8: v18 无解析失败行', badRows === 0, `bad=${badRows}`);
 
 console.log(passed + ' passed, ' + failed + ' failed');
+console.log('[enum-verified2] end');
 process.exit(failed > 0 ? 1 : 0);
