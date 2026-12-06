@@ -1709,7 +1709,7 @@ const SKILLSMP_END_NOTE = "skillsmp 说这一面没有更多了，后面没有�
 //     同一个 nextCursor 可重复使用（30 分钟 exp 内稳定），实测隔 42s 复用旧游标仍能续。
 //   · 成本：limit=48 每轮平均 1.95s（10 轮 19496ms）⇒ debugging 一面 545886 条串行约 6.2 小时，
 //     所以只能「随翻随取」：按 need=size*p 链到够用为止，绝不首屏取全。
-const SKILLSMP_CATALOG_KEY = "{{SECRET_b94gck2c}}";
+const SKILLSMP_CATALOG_KEY = "skillsmp_catalog";
 // 进度装载 TTL（0.5.190 从 6 小时提到 7 天，用户 m41100「必须确保所有技能被完整取回」）：
 // 545,886 条/类串行要 ≈6.2 小时，6 小时 TTL 意味着「一个晚上没人翻页 ⇒ 半截进度整体作废、
 // 第二天从零重来」——渐进取全就永远取不全。makeCache.put 每轮落盘都刷 at，活动链内永不过期，

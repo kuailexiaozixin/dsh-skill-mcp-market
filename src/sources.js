@@ -161,6 +161,12 @@ async function fetchOwnerSkillsConcurrent(owner, cache) {
   if (cache && rows.length) await cache.put(key, rows);
   return rows;
 }
+// 0.5.269 低资源全量枚举（用户 m72186：实时+全量+低内存/CPU/空间，避免 DSH 崩溃）：
+// 全量枚举把 162 万行进内存会顶爆宿主。预算化增量落盘——每收满 ENUM_FLUSH_ROWS
+// 行就把已累积行合并进既有目录键（SKILLS_SH_CATALOG_KEY）并清空内存 out，
+// 内存驻留始终 ≤ 一批 + 一次读回，而落盘目录持续增长（全量取全不牺牲）。
+// 查询侧（browse/search）读的是落盘目录的分页切片（pageSlice），不全量载内存。
+const SKILLS_SH_ENUM_FLUSH_ROWS = 20000;
 async function sweepOwnersConcurrent(owners, cache) {
   const out = [];
   let idx = 0;
@@ -193,6 +199,22 @@ async function sweepOwnersConcurrent(owners, cache) {
         const rows = await fetchOwnerSkillsConcurrent(owner, cache);
         for (const r of rows) out.push(r);
         done += 1;
+        // 0.5.269 低资源：内存驻留 ≤ SKILLS_SH_ENUM_FLUSH_ROWS。攒满一批就把
+        // 已收行去重合并进落盘目录键（读回既有 + 本批去重），再清空内存 out。
+        // 全量不牺牲（行都进落盘），查询走 pageSlice 本地切片，不整载入内存。
+        if (out.length >= SKILLS_SH_ENUM_FLUSH_ROWS && cache) {
+          const priorRows = (await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL)) || [];
+          const mergedSet = new Set();
+          const merged = [];
+          for (const r of [...priorRows, ...out]) {
+            if (!r || !r.key) continue;
+            if (mergedSet.has(r.key)) continue;
+            mergedSet.add(r.key);
+            merged.push(r);
+          }
+          await cache.put(SKILLS_SH_CATALOG_KEY, merged);
+          out.length = 0; // 清空内存驻留，仅保留已落盘
+        }
       } catch { failed += 1; /* 单 owner 失败隔离，不影响其他 */ }
       localCount += 1;
       if (localCount % 250 === 0) { /* 每 250 个 owner 落盘一次增量进度，冷启动 2 小时可见 */
@@ -573,10 +595,14 @@ export async function skillsShFullEnumCatalog(cache) {
   if (!owners.length) return [];
   // 2) 逐 owner 全量枚举（复用既有并发池 + checkpoint + per-owner 缓存，
   //    已枚举的 owner 靠 7 天缓存命中、零新请求；失败隔离不中断整轮）。
+  // 0.5.269：sweepOwnersConcurrent 内部按 SKILLS_SH_ENUM_FLUSH_ROWS 增量落盘
+  // 到目录键，故返回值只含「最后一批未 flush 的尾部行」；完整目录 = 落盘目录键
+  // ∪ 尾部行。读回落盘目录并并集去重，避免把 flush 过的历史行丢弃。
   const ownerRows = await sweepOwnersConcurrent(owners, cache);
+  const flushedRows = (cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : null) || [];
   const seen = new Set();
   const out = [];
-  for (const row of ownerRows) {
+  for (const row of [...flushedRows, ...ownerRows]) {
     if (!row || !row.key) continue;
     if (seen.has(row.key)) continue;
     seen.add(row.key);

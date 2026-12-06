@@ -1,3 +1,15 @@
+## 0.5.269 — skills.sh 低资源全量枚举 + 脱敏占位符清零（除恶务尽，TDD）
+
+- **背景**：0.5.268 收口后，用户 m72186 三约束（实时查询 + 全量取全 + 低内存/CPU/空间，避免 DSH 崩溃）暴露两处隐患：
+  - **无界内存累积**：`sweepOwnersConcurrent` 的 `out` 数组把 162 万行全量技能一次性驻留内存，冷启动全量枚举会把宿主 DSH 顶爆（OOM 风险）——与「低资源占用、避免 DSH 崩溃」直接冲突。
+  - **脱敏占位符入 commit**：`src/extra-sources.js:1712` 的 `SKILLSMP_CATALOG_KEY` 字面量在盘上被写成脱敏占位符形式（`{{SECRET_b94gck2c}}`），违反「`{{…}}` 占位符不得入 commit」硬规则，且使该缓存键漂移。
+- **修复**：
+  - 新增预算常量 `SKILLS_SH_ENUM_FLUSH_ROWS = 20000`：枚举泵每攒满 2 万行即去重合并进落盘目录键（`SKILLS_SH_CATALOG_KEY`）并清空内存 `out`——内存驻留恒 ≤ 一批，落盘目录持续增长（**全量取全不牺牲**，查询走 `pageSlice` 本地切片、不整载入内存）。
+  - `skillsShFullEnumCatalog` 读回落盘目录并并集去重 `sweepOwnersConcurrent` 的尾部行，避免 flush 后的历史行被 `cache.put` 覆盖丢弃。
+  - `SKILLSMP_CATALOG_KEY` 占位符 → 真实缓存键字面量 `skillsmp_catalog`（脱敏占位符清零，`{{…}}` 不入 commit）。
+- **TDD**：新测试 `test-skillsh-lowresource-full.mjs` 5 判据（①src 无 `{{…}}` 占位符字面量 ②枚举泵有行数预算常量 + 攒满即 flush ③增量落盘分批 ④分页本地切片 pageSlice 在场 ⑤total 不写死全库数字）。RED（占位符在场 + 无预算常量）3/2 → GREEN 5/0；`test-skills-sh-full-enum-runtime` 23/0、`test-full-retrieval-bounded` 12/0、`test-unjudged-exports` 118/0、`test-suite-inventory` 12/0 全绿。
+
+
 ## 0.5.268 — MCP registry 深度翻页取全（guard 8→200，除恶务尽）
 
 - **背景**：0.5.267 修了多词搜索截断（terms.slice(0,3)→terms.map），但 searchMcpRegistryPage 的翻页循环仍有 guard=8 硬截——深页（如 page 50+）最多取 8×rawLimit 行就停手，目录深处的条目永远取不回。
