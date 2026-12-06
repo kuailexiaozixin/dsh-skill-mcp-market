@@ -79,5 +79,4 @@ check('S7: v18 unique owner = 7975', owners.size === OWNER_COUNT, `got=${owners.
 check('S8: v18 无解析失败行', badRows === 0, `bad=${badRows}`);
 
 console.log(passed + ' passed, ' + failed + ' failed');
-console.log('[enum-verified2] end');
-process.exit(failed > 0 ? 1 : 0);
+process.exitCode = failed > 0 ? 1 : 0;
