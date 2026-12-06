@@ -532,7 +532,7 @@ export async function skillsShCatalog(cache) {
   // 全量枚举只有一条路：skillsShFullCatalog → skillsShFullEnumCatalog 单例
   // 后台泵；本函数只负责「已有缓存即返、否则 sitemap 兜底目录秒级落盘」。
 // ① 技能分片清单（各 10000 行 ≈ 2 万条；仅作种子/兼容，不作取全主路径——全量目录走 sitemap-owners 名单枚举）
-  // 0.5.254：sitemap 分片清单已放弃（只登记约 2 万条全库子集，远非 162 万全库），改走 GitHub 源头全量索引。
+  // 0.5.254：sitemap 分片清单已放弃（目录清单只登记约 2 万条，远非 162 万），改走 GitHub 源头全量索引。
   // 这里保留一次 sitemap 索引读取仅用于发现分片地址（兼容旧缓存），不再作为取全主路径。
   const index = await fetchText(SKILLS_SH_SITEMAP, 30000);
   const shards = [...index.matchAll(/<loc>([^<]+)<\/loc>/g)]
