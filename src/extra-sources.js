@@ -1915,10 +1915,14 @@ async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, option
         // 0.5.233：Cloudflare 403 —— 旧浏览端点对匿名客户端已整体关闭（sk232/sk253 真机实锤：
         // browser-UA / python-UA / no-UA / ref+accept-json 四种头下一律 403，而 v1 同机可用，
         // 改头无解、不是抖动）。这不是「这个分类没有」，也不许把 Python Traceback 甩进面板：
-        // 本地已有行就照旧服务（不为一次 403 把整源报废），一行都没有才抛人话。
+        // 0.5.273：本地攒了行也不能照旧服务关门翻页——上游已明说「对匿名浏览已关闭」，
+        // 每页照旧重打就是往一扇说关了的门上撞，且让下游把「已关闭」读成「还能翻」。缓和的
+        // 是数据在哪：攒行留盘在缓存里（state 已落盘）、不丢；这一屏如实说关门。两态都抛人话，
+        // 上层 searchSkillsMp 按 cat.blocked 走匿名关闭收尾（不进页码通路重打同一扇 403）。
         if (/HTTP Error 403|Cloudflare|Just a moment/i.test(em)) {
-          if (state.rows.length > 0) return { state, legacy: false, lastData: (typeof data === "undefined" ? null : data), probed };
-          throw new Error("skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索");
+          const blockedError = new Error("skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索");
+          if (state.rows.length > 0) return { state, legacy: false, blocked: true, blockedError, lastData: (typeof data === "undefined" ? null : data), probed };
+          throw blockedError;
         }
         // 死游标只在「本次调用续起的第一跳」自愈重启：同一轮调用里第 2 跳之后的瞬时失败
         // 是限流抖动，链就地攒着、原样抛出让下一页再接（Test 22 锁死）。确定性 4xx 先让
@@ -1962,7 +1966,7 @@ async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, option
   };
   try {
     const r = await chain(facet);
-    return { state: r.state, legacy: r.legacy, lastData: r.lastData, probed: r.probed, facetUsed: facet, facetRefused: false };
+    return { state: r.state, legacy: r.legacy, blocked: Boolean(r.blocked), blockedError: r.blockedError || null, lastData: r.lastData, probed: r.probed, facetUsed: facet, facetRefused: false };
   } catch (err) {
     if (!facet) throw err;
     // 只有上游明说 400/INVALID_CATEGORY 才是「词表外分类」（实测页面 62 个 slug 被 legacy 接受、
@@ -1972,7 +1976,7 @@ async function extendSkillsMpCatalog(cache, need, facet, sort, fetchJson, option
     if (!/HTTP Error 400|INVALID_CATEGORY/.test(msg)) throw err;
     // 词表外的 slug：去掉 facet 重走一次，宁可给全库首页也不整源进 degraded。
     const r = await chain("");
-    return { state: r.state, legacy: r.legacy, lastData: r.lastData, probed: r.probed, facetUsed: "", facetRefused: true };
+    return { state: r.state, legacy: r.legacy, blocked: Boolean(r.blocked), blockedError: r.blockedError || null, lastData: r.lastData, probed: r.probed, facetUsed: "", facetRefused: true };
   }
 }
 
@@ -2256,6 +2260,14 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
     // 驱动，但用户翻过的面优先补——泵按这个队列轮转推进；0.5.207 起关键词同样入队持续取全）。
     noteSkillsMpDemand(facet, q);
     const cat = await extendSkillsMpCatalog(cache, size * p, facet, sort, fetchJson, options, SKILLSMP_CHAIN_ROUNDS, q);
+    // 0.5.273：旧浏览端点对匿名浏览已关闭（extend 腿回 blocked）——出屏本地已取到的行，
+    // 但总数/页数/hasMore 一律留未知、hint 换成关门人话；绝不沿用进度 hint 那句「接着翻页会
+    // 继续往后取」（上游明说关门后那是反向承诺）。不落页缓存（下一次直接再探，门若开立即复活）。
+    if (cat.blocked) {
+      const bRows = Array.isArray(cat.state.rows) ? cat.state.rows : [];
+      const bItems = bRows.slice((p - 1) * size, (p - 1) * size + size).map((raw) => skillsMpItemOf(raw, cat.facetUsed || ""));
+      return { source: "skillsmp", items: bItems, total: undefined, hasMore: undefined, totalPages: undefined, serverFacet: false, facetUsed: cat.facetUsed || "", windowed: false, catalogProgressive: true, blocked: true, degradedReason: "skillsmp-anonymous-browse-closed", hint: "skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类取不到更多，需要 API key；带关键词仍可搜索" };
+    }
     // 只要上游没退回页码形状就用目录切片——包括「本地目录已攒够、这一轮根本不需要再链」的深页
     // （真机 0.5.188 首测第 22 页就撞在这里：链没跑 ⇒ probed=false ⇒ 误落页码通路，
     // 上游把 page=22 钳回第 20 页，把已经破掉的「只剩 480 窗口」旧 hint 又报了一遍）。

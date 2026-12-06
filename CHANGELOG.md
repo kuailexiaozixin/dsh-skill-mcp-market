@@ -1,3 +1,10 @@
+## 0.5.273 — skillsmp 浏览面匿名关闭态：已取行不丢，但不承诺续翻
+
+- **0.5.233 的遗留口径缺陷**：0.5.233 起 skillsmp 旧浏览端点（/api/skills）对匿名客户端整族 Cloudflare 403，0.5.272 只解决了 403 时「冷缓存（本地无行）抛人话」的分支；本地有行时照旧把 403 吞掉、`hasMore=true`、hint 写「接着翻页会继续往后取，直到 40 条取完」——上游已明说对匿名浏览关门，这句承诺是反向谎报（同 0.5.206 判死的「承诺翻页」反话），且每翻一页都对同一扇 403 重打一次。
+- **0.5.273 收口**：`extendSkillsMpCatalog` 403 腿在 `state.rows.length > 0` 时回 `blocked:true` 载荷（不再「照旧服务」）；`searchSkillsMp` 目录面遇到 `cat.blocked` 时出屏本地已取到的行（行不丢），但 `total/hasMore/totalPages` 一律留未知、`hint` 换成「对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类取不到更多，需要 API key；带关键词仍可搜索」，带 `blocked:true` 与 `degradedReason` 标记、不落页缓存（下一次直接再探）。
+- **存量锁更新**：`test-skillsmp-blocked-upstream` T2 判据从「本地两行照样服务 + hasMore 不定」改成「本地两行照样出屏 + hasMore !== true + hint 点明关门」——旧判据 `hasMore === true` 正是 0.5.233 判死过的反向承诺，随本版口径翻转；T8 判据数下限 18 → 20。
+- **新套件** `test-skillsmp-browse-closed-honest.mjs` 18 判据（S1 本地有行不丢数据且不再承诺续翻 / S2 冷缓存 403 进 sourceErrors 的人话不被泛化 HTTP 403 规则盖掉 / S3 关键词搜索面 v1 不受浏览面 403 影响 / S4 源码形状锁：浏览链认得 403、源写全关门人话、人话透传腿排在泛化 HTTP 归类之前、新套件登记、判据数自检）。
+
 ## 0.5.272 — skillsmp limit 上限按端点分治（48 只绑旧端点，v1 自己的 50）
 
 - **真缺陷（入口钳制缩页）**：`searchSkillsMp` 入口用单一上限 `SKILLSMP_MAX_LIMIT=48` 先把 `size` 钳住、再把钳后值传给 v1 ⇒ 关键词搜索（整条在 v1）每页被白白缩 2 行（pageSize=50 时合法 50 被压成 48）。0.5.272 拆为 `SKILLSMP_LEGACY_MAX_LIMIT=48`（旧端点链）与 `SKILLSMP_V1_MAX_LIMIT=50`（v1），入口按端点选上限（`q ? V1 : LEGACY`），`searchSkillsMpV1` 内部钳制改引用 V1 常量。
@@ -3463,3 +3470,4 @@ skills.sh 只抓了首页那 48 条精选，其余源也只取了第一屏。参
 ## 0.1.0
 
 - 骨架。
+

@@ -176,7 +176,7 @@ console.log('T7 源码形状锁');
   check('T7 透传分支排在泛化 HTTP 归类之前', scode.indexOf('const classifyFailure') > -1 && scode.indexOf('const classifyFailure') < scode.indexOf('上游返回 HTTP'), '');
   const pkg = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'));
   check('T7 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skillsmp-blocked-upstream.mjs'), 'not registered');
-  check('T8 判据数 >= 18', passed + failed + 1 >= 18, String(passed + failed));
+  check('T8 判据数 >= 20', passed + failed + 1 >= 20, String(passed + failed));
 }
 
 console.log('');
