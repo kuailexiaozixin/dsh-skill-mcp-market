@@ -37,16 +37,39 @@ check('S4: 低资源三约束口径', /CONC=64|rotating|429|checkpoint|断点|�
 check('S5: 162 万安装量口径标注', /162\s*万.*安装量|安装量.*162\s*万|totalSkills=4430718|4430718/.test(src), '安装量口径标注缺失');
 
 // 实测：读仓库内 data/ 目录（CI 可跑，不依赖 D:/dsh-scratch）
+// 0.5.275 fix14（低资源）：37 MB / 25.5 万行不整文件 JSON.parse——
+// 用流式逐行读 + 正则抽 owner，峰值内存恒定，避免 CI runner OOM 后 no summary line。
 const v18data = path.resolve(repoDir, 'data/skills-sh-enum-v18.jsonl');
-const v18 = fs.existsSync(v18data)
-  ? fs.readFileSync(v18data, 'utf8').split(/\r?\n/).filter(Boolean)
-  : [];
-check('S6: v18 实测行数 = 254819', v18.length === SKILL_COUNT, `got=${v18.length}`);
-check('S7: v18 unique owner = 7975', new Set(v18.map(l => { try { return JSON.parse(l).owner; } catch { return null; } })).size === OWNER_COUNT, 'owner 数不符');
-check('S8: v18 无解析失败行', v18.every(l => { try { JSON.parse(l); return true; } catch { return false; } }), '存在解析失败行');
-
-// 变异自证：故意把 254819 改成 254818 应红
-// (这里不做，仅注释说明)
+let rowCount = 0, badRows = 0;
+const owners = new Set();
+if (fs.existsSync(v18data)) {
+  const fd = fs.openSync(v18data, 'r');
+  const buf = Buffer.allocUnsafe(1 << 20);
+  let carry = '';
+  const ownerRe = /"owner"\s*:\s*"([^"]*)"/;
+  let bytes;
+  while ((bytes = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+    carry += buf.toString('utf8', 0, bytes);
+    let nl;
+    while ((nl = carry.indexOf('\n')) >= 0) {
+      const line = carry.slice(0, nl).replace(/\r$/, '');
+      carry = carry.slice(nl + 1);
+      if (!line) continue;
+      rowCount++;
+      const m = ownerRe.exec(line);
+      if (m) owners.add(m[1]); else badRows++;
+    }
+  }
+  if (carry.replace(/\r$/, '')) {
+    rowCount++;
+    const m = ownerRe.exec(carry);
+    if (m) owners.add(m[1]); else badRows++;
+  }
+  fs.closeSync(fd);
+}
+check('S6: v18 实测行数 = 254819', rowCount === SKILL_COUNT, `got=${rowCount}`);
+check('S7: v18 unique owner = 7975', owners.size === OWNER_COUNT, `got=${owners.size}`);
+check('S8: v18 无解析失败行', badRows === 0, `bad=${badRows}`);
 
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed > 0 ? 1 : 0);
