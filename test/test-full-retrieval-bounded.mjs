@@ -6,7 +6,7 @@
 // gate 契约（test-gate-summary-shape）：末行输出规范 summary，逐条 OK/FAIL 无条件打印。
 import fs from "node:fs";
 import path from "node:path";
-const W = "D:\\DeepSeek Harness WorkSpace\\dsh-market";
+const W = process.cwd();
 const read = (f) => fs.readFileSync(path.resolve(W, f), "utf8");
 const ES = read("src/extra-sources.js");
 const IX = read("src/sources.js");
