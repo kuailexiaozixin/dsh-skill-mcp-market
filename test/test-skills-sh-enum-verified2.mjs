@@ -36,9 +36,10 @@ check('S3: 四轮收敛漂移 <1%', /drift/i.test(src) || /SKILLS_SH_ENUM_DRIFT_
 check('S4: 低资源三约束口径', /CONC=64|rotating|429|checkpoint|断点|实时/.test(src), '低资源三约束口径缺失');
 check('S5: 162 万安装量口径标注', /162\s*万.*安装量|安装量.*162\s*万|totalSkills=4430718|4430718/.test(src), '安装量口径标注缺失');
 
-// 实测：读 v18 输出文件验证行数
-const v18 = fs.existsSync('D:/dsh-scratch/skills-full/skills-full-prod-v18.jsonl')
-  ? fs.readFileSync('D:/dsh-scratch/skills-full/skills-full-prod-v18.jsonl', 'utf8').split(/\r?\n/).filter(Boolean)
+// 实测：读仓库内 data/ 目录（CI 可跑，不依赖 D:/dsh-scratch）
+const v18data = path.resolve(repoDir, 'data/skills-sh-enum-v18.jsonl');
+const v18 = fs.existsSync(v18data)
+  ? fs.readFileSync(v18data, 'utf8').split(/\r?\n/).filter(Boolean)
   : [];
 check('S6: v18 实测行数 = 254819', v18.length === SKILL_COUNT, `got=${v18.length}`);
 check('S7: v18 unique owner = 7975', new Set(v18.map(l => { try { return JSON.parse(l).owner; } catch { return null; } })).size === OWNER_COUNT, 'owner 数不符');
