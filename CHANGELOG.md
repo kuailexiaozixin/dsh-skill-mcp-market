@@ -1,3 +1,16 @@
+## 0.5.266 — 搜索源逆向研究轮（8 源取全口径复核全保持，无新改动）
+
+- **8 源取全口径只读复核（本轮无 src 改动，仅版本号推进）**：
+  - clawhub：单次 WINDOW_CAP + 目录后台累积补取（450/453/499–503）；
+  - skills.sh：owner-sweep/逐 owner 补取 + total 随取全进度增长（sources.js:734/765），弃 sitemap 全量枚举；
+  - skillsmp：游标取全链 + v1 关键词取全链 + isCapped/maxResults/totalIsExact 窗口声明三位一体（2313/2314/2364）；
+  - lobehub：totalCount/totalPages 上游自报；
+  - modelscope：useFull 全量分支 30 页累积到 30,000 行窗口（3137/3295），done=false 续暖口径；
+  - trusttools：loRow/hiRow 行偏移切屏；
+  - browse.sh/skillhub：pageSize 钳 50 + 服务端 sortBy。
+- `test-full-retrieval-bounded.mjs` 7 判据全保持绿（本地 10/0）；全链 126 段绿。
+- **版本说明**：本版无功能变更，仅 `package.json` version 0.5.265 → 0.5.266（npm 跳号避开误发占用，0.5.265 → 0.5.266 顺延一版）。
+
 ## 0.5.265 — 回退后基线收口（npm 跳号 0.5.258–0.5.264 已被误发占用，跳至 0.5.265）
 
 - **工作区漂移订正（与 0.5.257 基线一致）**：
