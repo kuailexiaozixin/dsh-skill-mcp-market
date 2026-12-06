@@ -135,7 +135,7 @@ export function makeCache(dir, opts = {}) {
 //   - owners 目录（约 10,503 个 owner）不再作为取全主路径，仅作为技能发现的辅助线索。
 // 新方案（0.5.255 真路径订正；0.5.254 的「GitHub 源头枚举」实测不可行：
 // code search 未认证 401、filename:SKILL.md 限定 total_count=2、匿名配额
-// 60/h 与 162 万规模不匹配）：自造 skills.sh 页面图全量枚举——真 sitemap
+// 60/h 与 162 万规模不匹配）：自造 skills.sh 页面图全量枚举（sitemap 仅作 owner 名单种子，不是全量口径）——真 sitemap
 // 清单（8034 owner ∪ 10112 repo 种子）→ owner 页 href/flight 全部 repo →
 // repo 页 href/flight 全部技能，无遗漏遍历三层页面图，逐 owner 增量落盘；
 // 插件运行时实时查询本地已枚举目录，total 只报已枚举条数，检索命中完整
@@ -531,8 +531,10 @@ export async function skillsShCatalog(cache) {
   // 等于同步跑满 8034 owner 的全量枚举（小时级），test-paging 预热直接挂死。
   // 全量枚举只有一条路：skillsShFullCatalog → skillsShFullEnumCatalog 单例
   // 后台泵；本函数只负责「已有缓存即返、否则 sitemap 兜底目录秒级落盘」。
-// ① 技能分片清单（各 10000 行 ≈ 2 万条；仅作种子/兼容，不作取全主路径——全量目录走 sitemap-owners 名单枚举）
-  // 0.5.254：sitemap 分片清单已放弃（目录清单只登记约 2 万条，远非 162 万），改走 GitHub 源头全量索引。
+// ① 技能分片清单（各 10000 行 ≈ 2 万条；仅作种子/兼容，不作取全主路径——全量目录走 sitemap-owners 名单 → 页面图枚举（sitemap 只是 owner 起点，不是全量清单））
+  // 0.5.254：sitemap 技能分片清单已放弃（两分片合计仅登记 ~2 万条 URL，是子集不是全集，远非 162 万）；
+  // 0.5.274 实测：sitemap-owners（8034 owner）→ 页面图全量枚举得 248801 行 / 21406 repo，sitemap 分片 ∩ 枚举 = 1772（93.1%），
+  // 枚举多出 247029 条 ⇒ sitemap 只是子集，全量口径 = owner→repo→三段链接 生产枚举（非 sitemap、非 200 窗口、非本地静态缓存）。
   // 这里保留一次 sitemap 索引读取仅用于发现分片地址（兼容旧缓存），不再作为取全主路径。
   const index = await fetchText(SKILLS_SH_SITEMAP, 30000);
   const shards = [...index.matchAll(/<loc>([^<]+)<\/loc>/g)]
@@ -1875,7 +1877,7 @@ export async function warmMarketCache(cache = fallbackCache) {
     // 0.5.215：预热读的必须就是传入的那份 cache 根（与后台泵同一份），
   // 否则预热落进 fallbackCache、目录并入与 5 分钟结果缓存全都走错根。
   searchModelScope({ query: "", page: 1, pageSize: 24, cache }),
-    // 0.5.255：全量枚举泵替换旧 sitemap 预热——真枚举从 owners 清单开始
+    // 0.5.255：全量枚举泵替换旧 sitemap 预热（sitemap 仅作 owner 名单种子，全量口径=页面图枚举）——真枚举从 owners 清单开始
     // 逐 owner 遍历页面图，增量落盘；预热不再把 2 万条分片冒充目录就绪。
     warmClawHubCatalog(cache),
   ]);

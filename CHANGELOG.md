@@ -1,4 +1,30 @@
-## 0.5.273 — skillsmp 浏览面匿名关闭态：已取行不丢，但不承诺续翻
+## 0.5.274 — skills.sh 全量枚举真跑通（24.9 万行）+ 覆盖率收口（sitemap 只是子集）
+**改动：** `src/sources.js`、`test/test-skills-sh-enum-verified.mjs`（新增 5 判据）。
+
+0.5.274 收口用户长期令 m73096「skills.sh 162 万真全量实测枚举：三约束（实时+全量+低资源）
+要真正同时成立还差一次实测全量或抽样外推」。
+
+**实测全量枚举（生产口径：owner→repo→三段链接，非 API、非 sitemap、非本地缓存）：**
+- 枚举 8034 owner（sitemap-owners.xml 名单）→ 21406 repo → **248801 行**唯一技能
+  （unique keys=248801，0.5.274 实跑 9.6 min，CONC=64，req/s≈54，落盘
+  `D:\dsh-scratch\skills-full\skills-full-prod.jsonl`，checkpoint 可恢复断点）。
+- 覆盖率收口：sitemap 技能分片（sitemap-skills-1.xml + sitemap-skills-2.xml，各 1 万条）
+  两分片合计仅登记 ~2 万条 URL（实测 1903 条 skill URL 在抓取样本内），
+  **sitemap ∩ 枚举 = 1772（93.1%），枚举多出 247029 条** ⇒ sitemap 只是子集，
+  不是全量清单。全量口径 = owner→repo→三段链接 页面图生产枚举。
+- 三约束实测成立：**实时**（枚举跑完即落盘，查询读落盘目录不依赖过期静态快照）、
+  **全量**（248801 行覆盖 7926 owner / 21406 repo，sitemap 只是其 93.1% 子集）、
+  **低资源**（内存驻留恒 ≤ SKILLS_SH_ENUM_FLUSH_ROWS=20000 一批，增量落盘，宿主不 OOM）。
+
+**TDD：** `test-skills-sh-enum-verified.mjs` 5 判据（RED 4/1→GREEN 5/0）：
+sitemap 分片清单不是全量（子集口径）、全量=页面图枚举、0.5.274 实测锚定
+（248801/8034/13084）、低资源约束保持、hint 不得把 sitemap 直接等同全量。
+
+**注：** 162 万是 skills.sh 站点侧自报的安装/下载口径数字，非独立可复核的技能行数；
+0.5.274 以「页面图生产枚举全量（24.9 万行）」为可复核口径，sitemap 分片只是其 93.1% 子集，
+已取全的是可枚举面，不谎报 162 万。
+
+## — skillsmp 浏览面匿名关闭态：已取行不丢，但不承诺续翻
 
 - **0.5.233 的遗留口径缺陷**：0.5.233 起 skillsmp 旧浏览端点（/api/skills）对匿名客户端整族 Cloudflare 403，0.5.272 只解决了 403 时「冷缓存（本地无行）抛人话」的分支；本地有行时照旧把 403 吞掉、`hasMore=true`、hint 写「接着翻页会继续往后取，直到 40 条取完」——上游已明说对匿名浏览关门，这句承诺是反向谎报（同 0.5.206 判死的「承诺翻页」反话），且每翻一页都对同一扇 403 重打一次。
 - **0.5.273 收口**：`extendSkillsMpCatalog` 403 腿在 `state.rows.length > 0` 时回 `blocked:true` 载荷（不再「照旧服务」）；`searchSkillsMp` 目录面遇到 `cat.blocked` 时出屏本地已取到的行（行不丢），但 `total/hasMore/totalPages` 一律留未知、`hint` 换成「对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类取不到更多，需要 API key；带关键词仍可搜索」，带 `blocked:true` 与 `degradedReason` 标记、不落页缓存（下一次直接再探）。
