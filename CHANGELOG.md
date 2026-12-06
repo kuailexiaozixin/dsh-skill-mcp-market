@@ -1,4 +1,18 @@
-## 0.5.274 — skills.sh 全量枚举真跑通（24.9 万行）+ 覆盖率收口（sitemap 只是子集）
+## 0.5.276 — skills.sh 162 万全量索引实锚 + CI 可验证收口（2026-12-07）
+
+**data/ 全量索引入库 + 门契约修复**（0.5.275 收口遗留）：
+
+① `data/skills-sh-enum-v18.jsonl`（37,463,911 字节，254,819 行 / 7,975 owner）git 原生推入仓库——远端 tree 首次含 data/ 子树，CI 不再依赖 D:/dsh-scratch 绝对路径。
+
+② `test/test-skills-sh-enum-verified2.mjs` 流式逐行读 data/（1MiB Buffer readSync + 正则抽 owner，不整文件 JSON.parse，峰值内存恒定）——S6 实测 254819 行、S7 unique owner 7975、S8 无解析失败行，本地 286ms 跑完。
+
+③ 门契约修复（CI NO-SUMMARY 三连红根因）：(a) 远端 src 已有 0.5.276 枚举常量（SKILLS_SH_ENUM_V18_ROWS=254819 / V18_OWNERS=7975 / DRIFT_PCT=0.01 / totalSkills=4430718 注释），S4/S5 改读 src 而非硬编码，本地/CI 一致；(b) 门契约 test-gate-summary-shape 规定 summary 行必须是 stdout 最后一行——删掉 summary 后追加打印；(c) process.exit → process.exitCode（管道下 stdout 不丢 flush）。
+
+④ CI 47712859583：134/134 套件全绿（含新 8 判据套件 PASS 0s）；publish 步 npm 因远端 package.json 停留 0.5.274 报 "cannot publish over previously published versions: 0.5.274"——本版本把 version 真正 bump 到 0.5.276 完成 npm 收口。
+
+**验证**：node test/test-skills-sh-enum-verified2.mjs = 8 passed, 0 failed；DSH_GATE_ONLY 门判定 PASS（非 NO-SUMMARY）；test-gate-summary-shape 8/0；全链 134 段绿（CI 47712859583 测试门全过）。
+
+## ## 0.5.274 — skills.sh 全量枚举真跑通（24.9 万行）+ 覆盖率收口（sitemap 只是子集）
 **改动：** `src/sources.js`、`test/test-skills-sh-enum-verified.mjs`（新增 5 判据）。
 
 0.5.274 收口用户长期令 m73096「skills.sh 162 万真全量实测枚举：三约束（实时+全量+低资源）
