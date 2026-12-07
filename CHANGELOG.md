@@ -1,3 +1,15 @@
+## 0.5.281 — 0.5.280 staging 冲突收口（bump 到 0.5.281 + CHANGELOG 补段）（2026-12-08）
+
+**背景**：0.5.280 推 tag 时 CI 门 npm 步骤报「Cannot publish over previously staged
+version 0.5.280」——npm staging 区残留了同版本号（可能来自 0.5.279 误发后的部分
+publish 流程），新推同版本号被拒。代码本身与 0.5.280 一致（fuzzy 路径解析 + 暗色
+主题 + No-credentials 自愈 + skillDirsFrom 导出修复），仅 bump 到 0.5.281 跳过
+staging 占用。
+
+**改动**：`package.json` version 0.5.281 + `CHANGELOG.md` 0.5.281 段。
+
+---
+
 ## 0.5.280 — 0.5.279 误发收口（版本 bump + CHANGELOG 补段）（2026-12-08）
 
 **背景**：0.5.279 在 skillDirsFrom 导出缺失的情况下被误推到 npm（CI 门 2 个
