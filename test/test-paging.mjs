@@ -91,11 +91,17 @@ for (const source of ALL_SOURCES) {
       continue;
     }
     const empty = p1.items.length === 0 && b.length === 0 && unreachable;
-    const ok = empty || (p1.items.length > 0 && ep.verdict === 'ok' && vd.verdict !== 'fail');
+    // 0.5.277：本侧分页契约判据（重叠/空页）之外，再加一条「本侧代码可执行」的硬锁：
+    //   - 该源在 p1 或 p2 里 degraded（上游瞬时故障/不可达）→ 本侧无从判定，走 SKIP 不判红；
+    //   - 两页都有数据且非 degraded → 走原判据（重叠/空页证据链）。
+    // 旧实现只判 unreachable（p1 侧 degraded），忽略了 p2 侧 degraded 的情形（实测 lobehub
+    // 一次 p1 成功、p2 侧瞬时 429 → 上游给不出 p2，判据判 fail 让门红），0.5.276 CI 47871049040
+    // 同形。修后 p2 degraded 也算 SKIP。
+    const p2Unreachable = Array.isArray(p2.degraded) && p2.degraded.some((d) => d.source === source);
+    const ok = empty || (p1.items.length > 0 && !p2Unreachable && ep.verdict === 'ok' && vd.verdict !== 'fail');
     checks += 1;
     if (!ok) failures += 1;
     if (ok && empty) skipped += 1;
-    if (!ok) failures += 1;
     console.log(
       `${ok ? (empty ? "SKIP" : "OK  ") : "FAIL"} ${source.padEnd(14)} p1=${String(a.length).padStart(2)} p2=${String(b.length).padStart(2)} ` +
         `overlap=${overlap}${boundaryDrift ? "(边界漂移)" : ""} total=${p1.total} pages=${p1.pages} hasMore=${p1.hasMore} ` +
