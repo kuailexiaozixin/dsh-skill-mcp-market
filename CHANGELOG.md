@@ -1,3 +1,18 @@
+## 0.5.280 — 0.5.279 误发收口（版本 bump + CHANGELOG 补段）（2026-12-08）
+
+**背景**：0.5.279 在 skillDirsFrom 导出缺失的情况下被误推到 npm（CI 门 2 个
+套件 test-uninstall-nested / test-safe-temp 报 SyntaxError，但 publish 步骤仍
+跑了 npm 包体检查并 409 拒收——版本号占用无法回滚）。本版本 0.5.280 收口：
+
+- 代码与 0.5.279 一致（fuzzy 路径解析 + 暗色主题 + No-credentials 自愈 + 修
+  skillDirsFrom 导出）；
+- 仅 bump version 到 0.5.280 + 补 CHANGELOG 说明 0.5.279 的缺陷与修复路径；
+- 0.5.279 的 npm 包体保留在 registry（不可删除），用户应安装 0.5.280。
+
+**改动**：`package.json` version 0.5.280、`CHANGELOG.md` 0.5.280 段。
+
+---
+
 ## 0.5.279 — `owner/repo/sub` 安装「no SKILL.md found at "sub"」fuzzy 路径解析（2026-12-08）
 
 **症状**：`skill_market_install({ source: "github", reference: "anthropics/skills/pdf" })`
