@@ -1,3 +1,42 @@
+## 0.5.278 — 暗色主题「技能/MCP 市场整页不可读」修复（issue #2 / #3，2026-12-08）
+
+**症状**：宿主切到暗色主题后，技能市场与 MCP 连接器面板整页背景与文字都是浅色
+字面值，不可读（issue #2 与 #3 同根因）。
+
+**根因**：`client.js` 历史代码大量使用 `var(--dsh-*, <浅色字面值>)`，但宿主（DSH Web）
+只定义 `--dsw-alias-*` 一族 token（见 Cordis `Theme.listTokens` 输出，14 个
+`--dsw-alias-*` 全部 `requiresLightAndDark=true`）。`--dsh-*` 从未被宿主定义 →
+切到暗色时 CSS 变量解析失败 → fallback 浅色字面值生效 → 整页白底白字。
+
+**修复**：把 42 处 `var(--dsh-*, ...)` 全量映射到宿主真实的 `--dsw-alias-*` token
+（语义对照表，保留原 fallback 字面值，宿主未加载该 token 时行为不变）：
+
+| 历史键 | 宿主 token | 语义 |
+|---|---|---|
+| text-primary | label-primary | 主文字 |
+| text-secondary | label-secondary | 次级文字 |
+| border | border-l1 | 弱边框 |
+| border-strong | border-l2 | 强调边框 |
+| surface / card | bg-layer-1 | 主面板 / 卡片背景 |
+| surface-raised / surface-hover | bg-layer-2 | 嵌套 / 行 hover 背景 |
+| input-bg / bg | bg-base | 输入框底色 |
+| accent | brand-primary | 品牌强调色 |
+| danger | state-error-primary | 错误 / 危险色 |
+
+**改动文件**：`client.js`（42 处 var 重写 + 新增 `THEME_ALIAS` 与 `themeVar()`
+helper 供后续代码复用）、`test/test-mcp-full-edit.mjs`（Test 8 锚点正则从
+`--dsh-bg` 更新到 `--dsw-alias-bg-base`）、新套件 `test/test-theme-dark.mjs`
+（T1-T8 静态锁：0 残留 + 宿主 token 出现次数 + fallback 保留 + 映射语义 +
+登记进 CI 门）、`package.json`（version 0.5.278 + test:chain 登记）。
+
+**验证**：
+- `client.js` 内 `var(--dsh-*` 残留 = 0（全量改完）
+- `--dsw-alias-` 出现次数 = 45（42 处映射 + THEME_ALIAS 定义 + 注释）
+- test-theme-dark 27/0（T1-T8 全过）
+- test-mcp-full-edit 47/0（锚点同步更新后仍绿）
+
+---
+
 ## 0.5.277 — LobeHub 技能市场「No credentials found」自愈 + CLI 环境契约（2026-12-07）
 
 **症状**：lobehub 技能市场在 SKILL 面板与 MCP 连接器面板都报

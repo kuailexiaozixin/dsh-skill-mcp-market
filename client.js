@@ -746,6 +746,34 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
 
     const RPC = '/api/dsh-market/rpc';
 
+    // 0.5.278：暗色主题下「技能/MCP 市场整页不可读」根因。
+    // 宿主（DSH Web）只定义 --dsw-alias-* 一族 token（见 Cordis Theme.listTokens 输出），
+    // 本插件历史代码大量使用宿主从未定义的 --dsh-* 变量，fallback 全部是浅色字面值
+    //（#fff / #1f2328 / #d0d7de ...），切到暗色后整页背景与文字都是浅色 → 不可读。
+    // 修法：把每个 --dsh-* 映射到宿主真实的 --dsw-alias-* token（宿主自己已做
+    // light/dark 双值，见 cordis inspect Theme.listTokens requiresLightAndDark=true），
+    // 保留旧 fallback 字面值，宿主没加载该 token 时行为不变。
+    const THEME_ALIAS = {
+      'text-primary': 'label-primary',
+      'text-secondary': 'label-secondary',
+      'border': 'border-l1',
+      'border-strong': 'border-l2',
+      'surface': 'bg-layer-1',
+      'surface-raised': 'bg-layer-2',
+      'surface-hover': 'bg-layer-2',
+      'card': 'bg-layer-1',
+      'input-bg': 'bg-base',
+      'accent': 'brand-primary',
+      'danger': 'state-error-primary',
+      'bg': 'bg-base',
+    };
+    const themeVar = (key, fallback) => {
+      const alias = THEME_ALIAS[key];
+      return alias
+        ? `var(--dsw-alias-${alias}, ${fallback})`
+        : `var(--dsw-alias-bg-base, ${fallback})`;
+    };
+
     async function call(op, payload) {
       // A hung response must surface as an error instead of an endless spinner.
       const response = await fetch(RPC, {
@@ -775,14 +803,14 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         minHeight: 0,
         position: 'relative',
         font: '13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif',
-        color: 'var(--dsh-text-primary, #1f2328)',
+        color: 'var(--dsw-alias-label-primary, #1f2328)',
       },
       launcher: {
         height: 40,
         padding: '0 16px',
         borderRadius: 20,
-        border: '1px solid var(--dsh-border, #d0d7de)',
-        background: 'var(--dsh-surface, #ffffff)',
+        border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
         color: 'inherit',
         cursor: 'pointer',
         boxShadow: '0 6px 20px rgba(0,0,0,.16)',
@@ -812,18 +840,18 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         alignItems: 'center',
         gap: 8,
         padding: '10px 12px',
-        borderBottom: '1px solid var(--dsh-border, #eaeef2)',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, #eaeef2)',
         // 宿主面板容器才是真正的滚动容器时，只有 sticky 能让标签栏留在视口里
         position: 'sticky',
         top: 0,
         zIndex: 3,
-        background: 'var(--dsh-surface, #ffffff)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
       },
       tab: (active) => ({
         padding: '6px 12px',
         borderRadius: 8,
         border: '1px solid transparent',
-        background: active ? 'var(--dsh-surface-raised, #f0f3f6)' : 'transparent',
+        background: active ? 'var(--dsw-alias-bg-layer-2, #f0f3f6)' : 'transparent',
         fontWeight: active ? 700 : 500,
         cursor: 'pointer',
         color: 'inherit',
@@ -832,7 +860,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
       subTab: (active) => ({
         padding: '4px 10px',
         border: '0',
-        borderBottom: '2px solid ' + (active ? 'var(--dsh-accent, #3b82f6)' : 'transparent'),
+        borderBottom: '2px solid ' + (active ? 'var(--dsw-alias-brand-primary, #3b82f6)' : 'transparent'),
         background: 'transparent',
         fontWeight: active ? 700 : 500,
         fontSize: 12,
@@ -874,8 +902,8 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         flexDirection: 'column',
         gap: 6,
         padding: '0 18px 8px 12px',
-        borderBottom: '1px solid var(--dsh-border, #eaeef2)',
-        background: 'var(--dsh-surface, #ffffff)',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, #eaeef2)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
       },
       searchBar: {
 
@@ -887,9 +915,9 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
 
         padding: '8px 18px 8px 12px',
 
-        borderBottom: '1px solid var(--dsh-border, #eaeef2)',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, #eaeef2)',
 
-        background: 'var(--dsh-surface, #ffffff)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
 
       },
       // auto-fill：宽面板自动多列、窄侧边栏自动降到 2/1 列，不再固定三列把按钮挤成两行。
@@ -905,8 +933,8 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         cursor: 'pointer',
         font: 'inherit',
         fontSize: 12,
-        border: '1px solid var(--dsh-border, #d0d7de)',
-        background: active ? 'var(--dsh-accent, #2f6feb)' : 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
+        background: active ? 'var(--dsw-alias-brand-primary, #2f6feb)' : 'transparent',
         color: active ? '#fff' : 'inherit',
       }),
       input: {
@@ -914,14 +942,14 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         height: 34,
         padding: '0 10px',
         borderRadius: 8,
-        border: '1px solid var(--dsh-border, #d0d7de)',
-        background: 'var(--dsh-input-bg, #fff)',
+        border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
+        background: 'var(--dsw-alias-bg-base, #fff)',
         color: 'inherit',
         font: 'inherit',
       },
       card: {
         minWidth: 220,
-        border: '1px solid var(--dsh-border, #eaeef2)',
+        border: '1px solid var(--dsw-alias-border-l1, #eaeef2)',
         borderRadius: 10,
         padding: '10px 12px',
         display: 'flex',
@@ -938,8 +966,8 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         cursor: 'pointer',
         font: 'inherit',
         fontSize: 12,
-        border: '1px solid var(--dsh-border, #d0d7de)',
-        background: kind === 'primary' ? 'var(--dsh-accent, #2f6feb)' : 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
+        background: kind === 'primary' ? 'var(--dsw-alias-brand-primary, #2f6feb)' : 'transparent',
         color: kind === 'primary' ? '#fff' : 'inherit',
       }),
       status: { fontSize: 12, opacity: 0.75 },
@@ -1272,7 +1300,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
               },
               onBlur: () => { applyJump(setJumpState); },
             }),
-            jumpNotice ? h('span', { style: { fontSize: 12, color: 'var(--dsh-danger, #b42318)', marginLeft: 8 } }, jumpNotice) : null));
+            jumpNotice ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #b42318)', marginLeft: 8 } }, jumpNotice) : null));
       };
 
       const loadInstalled = useCallback(async () => {
@@ -2657,7 +2685,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
               }) : null,
               h('span', { style: { ...S.title, minWidth: 0 }, title: item.name || item.slug }, item.name || item.slug)),
             h('span', {
-              style: { fontSize: 11, whiteSpace: 'nowrap', color: off ? '#b26a00' : 'var(--dsh-text-secondary, #57606a)' },
+              style: { fontSize: 11, whiteSpace: 'nowrap', color: off ? '#b26a00' : 'var(--dsw-alias-label-secondary, #57606a)' },
               title: off ? '模型不会调用该技能' : '模型可调用',
             }, off ? '● 已停用' : '● 已启用')),
           // 描述优先于来源（来源已在分组头说过，卡片再写一遍是重复）
@@ -3028,12 +3056,12 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                   h('span', { style: { fontSize: 12, whiteSpace: 'nowrap' } },
                     `${installProgress.serverName} 正在启动，已等待 ${Math.round(installProgress.waitedMs / 1000)}s`),
                   // 确定性进度条：按已等待时长 / 预算推进（npx 首次运行需下载依赖，故给足预算）
-                  h('div', { style: { flex: 1, height: 6, borderRadius: 3, background: 'var(--dsh-surface-raised, #eaeef2)', overflow: 'hidden' } },
+                  h('div', { style: { flex: 1, height: 6, borderRadius: 3, background: 'var(--dsw-alias-bg-layer-2, #eaeef2)', overflow: 'hidden' } },
                     h('div', {
                       style: {
                         height: '100%',
                         width: Math.min(100, Math.round((installProgress.waitedMs / MAX_PROGRESS_MS) * 100)) + '%',
-                        background: 'var(--dsh-accent, #3b82f6)',
+                        background: 'var(--dsw-alias-brand-primary, #3b82f6)',
                         transition: 'width 0.6s linear',
                       },
                     })),
@@ -3080,7 +3108,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                     style: {
                       width: '100%',
                       maxWidth: 560,
-                      background: 'var(--dsh-card, #fff)',
+                      background: 'var(--dsw-alias-bg-layer-1, #fff)',
                       borderRadius: 12,
                       padding: 20,
                       boxShadow: '0 16px 48px rgba(15, 23, 42, 0.28)',
@@ -3096,7 +3124,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                         detail.data.detailSource ? h('span', { key: 'src', style: { fontSize: 11, opacity: 0.6 } }, `详情来源：${detail.data.detailSource}`) : null,
                       ]),
                       detail.data.envRequired && detail.data.envRequired.length ? h('span', { key: 'env', style: { fontSize: 11, opacity: 0.7 } }, `需环境变量：${detail.data.envRequired.join(', ')}`) : null,
-                      detail.data.homepage ? h('a', { key: 'hp', style: { fontSize: 11, color: 'var(--dsh-accent, #2f6feb)', cursor: 'pointer' }, onClick: () => { try { window.open(detail.data.homepage, '_blank'); } catch {} } }, detail.data.homepage) : null,
+                      detail.data.homepage ? h('a', { key: 'hp', style: { fontSize: 11, color: 'var(--dsw-alias-brand-primary, #2f6feb)', cursor: 'pointer' }, onClick: () => { try { window.open(detail.data.homepage, '_blank'); } catch {} } }, detail.data.homepage) : null,
                     ]) : null,
                     detail.kind === 'quality'
                       ? h('div', { style: { marginTop: 12 } },
@@ -3173,7 +3201,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                             h('pre', { style: { fontSize: 11, opacity: 0.8, whiteSpace: 'pre-wrap', margin: '10px 0 0', background: 'rgba(15, 23, 42, 0.04)', padding: 8, borderRadius: 6 } },
                               JSON.stringify({ transport: detail.data.transport, env: detail.data.env, headers: detail.data.headers }, null, 2))),
                     mcpRaw && detail.kind === 'mcp'
-                      ? h('div', { style: { marginTop: 10, border: '1px solid var(--dsh-border, #d0d7de)', borderRadius: 8, padding: 10 } },
+                      ? h('div', { style: { marginTop: 10, border: '1px solid var(--dsw-alias-border-l1, #d0d7de)', borderRadius: 8, padding: 10 } },
                           h('div', { style: { ...S.row, justifyContent: 'space-between', gap: 8 } },
                             h('span', { style: { fontWeight: 700, fontSize: 12 } }, '定义原文'),
                             h('button', { style: S.btn(), onClick: () => setMcpRaw(null) }, '收起')),
@@ -3236,7 +3264,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                       maxWidth: 620,
                       maxHeight: '80vh',
                       overflow: 'auto',
-                      background: 'var(--dsh-card, #fff)',
+                      background: 'var(--dsw-alias-bg-layer-1, #fff)',
                       borderRadius: 12,
                       padding: 20,
                       boxShadow: '0 16px 48px rgba(15, 23, 42, 0.28)',
@@ -3367,7 +3395,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
             tab === 'manage' ? h('div', { 'data-manage-tab': manageTab, style: { display: 'flex', flexDirection: 'column', gap: 12, flex: 1, width: '100%', alignItems: 'stretch' } },
               // 二级页签：技能侧（上传/列表/回收站）与 MCP 侧各自成页；
               // 记忆上次停留页，aria 属性兼作 test-manage-panel 的结构锚点。
-              h('div', { style: { ...S.row, gap: 2, borderBottom: '1px solid var(--dsh-border, #d0d7de)', marginBottom: 2 }, role: 'tablist' },
+              h('div', { style: { ...S.row, gap: 2, borderBottom: '1px solid var(--dsw-alias-border-l1, #d0d7de)', marginBottom: 2 }, role: 'tablist' },
                 h('button', { type: 'button', style: S.subTab(manageTab === 'skill'), 'aria-selected': manageTab === 'skill', onClick: () => switchManageTab('skill') }, `SKILL 技能 (${installed === null ? '读取中' : installed.length})`),
                 h('button', { type: 'button', style: S.subTab(manageTab === 'mcp'), 'aria-selected': manageTab === 'mcp', onClick: () => switchManageTab('mcp') }, `MCP 连接器 (${mounted === null ? '读取中' : mounted.length})`)),
               manageTab === 'skill' ? h('div', {
@@ -3379,7 +3407,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                 onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false); },
                 onDrop: handleSkillDrop,
               },
-              dragOver ? h('div', { style: { ...S.status, textAlign: 'center', padding: 8, border: '2px dashed var(--dsh-accent, #3b82f6)', borderRadius: 8, color: 'var(--dsh-accent, #3b82f6)' } }, '松开即可上传（根目录或一级子目录必须含 SKILL.md）') : null,
+              dragOver ? h('div', { style: { ...S.status, textAlign: 'center', padding: 8, border: '2px dashed var(--dsw-alias-brand-primary, #3b82f6)', borderRadius: 8, color: 'var(--dsw-alias-brand-primary, #3b82f6)' } }, '松开即可上传（根目录或一级子目录必须含 SKILL.md）') : null,
               // 上传技能：拖拽文件夹或点按钮选文件夹。宿主 @deepseek-ai 包没有 showOpenDialog
               // 暴露给插件，面板是 web 页面，用 <input type=file webkitdirectory>（Chromium
               // 弹原生文件夹对话框，效果与 workbuddy 相同）。拖拽事件里 dataTransfer.files
@@ -3396,8 +3424,8 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                   top: 46,
                   zIndex: 60,
                   width: 'min(430px, 92%)',
-                  background: 'var(--dsh-surface, #ffffff)',
-                  border: '1px solid var(--dsh-border, #d0d7de)',
+                  background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+                  border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
                   borderRadius: 10,
                   boxShadow: '0 12px 32px rgba(15, 23, 42, 0.20)',
                   padding: 12,
@@ -3573,8 +3601,8 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                     style: {
                       position: 'absolute', left: 0, right: 0, top: 46, zIndex: 55,
                       display: 'flex', alignItems: 'center', gap: 8, flexWrap: narrow ? 'wrap' : 'nowrap',
-                      background: 'var(--dsh-surface, #ffffff)',
-                      border: '1px solid var(--dsh-border, #d0d7de)',
+                      background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+                      border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
                       borderRadius: 10, boxShadow: '0 8px 24px rgba(15, 23, 42, 0.16)',
                       padding: '8px 12px',
                     },
@@ -3668,7 +3696,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                 onClick: () => { setMcpAdd(null); setMcpAddConfirm(false); },
                 },
                 h('div', {
-                  style: { width: '100%', maxWidth: 560, maxHeight: '80vh', overflow: 'auto', background: 'var(--dsh-card, #fff)', borderRadius: 12, padding: 18, boxShadow: '0 16px 48px rgba(15, 23, 42, 0.28)' },
+                  style: { width: '100%', maxWidth: 560, maxHeight: '80vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1, #fff)', borderRadius: 12, padding: 18, boxShadow: '0 16px 48px rgba(15, 23, 42, 0.28)' },
                   onClick: (e) => e.stopPropagation(),
                   },
                     h('div', { style: { ...S.row, justifyContent: 'space-between' } },
@@ -3900,9 +3928,9 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         height: 28,
         padding: '0 10px',
         borderRadius: 6,
-        border: '1px solid ' + (active ? 'var(--dsh-border-strong, #9aa4b2)' : 'var(--dsh-border, #d0d7de)'),
-        background: active ? 'var(--dsh-surface-raised, #eef1f5)' : 'var(--dsh-surface, #ffffff)',
-        color: 'var(--dsh-text-secondary, #57606a)',
+        border: '1px solid ' + (active ? 'var(--dsw-alias-border-l2, #9aa4b2)' : 'var(--dsw-alias-border-l1, #d0d7de)'),
+        background: active ? 'var(--dsw-alias-bg-layer-2, #eef1f5)' : 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        color: 'var(--dsw-alias-label-secondary, #57606a)',
         cursor: 'pointer',
         font: 'inherit',
         fontSize: 12,
@@ -3917,16 +3945,16 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         width: 360,
         maxHeight: 420,
         overflow: 'auto',
-        border: '1px solid var(--dsh-border, #d0d7de)',
+        border: '1px solid var(--dsw-alias-border-l1, #d0d7de)',
         borderRadius: 10,
-        background: 'var(--dsh-surface, #ffffff)',
-        color: 'var(--dsh-text-primary, #1f2328)',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        color: 'var(--dsw-alias-label-primary, #1f2328)',
         boxShadow: '0 10px 30px rgba(0,0,0,.18)',
         padding: 10,
         font: '13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif',
       };
       const rowStyle = { display: 'flex', alignItems: 'baseline', gap: 8, padding: '6px 8px', borderRadius: 6, cursor: 'pointer' };
-      const rowHover = { background: 'var(--dsh-surface-hover, #f0f3f6)' };
+      const rowHover = { background: 'var(--dsw-alias-bg-layer-2, #f0f3f6)' };
 
       const renderList = (kind, items, textOf, emptyText) => {
         if (loading) return h('div', { style: { ...S.status, padding: 8 } }, '加载中…');
@@ -3969,7 +3997,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
             open === 'skill' ? `已安装技能（${skills ? skills.length : '…'}）` : `已安装 MCP（${mcps ? mcps.length : '…'}）`),
           open === 'skill' ? renderList('skill', skills, skillItemText, '还没有已安装技能。点下方按钮去技能市场安装。')
             : renderList('mcp', mcps, mcpItemText, '还没有已安装 MCP 连接器。点下方按钮去 MCP 市场安装。'),
-          h('div', { style: { borderTop: '1px solid var(--dsh-border, #eaeef2)', marginTop: 8, paddingTop: 8, display: 'flex', gap: 8, alignItems: 'center' } },
+          h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l1, #eaeef2)', marginTop: 8, paddingTop: 8, display: 'flex', gap: 8, alignItems: 'center' } },
             h('button', { type: 'button', style: { ...S.btn(), height: 26, fontSize: 12 }, onClick: marketPanel },
               open === 'skill' ? '去技能市场' : '去 MCP 市场'),
             h('span', { style: { ...S.status, fontSize: 11 } }, '点击条目把提示插入输入框（不会直接发送）'))) : null);

@@ -174,7 +174,7 @@ console.log('Test 7: mcp.install 反转——手动自定义安装可带 command
 console.log('');
 console.log('Test 8: 面板表单全字段可编辑');
 {
-  check('命令输入框可编辑（无 readOnly）', !/h\('input', \{ style: \{ \.\.\.S\.input, opacity: 0\.75, background: 'var\(--dsh-bg[^}]*\}, value: draft\.command[^}]*readOnly/.test(c));
+  check('命令输入框可编辑（无 readOnly）', !/h\('input', \{ style: \{ \.\.\.S\.input, opacity: 0\.75, background: 'var\(--dsw-alias-bg-base[^}]*\}, value: draft\.command[^}]*readOnly/.test(c));
   // 变异拒绝：命令输入行删掉 value 接线或 onChange ⇒ 红（作用域=该输入行整行）。
   check('命令字段 onChange 接线', cmdRow !== '' && cmdRow.includes("value: draft.command || ''") && cmdRow.includes('onChange'));
   check('参数 textarea 可编辑', !/value: draft\.args \|\| '',\s*\n\s*readOnly: true,/.test(c));
