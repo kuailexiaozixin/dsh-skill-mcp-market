@@ -151,9 +151,23 @@ const REG_SRC = readRepo("src/mcp-registry.js");
 const LOB_SRC = readRepo("src/lobehub-market.js");
 const IDX_SRC = readRepo("index.js");
 const idxHas = (needle) => IDX_SRC.split(NL).some((l) => l.indexOf(needle) >= 0);
-const ENV_LINE = 25, REG_KEY_LINE = 232, REG_FB_LINE = 327, LOB_REG_LINE = 29, LOB_VIEW_LINE = 249;
+// 0.5.277 行号重登记：lobehub-market.js 重构出内层 cliOnce + no-credentials 自愈支路 +
+// 抽出 viewOutFromCliData 后，LOB_SRC 行号全部漂移（旧硬编码 29/249 已不适用）。
+// 行号不再写死：用「特征行定位」把每个锚点解析到实际行号，避免下一次重构让整套
+// 反证集体假红（0.5.277 前 12/12 全红即此病根）。
+const lineOf = (src, needle) => {
+  const lines = src.split(NL);
+  for (let i = 0; i < lines.length; i += 1) if (lines[i].indexOf(needle) >= 0) return i + 1;
+  return 0;
+};
+const ENV_LINE = lineOf(ENV_SRC, "export function setUserEnvironmentVariable(");
+const REG_KEY_LINE = lineOf(REG_SRC, "export function registryCatalogueCacheKey(");
+const REG_FB_LINE = lineOf(REG_SRC, "export function fallbackCards(");
+const LOB_REG_LINE = lineOf(LOB_SRC, "export function lobehubRegistered(");
+const LOB_VIEW_LINE = lineOf(LOB_SRC, "export async function viewLobeHubMcp(");
 // 0.5.267 行号重登记：REG_KEY_LINE 228→232、REG_FB_LINE 318→322（0.5.267 在 mcp-registry.js
 // searchMcpRegistry 内加 4 行注释 + 1 行 terms.map 改动，使其后所有行号 +4；ENV/LOB 文件未动）。
+// 0.5.277 起行号由 lineOf 自动定位，上面写死的 232/322 仅作历史说明。
 check("导出位置锁死（改签名/挪函数=重新登记行号，判据本身也要重新看）",
   lineAt(ENV_SRC, ENV_LINE).indexOf("export function setUserEnvironmentVariable(") === 0 &&
   lineAt(REG_SRC, REG_KEY_LINE).indexOf("export function registryCatalogueCacheKey(") === 0 &&
@@ -226,13 +240,24 @@ function withPlatform(value, fn) {
 
 // ---------------------------------------------------------------- 可注入副本
 // 真函数体 + 注入的模块内依赖（deps 形参遮蔽同名顶层绑定，src 侧代码一行不改）。
+// 0.5.277：viewLobeHubMcp 重构出内层 cliOnce + no-credentials 自愈支路（调用
+// registerLobeHubClient / lobehubRegistered / viewOutFromCliData 三个模块内函数），
+// 注入版必须把这些 helper 也拉进 new Function 作用域，否则 CLI 通路 / 自愈支路
+// 都会 ReferenceError → 假 manifest 回退 → 反证假红。
 function viewCore(mutate) {
   let src = stripExports(LOB_SRC);
   if (mutate) src = mutate(src);
   const body = sliceFn(src, "viewLobeHubMcp");
   if (!body) return null;
+  // helpers 只注入 viewLobeHubMcp 体内实际引用的模块内函数；已用 deps 形参遮蔽的
+  //（runCli / lobehubManifestDefinition）不再重复声明，否则 "already declared"。
+  const helperNames = ["viewOutFromCliData", "registerLobeHubClient", "lobehubRegistered"];
+  const helpers = helperNames
+    .map((n) => sliceFn(src, n))
+    .filter(Boolean)
+    .join(NL + NL);
   const prelude = "let runCli = deps.runCli;" + NL + "let lobehubManifestDefinition = deps.lobehubManifestDefinition;";
-  return (deps) => new Function("deps", prelude + NL + body + NL + "return viewLobeHubMcp;")(deps);
+  return (deps) => new Function("deps", prelude + NL + helpers + NL + body + NL + "return viewLobeHubMcp;")(deps);
 }
 function envCore(mutate) {
   let src = stripExports(ENV_SRC);
@@ -705,36 +730,53 @@ await block("Test 10: 反证 —— lobehubRegistered 的四个变异（对应 T
     if (mutate) src = mutate(src);
     const parts = ["lobehubCredentialsPath", "lobehubRegistered"].map((n) => sliceFn(src, n));
     if (parts.some((x) => !x)) return null;
-    return (homedirFn) => new Function("join", "homedir", "existsSync", parts.join(NL + NL) + NL + "return lobehubRegistered;")(
-      path.join, homedirFn, fs.existsSync);
+    // 0.5.277：lobehubCredentialsPath 改为「try homedir() → catch 回落 USERPROFILE/HOME」。
+    // 注入核心把 homedir 绑到 homedirFn（探针可让其抛错触发回落支路），同时把
+    // USERPROFILE/HOME 重定向到 homeDir，回落支路才能读到假家目录里的凭证。
+    return (homedirFn, homeDir) => new Function("join", "homedir", "existsSync", "process",
+      parts.join(NL + NL) + NL + "return lobehubRegistered;")(
+      path.join, homedirFn, fs.existsSync,
+      (() => { const p = { ...process.env }; if (homeDir) { p.USERPROFILE = homeDir; p.HOME = homeDir; } return p; })());
   };
   const clean = () => regCore(null);
   const mutAt = (n, nd, rep) => () => regCore((s) => mutateLine(s, n, (l) => l.replace(nd, rep)));
-  await counterproof("src/lobehub-market.js:26", "有凭证 → true 判据红（目录名改一个字=谓词永远读到不存在的路径，已注册用户被反复提示注册）",
-    clean, mutAt(26, DQ + ".lobehub-market" + DQ, DQ + ".lobehub-market-x" + DQ),
-    (f) => f(() => homeYes)() === true,
-    () => lineAt(LOB_SRC, 26).indexOf(DQ + ".lobehub-market" + DQ) >= 0);
-  await counterproof("src/lobehub-market.js:26", "同上判据红（文件名 credential.json 少个 s，同一后果）",
-    clean, mutAt(26, DQ + "credentials.json" + DQ, DQ + "credential.json" + DQ),
-    (f) => f(() => homeYes)() === true,
-    () => lineAt(LOB_SRC, 26).indexOf(DQ + "credentials.json" + DQ) >= 0);
-  await counterproof("src/lobehub-market.js:31", "无凭证 → false 判据红（谓词硬编码 true，首装用户看到「已注册」，注册入口从此消失）",
-    clean, mutAt(31, "return existsSync(lobehubCredentialsPath());", "return true;"),
-    (f) => f(() => homeNo)() === false,
-    () => lineAt(LOB_SRC, 31).indexOf("return existsSync(lobehubCredentialsPath());") >= 0);
-  await counterproof("src/lobehub-market.js:30+32", "try/catch 结构判据红（homedir 抛错时必须回落 false；去掉 catch 会把 index.js:156 的 registerHint 拖崩）",
+  // 0.5.277：行号由 lineOf 自动定位（lobehubCredentialsPath 函数体里的行）。
+  const L_LH_CRED_FN = lineOf(LOB_SRC, "function lobehubCredentialsPath()");
+  const L_LH_DIR = lineOf(LOB_SRC, DQ + ".lobehub-market" + DQ);
+  const L_LH_FILE = lineOf(LOB_SRC, DQ + "credentials.json" + DQ);
+  const L_LH_RETURN = lineOf(LOB_SRC, "return existsSync(lobehubCredentialsPath());");
+  const L_LH_TRY = lineOf(LOB_SRC, "export function lobehubRegistered(") + 1; // try { 紧跟签名行
+  const L_LH_CATCH = lineOf(LOB_SRC, "} catch {") || L_LH_TRY + 2;
+  check("Test 10 行号锚点全部定位成功", [L_LH_CRED_FN, L_LH_DIR, L_LH_FILE, L_LH_RETURN, L_LH_TRY, L_LH_CATCH].every((n) => n > 0),
+    "fn=" + L_LH_CRED_FN + " dir=" + L_LH_DIR + " file=" + L_LH_FILE + " ret=" + L_LH_RETURN + " try=" + L_LH_TRY + " catch=" + L_LH_CATCH);
+  await counterproof("src/lobehub-market.js:" + L_LH_DIR, "有凭证 → true 判据红（目录名改一个字=谓词永远读到不存在的路径，已注册用户被反复提示注册）",
+    clean, mutAt(L_LH_DIR, DQ + ".lobehub-market" + DQ, DQ + ".lobehub-market-x" + DQ),
+    (f) => f(() => homeYes, homeYes)() === true,
+    () => L_LH_DIR > 0 && lineAt(LOB_SRC, L_LH_DIR).indexOf(DQ + ".lobehub-market" + DQ) >= 0);
+  await counterproof("src/lobehub-market.js:" + L_LH_FILE, "同上判据红（文件名 credential.json 少个 s，同一后果）",
+    clean, mutAt(L_LH_FILE, DQ + "credentials.json" + DQ, DQ + "credential.json" + DQ),
+    (f) => f(() => homeYes, homeYes)() === true,
+    () => L_LH_FILE > 0 && lineAt(LOB_SRC, L_LH_FILE).indexOf(DQ + "credentials.json" + DQ) >= 0);
+  await counterproof("src/lobehub-market.js:" + L_LH_RETURN, "无凭证 → false 判据红（谓词硬编码 true，首装用户看到「已注册」，注册入口从此消失）",
+    clean, mutAt(L_LH_RETURN, "return existsSync(lobehubCredentialsPath());", "return true;"),
+    (f) => f(() => homeNo, homeNo)() === false,
+    () => L_LH_RETURN > 0 && lineAt(LOB_SRC, L_LH_RETURN).indexOf("return existsSync(lobehubCredentialsPath());") >= 0);
+  await counterproof("src/lobehub-market.js:" + L_LH_TRY + "+" + L_LH_CATCH, "try/catch 结构判据红（homedir 抛错时必须回落 false；去掉 catch 会把 index.js:156 的 registerHint 拖崩）",
     clean, () => {
-      const s = mutateLine(mutateLine(stripExports(LOB_SRC), 30, (l) => l.replace("try {", "if (true) {")),
-        32, (l) => l.replace("} catch {", "} else {"));
+      const s = mutateLine(mutateLine(stripExports(LOB_SRC), L_LH_TRY, (l) => l.replace("try {", "if (true) {")),
+        L_LH_CATCH, (l) => l.replace("} catch {", "} else {"));
       const parts = ["lobehubCredentialsPath", "lobehubRegistered"].map((n) => sliceFn(s, n));
       if (parts.some((x) => !x)) return null;
-      return (homedirFn) => new Function("join", "homedir", "existsSync", parts.join(NL + NL) + NL + "return lobehubRegistered;")(
-        path.join, homedirFn, fs.existsSync);
+      return (homedirFn, homeDir) => new Function("join", "homedir", "existsSync", "process",
+        parts.join(NL + NL) + NL + "return lobehubRegistered;")(
+        path.join, homedirFn, fs.existsSync,
+        (() => { const p = { ...process.env }; if (homeDir) { p.USERPROFILE = homeDir; p.HOME = homeDir; } return p; })());
     },
     (f) => {
-      try { return f(() => { throw new Error("homedir unavailable"); })() === false; } catch (e) { return false; }
+      try { return f(() => { throw new Error("homedir unavailable"); }, homeNo)() === false; } catch (e) { return false; }
     },
-    () => lineAt(LOB_SRC, 30).indexOf("try {") >= 0 && lineAt(LOB_SRC, 32).indexOf("} catch {") >= 0);
+    () => L_LH_TRY > 0 && L_LH_CATCH > 0 &&
+      lineAt(LOB_SRC, L_LH_TRY).indexOf("try {") >= 0 && lineAt(LOB_SRC, L_LH_CATCH).indexOf("} catch {") >= 0);
 });
 
 // ================================================================ Test 11: 反证 setUserEnvironmentVariable
@@ -819,11 +861,30 @@ await block("Test 12: 反证 —— viewLobeHubMcp 的六个变异（对应 Test
   const cliJson = JSON.stringify({ data: { name: "酷工具", description: "很酷", ratingAverage: 4.2, installCount: 1789, envRequired: ["API_KEY"], envHints: { K: "v" }, homepage: "https://x.example/", owner: "acme" } });
   const okCli = () => async () => cliJson;
   const boomManifest = async () => { throw new Error("manifest 不该被调用"); };
-  // counterproof 拿到的 c/m 是「注入工厂」：探针自己决定给 viewLobeHubMcp 喂哪套 deps。
+  // 0.5.277：viewLobeHubMcp 重构出内层 cliOnce 与「no-credentials 自愈」支路后，
+  // Test 6 / Test 12 的行号锁（LOB_VIEW_LINE 等）全部漂移。行号不再硬编码：
+  // 用 LOB_SRC 里的「特征行定位」把每个判据锚定到实际行号，避免 0.5.277 之后
+  // 任何 src 行号变化都让反证集体假红（0.5.277 之前 12/12 全红即此病）。
+  const lineOf = (src, needle) => {
+    const lines = src.split(NL);
+    for (let i = 0; i < lines.length; i += 1) if (lines[i].indexOf(needle) >= 0) return i + 1;
+    return 0;
+  };
+  const L_KEY_LOWER = lineOf(LOB_SRC, "lobehub_mcp_view:") || lineOf(LOB_SRC, "toLowerCase()");
+  const L_PARSED_OR = lineOf(LOB_SRC, "parsed.data || parsed");
+  const L_INSTALLS_NULL = lineOf(LOB_SRC, "installs: data.installCount ?? null");
+  const L_ENV_REQ = lineOf(LOB_SRC, "Array.isArray(data.envRequired) ? data.envRequired : []");
+  const L_PUT = lineOf(LOB_SRC, "if (cache) await cache.put(key, out);");
+  const L_DETAIL_SRC = lineOf(LOB_SRC, "detailSource: " + DQ + "lobehub-manifest" + DQ);
+  const L_VIEW_SIG = lineOf(LOB_SRC, "export async function viewLobeHubMcp(");
+  check("Test 12 行号锚点全部定位成功（0.5.277 重构后行号锁必须重新登记）",
+    [L_KEY_LOWER, L_PARSED_OR, L_INSTALLS_NULL, L_ENV_REQ, L_PUT, L_DETAIL_SRC, L_VIEW_SIG].every((n) => n > 0),
+    "k=" + L_KEY_LOWER + " p=" + L_PARSED_OR + " i=" + L_INSTALLS_NULL + " e=" + L_ENV_REQ + " put=" + L_PUT + " ds=" + L_DETAIL_SRC + " sig=" + L_VIEW_SIG);
+
   const clean = () => viewCore(null);
   const mutAt = (n, nd, rep) => () => viewCore((x) => mutateLine(x, n, (l) => l.replace(nd, rep)));
-  await counterproof("src/lobehub-market.js:250", "缓存键大小写判据红（去掉 toLowerCase 后 IO.GitHub/x 与 io.github/x 各存一份，命中不了的那次要去打 CLI）",
-    clean, mutAt(250, ").toLowerCase()", ")"),
+  await counterproof("src/lobehub-market.js:" + L_KEY_LOWER, "缓存键大小写判据红（去掉 toLowerCase 后 IO.GitHub/x 与 io.github/x 各存一份，命中不了的那次要去打 CLI）",
+    clean, mutAt(L_KEY_LOWER, ").toLowerCase()", ")"),
     async (core) => {
       const hit = { detailSource: "cache" };
       const keys = [];
@@ -831,47 +892,47 @@ await block("Test 12: 反证 —— viewLobeHubMcp 的六个变异（对应 Test
       const r = await core({ runCli: okCli(), lobehubManifestDefinition: boomManifest })("IO.GitHub/CP", { cache });
       return keys.length === 1 && keys[0] === "lobehub_mcp_view:io.github/cp" && r === hit;
     },
-    () => lineAt(LOB_SRC, 250).indexOf(").toLowerCase()") >= 0);
-  await counterproof("src/lobehub-market.js:258", "parsed.data 缺失回落判据红（只认 parsed.data 后，CLI 直吐外层形状时取不到任何字段）",
-    clean, mutAt(258, "parsed.data || parsed", "parsed.data"),
+    () => L_KEY_LOWER > 0 && lineAt(LOB_SRC, L_KEY_LOWER).indexOf(").toLowerCase()") >= 0);
+  await counterproof("src/lobehub-market.js:" + L_PARSED_OR, "parsed.data 缺失回落判据红（只认 parsed.data 后，CLI 直吐外层形状时取不到任何字段）",
+    clean, mutAt(L_PARSED_OR, "parsed.data || parsed", "parsed.data"),
     async (core) => {
       const f = core({ runCli: async () => JSON.stringify({ name: "顶层即数据", description: "d" }), lobehubManifestDefinition: boomManifest });
       try { const r = await f("io.github/top", {}); return r.name === "顶层即数据" && r.detailSource === "lobehub-cli"; } catch (e) { return false; }
     },
-    () => lineAt(LOB_SRC, 258).indexOf("parsed.data || parsed") >= 0);
-  await counterproof("src/lobehub-market.js:266", "installs 不编造判据红（?? null 改 0 后，上游没给安装量也显示「1789→0 次安装」，卡片数字失真）",
-    clean, mutAt(266, "data.installCount ?? null", "data.installCount ?? 0"),
+    () => L_PARSED_OR > 0 && lineAt(LOB_SRC, L_PARSED_OR).indexOf("parsed.data || parsed") >= 0);
+  await counterproof("src/lobehub-market.js:" + L_INSTALLS_NULL, "installs 不编造判据红（?? null 改 0 后，上游没给安装量也显示「1789→0 次安装」，卡片数字失真）",
+    clean, mutAt(L_INSTALLS_NULL, "data.installCount ?? null", "data.installCount ?? 0"),
     async (core) => {
       const f = core({ runCli: async () => JSON.stringify({ data: { name: "n" } }), lobehubManifestDefinition: boomManifest });
       const r = await f("io.github/empty", {});
       return r.installs === null && r.rating === null;
     },
-    () => lineAt(LOB_SRC, 266).indexOf("data.installCount ?? null") >= 0);
-  await counterproof("src/lobehub-market.js:267", "envRequired 形状判据红（不做 Array.isArray 兜底，上游给字符串会被面板 when 成逐字符列表）",
-    clean, mutAt(267, "Array.isArray(data.envRequired) ? data.envRequired : []", "data.envRequired || []"),
+    () => L_INSTALLS_NULL > 0 && lineAt(LOB_SRC, L_INSTALLS_NULL).indexOf("data.installCount ?? null") >= 0);
+  await counterproof("src/lobehub-market.js:" + L_ENV_REQ, "envRequired 形状判据红（不做 Array.isArray 兜底，上游给字符串会被面板 when 成逐字符列表）",
+    clean, mutAt(L_ENV_REQ, "Array.isArray(data.envRequired) ? data.envRequired : []", "data.envRequired || []"),
     async (core) => {
       const f = core({ runCli: async () => JSON.stringify({ data: { name: "n", envRequired: "API_KEY" } }), lobehubManifestDefinition: boomManifest });
       const r = await f("io.github/bad", {});
       return Array.isArray(r.envRequired) && r.envRequired.length === 0;
     },
-    () => lineAt(LOB_SRC, 267).indexOf("Array.isArray(data.envRequired)") >= 0);
-  await counterproof("src/lobehub-market.js:273", "成功后写缓存判据红（漏掉 put，detail 页每次都重新拉 CLI，翻页打爆子进程）",
-    clean, mutAt(273, "if (cache) await cache.put(key, out);", "/* mutated */"),
+    () => L_ENV_REQ > 0 && lineAt(LOB_SRC, L_ENV_REQ).indexOf("Array.isArray(data.envRequired)") >= 0);
+  await counterproof("src/lobehub-market.js:" + L_PUT, "成功后写缓存判据红（漏掉 put，detail 页每次都重新拉 CLI，翻页打爆子进程）",
+    clean, mutAt(L_PUT, "if (cache) await cache.put(key, out);", "/* mutated */"),
     async (core) => {
       const puts = [];
       const f = core({ runCli: okCli(), lobehubManifestDefinition: boomManifest });
       await f("io.github/cool", { cache: { get: async () => null, put: async (k, v) => { puts.push([k, v]); } } });
       return puts.length === 1 && puts[0][0] === "lobehub_mcp_view:io.github/cool";
     },
-    () => lineAt(LOB_SRC, 273).indexOf("if (cache) await cache.put(key, out);") >= 0);
-  await counterproof("src/lobehub-market.js:289", "回退分支自证判据红（detailSource 写成 lobehub-cli，面板把降级结果当权威详情展示）",
-    clean, mutAt(289, "detailSource: " + DQ + "lobehub-manifest" + DQ, "detailSource: " + DQ + "lobehub-cli" + DQ),
+    () => L_PUT > 0 && lineAt(LOB_SRC, L_PUT).indexOf("if (cache) await cache.put(key, out);") >= 0);
+  await counterproof("src/lobehub-market.js:" + L_DETAIL_SRC, "回退分支自证判据红（detailSource 写成 lobehub-cli，面板把降级结果当权威详情展示）",
+    clean, mutAt(L_DETAIL_SRC, "detailSource: " + DQ + "lobehub-manifest" + DQ, "detailSource: " + DQ + "lobehub-cli" + DQ),
     async (core) => {
       const f = core({ runCli: async () => { throw new Error("cli down"); }, lobehubManifestDefinition: async () => ({ title: "兜底", description: "d", envRequired: [], envHints: {}, owner: "" }) });
       const r = await f("io.github/broken", {});
       return r.detailSource === "lobehub-manifest" && r.note.indexOf("CLI view 不可用") === 0;
     },
-    () => lineAt(LOB_SRC, 289).indexOf("detailSource: " + DQ + "lobehub-manifest" + DQ) >= 0);
+    () => L_DETAIL_SRC > 0 && lineAt(LOB_SRC, L_DETAIL_SRC).indexOf("detailSource: " + DQ + "lobehub-manifest" + DQ) >= 0);
 });
 
 

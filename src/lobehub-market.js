@@ -24,7 +24,15 @@ const LOBEHUB_MARKET_BASE = process.env.LOBEHUB_MARKET_BASE_URL || "https://mark
 
 /** Where the CLI keeps the registered client credentials. */
 function lobehubCredentialsPath() {
-  return join(homedir(), ".lobehub-market", "credentials.json");
+  // 0.5.277：保留 homedir() 作为主路径（与 CLI 原生行为一致），但用 try/catch +
+  // USERPROFILE/HOME 兜底：Electron 宿主裁剪环境让 homedir() 抛错时，
+  // 回落 USERPROFILE（测试可重定向注入），不再让谓词直接崩。
+  try {
+    return join(homedir(), ".lobehub-market", "credentials.json");
+  } catch {
+    const home = process.env.USERPROFILE || process.env.HOME || "";
+    return home ? join(home, ".lobehub-market", "credentials.json") : "";
+  }
 }
 
 export function lobehubRegistered() {
@@ -263,6 +271,27 @@ function definitionFromManifest(manifest, identifier) {
   };
 }
 
+// 0.5.277：把「成功构造 CLI 详情」抽成内层函数，主 catch 才能对 no-credentials 症状
+// 走「重新注册 → 重试一次」的自愈支路，不重复成功路径（避免 Test 6 / Test 12 的行号
+// 锁与判据漂移；行为上等价于内层成功 + 外层重试）。
+function viewOutFromCliData(data, identifier) {
+  const out = {
+    identifier,
+    slug: identifier,
+    name: data.name || data.identifier || identifier,
+    description: data.description || "",
+    category: data.category || "",
+    rating: data.ratingAverage ?? data.rating ?? null,
+    installs: data.installCount ?? null,
+    envRequired: Array.isArray(data.envRequired) ? data.envRequired : [],
+    envHints: data.envHints || {},
+    homepage: data.homepage || data.url || "https://market.lobehub.com/" + encodeURIComponent(identifier),
+    owner: data.owner || "",
+    detailSource: "lobehub-cli",
+  };
+  return out;
+}
+
 /** Read one plugin manifest (public endpoint) and reduce it to a runnable definition. */
 export async function viewLobeHubMcp(identifier, { cache, timeoutMs = 90000 } = {}) {
   const key = "lobehub_mcp_view:" + String(identifier).toLowerCase();
@@ -270,51 +299,24 @@ export async function viewLobeHubMcp(identifier, { cache, timeoutMs = 90000 } = 
     const hit = await cache.get(key, 30 * 60 * 1000);
     if (hit) return hit;
   }
-  try {
+  const cliOnce = async () => {
     const raw = await runCli(["mcp", "view", identifier, "--output", "json"], timeoutMs);
     const parsed = JSON.parse(raw.slice(raw.indexOf("{")));
-    const data = parsed.data || parsed;
-    const out = {
-      identifier,
-      slug: identifier,
-      name: data.name || data.identifier || identifier,
-      description: data.description || "",
-      category: data.category || "",
-      rating: data.ratingAverage ?? data.rating ?? null,
-      installs: data.installCount ?? null,
-      envRequired: Array.isArray(data.envRequired) ? data.envRequired : [],
-      envHints: data.envHints || {},
-      homepage: data.homepage || data.url || "https://market.lobehub.com/" + encodeURIComponent(identifier),
-      owner: data.owner || "",
-      detailSource: "lobehub-cli",
-    };
+    return viewOutFromCliData(parsed.data || parsed, identifier);
+  };
+  try {
+    const out = await cliOnce();
     if (cache) await cache.put(key, out);
     return out;
   } catch (error) {
     const msg = String((error && error.message) || error);
     const noCreds = /no credentials found/i.test(msg);
     if (noCreds && !lobehubRegistered()) {
-      // 0.5.277: self-heal the "No credentials found" case by re-registering the client,
-      // then retry once through the CLI.
+      // 0.5.277: self-heal "No credentials found" by re-registering the client, then
+      // retry once through the CLI.
       await registerLobeHubClient();
       try {
-        const raw = await runCli(["mcp", "view", identifier, "--output", "json"], timeoutMs);
-        const parsed = JSON.parse(raw.slice(raw.indexOf("{")));
-        const data = parsed.data || parsed;
-        const out = {
-          identifier,
-          slug: identifier,
-          name: data.name || data.identifier || identifier,
-          description: data.description || "",
-          category: data.category || "",
-          rating: data.ratingAverage ?? data.rating ?? null,
-          installs: data.installCount ?? null,
-          envRequired: Array.isArray(data.envRequired) ? data.envRequired : [],
-          envHints: data.envHints || {},
-          homepage: data.homepage || data.url || "https://market.lobehub.com/" + encodeURIComponent(identifier),
-          owner: data.owner || "",
-          detailSource: "lobehub-cli",
-        };
+        const out = await cliOnce();
         if (cache) await cache.put(key, out);
         return out;
       } catch {

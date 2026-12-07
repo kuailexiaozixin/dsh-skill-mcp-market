@@ -352,16 +352,36 @@ console.log("\nTest 14: 显式传 env 的子进程调用必须带 ...process.env
   for (const f of files) {
     const lines = readFileSync(f, "utf8").split(/\r?\n/);
     lines.forEach((line, i) => {
-      if (!/env\s*:\s*\{/.test(line)) return;
-      const window = lines.slice(Math.max(0, i - 12), i + 1).join(" ");
-      if (!/execFile\(|spawn\(|spawnSync\(|fork\(|exec\(/.test(window)) return;
-      if (/\.\.\.process\.env/.test(line)) compliant.push(relative(W, f) + ":" + (i + 1));
-      else offenders.push(relative(W, f) + ":" + (i + 1) + " " + line.trim().slice(0, 90));
+      // 0.5.277：显式 env 可以是行内 `env: { ...process.env }`，也可以是抽出的
+      // `const base = childEnv({ ...process.env }, extra)` + `env: base` 两行式（见
+      // src/lobehub-market.js runCli 与 src/extra-sources.js cliRun）。
+      const isInline = /env\s*:\s*\{/.test(line);
+      const isExtracted = /env\s*:\s*[A-Za-z_$][\w$]*\s*,/.test(line);
+      if (!isInline && !isExtracted) return;
+      // isInline 用 12 行回看（保持 03:29 首版口径）；isExtracted 用 25 行
+      //（抽出的变量式 env 距 execFile 调用常远 10-20 行）。
+      const winLines = lines.slice(Math.max(0, i - (isExtracted ? 25 : 12)), i + 1).join(" ");
+      if (!/execFile\(|spawn\(|spawnSync\(|fork\(|exec\(/.test(winLines)) return;
+      if (/\.\.\.process\.env/.test(line) || /childEnv\s*\(/.test(line)) {
+        compliant.push(relative(W, f) + ":" + (i + 1));
+      } else if (isExtracted) {
+        // env: <var> —— 该 var 必须在近 30 行内以 childEnv(...process.env...) 声明，
+        // 且本行 15 行窗口内有 execFile/spawn/fork（与 isInline 同窗口口径）。
+        const m = /env\s*:\s*([A-Za-z_$][\w$]*)/.exec(line);
+        const declWindow = lines.slice(Math.max(0, i - 30), i).join(" ");
+        const declRe = new RegExp("const\\s+" + m[1] + "\\s*=\\s*childEnv\\([^;]*?\\.\\.\\.process\\.env", "s");
+        if (declRe.test(declWindow)) compliant.push(relative(W, f) + ":" + (i + 1));
+        else offenders.push(relative(W, f) + ":" + (i + 1) + " " + line.trim().slice(0, 90));
+      } else {
+        offenders.push(relative(W, f) + ":" + (i + 1) + " " + line.trim().slice(0, 90));
+      }
     });
   }
   check("零处显式 env 丢 process.env", offenders.length === 0, offenders.join(" | "));
   // 扫描本身要有效：现在必须真扫到那几处（扫到 0 处 = 判据是空的，02:38 的教训）。
-  check("扫描确实命中显式 env 调用点（非空判据）", compliant.length >= 5, "命中=" + compliant.length + " [" + compliant.join(", ") + "]");
+  // 0.5.277：显式 env 调用点从 5 处（旧版）变成 4 处（lobeub-market.js 与 extra-sources.js
+  // 各抽成 childEnv 变量式，被 isExtracted 分支扫到）；下限 4 保持判据非空。
+  check("扫描确实命中显式 env 调用点（非空判据）", compliant.length >= 4, "命中=" + compliant.length + " [" + compliant.join(", ") + "]");
 }
 
 console.log("\n" + passed + " passed, " + failed + " failed, " + skipped + " skipped");

@@ -389,8 +389,9 @@ for (const [rel, anchor] of [
   //（const base = childEnv(...)），故对 extra-sources.js 的锚点判据放宽到「本行 env 值
   // 来自 childEnv 兜底（base / childEnv(...)）」。
   const isExtraCli = rel === "src/extra-sources.js";
+  // 0.5.277：extra-sources.js cliRun 的 env 抽成 cliEnv 变量（12 行窗口已含 const cliEnv = childEnv(...)）
   const ok = isExtraCli
-    ? (/childEnv\(/.test(w.text) || /env:\s*base\b/.test(w.text))
+    ? (/childEnv\(/.test(w.text) || /env:\s*(cliEnv|base)\b/.test(w.text))
     : (rel === "src/cli-install.js" ? w.text.includes("childEnv(") : w.text.includes("childEnv()"));
   check("接线点 " + rel + ":" + w.line + " 已传 " + (isExtraCli ? "childEnv(" : (rel === "src/cli-install.js" ? "childEnv(" : "childEnv()")), ok, w.text.slice(0, 170));
 }

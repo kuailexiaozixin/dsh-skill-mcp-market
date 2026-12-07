@@ -13,14 +13,20 @@ import { execFile } from "node:child_process";
 import { safeTempDir, childEnv } from "./home.js";
 const isWinCli = process.platform === "win32";
 function cliRun(pkg, args, { timeoutMs = 120000, env = {} } = {}) {
+  // 0.5.277：childEnv() 兜底 Windows 系统键，防 Electron 裁剪环境让 npx 孙进程
+  // 拿不到 SystemDrive 等，把字面量 %SystemDrive% 目录建进 cwd、CLI 找不到
+  // ~/.lobehub-market/credentials.json（0.5.161 / 0.5.163 回归同形）。
+  const cliEnv = childEnv({
+    ...process.env,
+    NO_COLOR: "1",
+    npm_config_yes: "true",
+    ...env,
+  });
   return new Promise((resolve, reject) => {
     const cmd = isWinCli
       ? [process.env.ComSpec || "cmd.exe", "/d", "/s", "/c", "npx -y " + pkg + " " + args.map((a) => JSON.stringify(a)).join(" ")]
       : ["npx", "-y", pkg, ...args];
-    // 0.5.277：childEnv(base, extra) 兜底 Windows 系统键；非 LobeHub 包不注入 MARKET_BASE_URL
-    //（那是 lobeub CLI 专属契约，见 src/cli-install.js npxRun 与 src/lobeub-market.js）。
-    const base = childEnv({ ...process.env }, { NO_COLOR: "1", npm_config_yes: "true", ...env });
-    execFile(cmd[0], cmd.slice(1), { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: base }, (err, stdout, stderr) => {
+    execFile(cmd[0], cmd.slice(1), { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: cliEnv }, (err, stdout, stderr) => {
       if (err) reject(new Error(pkg + " CLI 失败：" + String((stderr || err.message || "")).slice(0, 160)));
       else resolve(String(stdout || ""));
     });
