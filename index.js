@@ -980,6 +980,10 @@ export async function apply(ctx, config = {}) {
         // （LobeHub 服务端分页）才填 total；下界另放 estimatedTotal 字段，名字即口径。
         total: catalog.total || undefined,
         estimatedTotal: catalog.estimatedTotal || undefined,
+        // 0.5.284：totalCapped 必须一路透出到工具面。0.5.282 只在源函数里设了它，
+        // index.js 两处都没转发 ⇒ 调用方永远看不到「规模不可知是因为上游钳位」，
+        // 与 CHANGELOG 的说法不符（源级测试看得到、出货面上看不到 = 死字段）。
+        totalCapped: catalog.totalCapped || undefined,
         items,
         installed,
         page,
@@ -1747,6 +1751,8 @@ function needsConfirmFor(patch, current) {
           // 展示 24 行。只有真报了 total 的源（LobeHub）才填 total；下界另放字段。
           total: catalog.total || undefined,
           estimatedTotal: catalog.estimatedTotal || undefined,
+          // 0.5.284：totalCapped 透出到 RPC 面（同工具面；0.5.282 漏了这两处转发）。
+          totalCapped: catalog.totalCapped || undefined,
           // The registry has no published total; it walks cursors, so only `hasMore` can
           // answer "is there another page" — the panel must not guess from totalPages.
           canLoadMore: catalog.hasMore !== undefined ? Boolean(catalog.hasMore) : (catalog.page || 1) < (catalog.totalPages || Infinity),

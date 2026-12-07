@@ -89,9 +89,28 @@ console.log('C7/C8 源码形状锁（跨平台照跑）');
 }
 
 console.log('');
+console.log('C9/C10 totalCapped 必须一路透到出货面（0.5.284 修的死字段）');
+// 0.5.282 只在源函数里设了 totalCapped，index.js 两处都没转发 ⇒ 源级测试看得到、
+// 工具/RPC 出货面看不到（CHANGELOG 的说法在出货面上不成立 = 死字段）。
+// 0.5.284 补转发；这里锁住，防止再退回去。
+{
+  const IX = fs.readFileSync(path.join(W, 'index.js'), 'utf8');
+  check('C9 工具面转发 totalCapped', /totalCapped: catalog\.totalCapped \|\| undefined/.test(IX), 'index.js 未见 totalCapped');
+  check('C9 RPC 面同样转发 totalCapped（两面一致）',
+    (IX.match(/totalCapped: catalog\.totalCapped \|\| undefined/g) || []).length === 2,
+    (IX.match(/totalCapped: catalog\.totalCapped \|\| undefined/g) || []).length + ' 处');
+  // 反向锁：源侧一旦把 totalCapped 删掉，这里也要红（防止「源不再设、index 还在转发」的空转发）。
+  const lmSrc = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
+  const esSrc = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
+  check('C10 源侧仍设 totalCapped（两处 lobehub 实现）',
+    (lmSrc.match(/totalCapped: true/g) || []).length === 1 && (esSrc.match(/totalCapped: true/g) || []).length === 1,
+    'lobehub=' + (lmSrc.match(/totalCapped: true/g) || []).length + ' extra-sources=' + (esSrc.match(/totalCapped: true/g) || []).length);
+}
+
+console.log('');
 const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
-check('C9 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
-check('C10 判据数 >= 10', passed + failed + 1 >= 10, 'p=' + passed + ' f=' + failed);
+check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
+check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);
 console.log('');
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

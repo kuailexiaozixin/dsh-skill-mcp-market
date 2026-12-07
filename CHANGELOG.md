@@ -1,3 +1,27 @@
+## 0.5.284 — 0.5.282 自引进死字段收口：`totalCapped` 一路透到出货面（2026-12-08）
+
+**症状**（自查发现，非外部报告）：0.5.282 在源函数里给结果挂了
+`totalCapped: true`，并在 CHANGELOG 写「并附 totalCapped: true 表明「钳位是事实，
+不是上游出错」」。但出货面（`mcp_market_search` 工具、`mcp.search` RPC）**永远看不到
+这个字段**——源级测试看得到，调用方看不到。
+
+**根因**：`index.js` 两处结果装配都只挑固定字段（`total / items / totalPages /
+canLoadMore / …`），0.5.282 没有转发 `totalCapped`。属于本仓自己一再强调的
+「机制看起来安全、但没人能到达」类缺陷（`test-unjudged-exports` /
+`test-suite-inventory` 一直锁这类）。
+
+**修法**：`index.js` 两面补 `totalCapped: catalog.totalCapped || undefined`。
+`test/test-lobehub-total-cap.mjs` 加 C9–C12：工具面与 RPC 面各一次（×2 一致）、
+源侧两处 lobehub 实现各一次（反向锁，防止「源不再设、index 空转发」）。
+
+**改动文件**：`index.js`、`test/test-lobehub-total-cap.mjs`、`package.json`
+（version 0.5.284）。
+
+**验证**：test-lobehub-total-cap 19/0；10 套件聚合门全绿（harvest 231 /
+panel-harvest 81 / lobehub-category-vocab 126 / total-pages 50 / unjudged 120 …）。
+
+---
+
 ## 0.5.283 — 官方注册表 `estimatedTotal` 是随页下界，不再冒充 `total`（2026-12-08）
 
 **症状**：`mcp_market_search({source:"registry"})`（默认源）翻页时报一个**随页增长
