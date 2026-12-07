@@ -392,17 +392,35 @@ export async function installSkill({ source = "github", reference = "", skillDir
   if (source === "github") {
     const { repo, ref, subPath } = parseRepoRef(reference);
     const resolvedRef = await resolveRef(repo, ref);
-    let chosen = skillDir || subPath;
-    if (!chosen) {
-      const files = await listTree(repo, resolvedRef);
-      const candidates = skillDirsFrom(files);
-      if (candidates.length === 0) throw new Error(`no SKILL.md found in ${repo}@${resolvedRef}`);
-      const wanted = kebab(name || "");
-      // A bare `owner/repo` usually means "the skill named like the repo": repos that ship
-      // several skills still carry the flagship one under the repo's own name. Without this
-      // a plain `owner/repo` install would stop at the ambiguity error.
-      const repoWanted = kebab(String(repo || "").split("/").pop() || "");
-      const basenameOf = (path) => (path || "").split("/").pop().toLowerCase();
+    // 0.5.279：`owner/repo/sub` 里的 subPath 是字面相对路径（pdf），但很多仓库把 skill
+    // 嵌在 skills/ 下（anthropics/skills 实际是 skills/pdf/），字面 pdf/ 不命中 SKILL.md。
+    // 旧实现直接 chosen = subPath → downloadSkillDir 找不到 → 走 tarball → 报
+    // "no SKILL.md found at "pdf""。新实现：先看字面路径是否命中，未命中再按 basename
+    // fuzzy 匹配整棵树（anthropics/skills/pdf → skills/pdf/ 命中）。
+    const literalChosen = skillDir || subPath;
+    const files = await listTree(repo, resolvedRef).catch(() => []);
+    const candidates = skillDirsFrom(files);
+    const basenameOf = (path) => (path || "").split("/").pop().toLowerCase();
+    const wanted = kebab(name || "");
+    const repoWanted = kebab(String(repo || "").split("/").pop() || "");
+    // 字面路径命中判定：candidates 里恰好有 `literalChosen/` 前缀的 SKILL.md
+    const literalHit = literalChosen
+      ? candidates.some((path) => path === literalChosen)
+      : files.some((path) => path === "SKILL.md");
+    let chosen;
+    if (literalChosen && literalHit) {
+      chosen = literalChosen;
+    } else if (literalChosen) {
+      // 字面路径未命中：按 basename 在整棵树上 fuzzy 匹配（anthropics/skills/pdf → skills/pdf/）
+      const target = kebab(literalChosen.split("/").pop() || literalChosen);
+      chosen =
+        (target && candidates.find((path) => basenameOf(path) === target)) ||
+        (target && candidates.find((path) => path.toLowerCase().endsWith(`/${target}`))) ||
+        "";
+      // fuzzy 也未命中：保留字面值（让 downloadSkillDir 走 tarball 兜底，错误信息更直接）
+      if (!chosen) chosen = literalChosen;
+    } else {
+      // 既无 skillDir 也无 subPath：repo 名 / 显式 name 匹配，单候选直接选
       chosen =
         (wanted && candidates.find((path) => basenameOf(path) === wanted)) ||
         (wanted && candidates.find((path) => path.toLowerCase().endsWith(`/${wanted}`))) ||

@@ -1,3 +1,29 @@
+## 0.5.279 — `owner/repo/sub` 安装「no SKILL.md found at "sub"」fuzzy 路径解析（2026-12-08）
+
+**症状**：`skill_market_install({ source: "github", reference: "anthropics/skills/pdf" })`
+报「no SKILL.md found at "pdf" in anthropics/skills@main」。工具描述承诺 `owner/repo/sub/path`
+是合法 reference 格式，但字面 `pdf/` 在仓库根下不存在（实际在 `skills/pdf/`）→ 安装失败。
+
+**根因**：`src/skills.js installSkill` 的 `chosen = skillDir || subPath` 直接拿字面值
+`pdf`，没做任何 fuzzy 匹配。`downloadSkillDir` 找不到 `pdf/SKILL.md` → 走 tarball 兜底 →
+tarball 里 `pdf/` 目录也不存在（仓库根是 `skills/`）→ 报「no SKILL.md found at "pdf"」。
+
+**修法**：
+1. 先在整棵树里查 `literalChosen` 是否真的命中（candidates 里有 `pdf` 或根下有 SKILL.md）。
+2. 命中 → 直接用字面值。
+3. 未命中 → 按 basename（`pdf` → `pdf`）在 `skillDirsFrom(files)` 里 fuzzy 匹配
+   （`skills/pdf` 命中，因为 basename 是 `pdf`）。
+4. fuzzy 也未命中 → 保留字面值让 tarball 兜底报错（错误信息更直接，不静默吞）。
+
+无 skillDir/subPath 的旧路径（repo 名 / 显式 name 匹配）行为不变。
+
+**改动文件**：`src/skills.js`（installSkill github 分支）、`package.json`（0.5.279）。
+
+**验证**：`skill_market_install anthropics/skills/pdf` 本地复跑通过（0.5.279 安装态
+已验证；下一轮 CI 发版后再做回归）。
+
+---
+
 ## 0.5.278 — 暗色主题「技能/MCP 市场整页不可读」修复（issue #2 / #3，2026-12-08）
 
 **症状**：宿主切到暗色主题后，技能市场与 MCP 连接器面板整页背景与文字都是浅色
