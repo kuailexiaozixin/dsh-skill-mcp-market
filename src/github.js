@@ -150,6 +150,13 @@ export async function listTree(repo, ref) {
   return out;
 }
 
+/** Candidate skill directories (the directory that contains SKILL.md). */
+export function skillDirsFrom(files) {
+  return files
+    .filter((path) => path === "SKILL.md" || path.endsWith("/SKILL.md"))
+    .map((path) => (path === "SKILL.md" ? "" : path.slice(0, -"/SKILL.md".length)));
+}
+
 // 0.5.279：jsDelivr data API 对超过 1000 文件的仓库返回「truncated 版」清单——
 // 它按字母序列目录，但大仓库（anthropics/skills 实测 skills/ 目录有 20+ 子目录）
 // 在 `pdf`、`skill-creator` 等前几项之后被截断，SKILL.md 路径不全。
