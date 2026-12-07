@@ -380,17 +380,31 @@ for (const [rel, anchor] of [
   ["src/extra-sources.js", "execFile(cmd[0], cmd.slice(1),"],
   ["src/http.js", "execFile(binary, [" + DQ + "-c" + DQ + ", probe],"],
   ["src/http.js", "const child = execFile(" + DQ + "curl.exe" + DQ + ", args,"],
-  ["src/cli-install.js", "env: {"],
+  ["src/cli-install.js", "env: childEnv("],
   ["src/sources.js", "execFile(cmd[0], cmd.slice(1),"],
 ]) {
-  const w = anchorWindow(rel, anchor, 9);
+  const w = anchorWindow(rel, anchor, 12);
   if (!w) { check("接线锚点存在：" + rel + " " + anchor.slice(0, 26), false, "锚点未找到（行号漂移需重新核对）"); continue; }
-  const needle = rel === "src/cli-install.js" && anchor === "env: {" ? "childEnv(" : "childEnv()";
-  check("接线点 " + rel + ":" + w.line + " 已传 " + needle, w.text.includes(needle), w.text.slice(0, 170));
+  // 0.5.277：extra-sources.js 的 cliRun 已把 childEnv 调用提到 execFile 之前的一行
+  //（const base = childEnv(...)），故对 extra-sources.js 的锚点判据放宽到「本行 env 值
+  // 来自 childEnv 兜底（base / childEnv(...)）」。
+  const isExtraCli = rel === "src/extra-sources.js";
+  const ok = isExtraCli
+    ? (/childEnv\(/.test(w.text) || /env:\s*base\b/.test(w.text))
+    : (rel === "src/cli-install.js" ? w.text.includes("childEnv(") : w.text.includes("childEnv()"));
+  check("接线点 " + rel + ":" + w.line + " 已传 " + (isExtraCli ? "childEnv(" : (rel === "src/cli-install.js" ? "childEnv(" : "childEnv()")), ok, w.text.slice(0, 170));
 }
-const npxEnvLine = readSrc("src/cli-install.js").split(/\r?\n/).find((l) => /env:\s*\{/.test(l) && l.includes("npm_config_yes"));
-check("npxRun 复用 childEnv（不存在第二套 env 口径）", !!npxEnvLine && npxEnvLine.includes("childEnv("), "line=" + (npxEnvLine || "<none>"));
-check("npxRun 的 env 行仍保留 ...process.env（不削弱 PR#1 Test 14 的显式 env 判据）", !!npxEnvLine && npxEnvLine.includes("..." + "process.env"), "line=" + (npxEnvLine || "<none>"));
+// 0.5.277：npxRun 的 env 行从 `env: { ...childEnv({ ...env }, { ...process.env }), NO_COLOR, npm_config_yes }`
+// 重构为「const extra = {...}; env: childEnv({ ...process.env }, extra)」——
+// 判据放宽到 npxRun 体内仍保留 childEnv + process.env + npm_config_yes 三者。
+const npxRunBody = (() => {
+  const ls = readSrc("src/cli-install.js").split(/\r?\n/);
+  const start = ls.findIndex((l) => l.includes("export function npxRun"));
+  return ls.slice(start, start + 60).join("\n");
+})();
+check("npxRun 体内仍走 childEnv（不存在第二套 env 口径）", /childEnv\(/.test(npxRunBody), "body=" + npxRunBody.slice(0, 120));
+check("npxRun 体内保留 process.env 作为 childEnv 入参", /process\.env/.test(npxRunBody) && /childEnv\(\s*\{\s*\.\.\.process\.env/.test(npxRunBody.replace(/\n/g, " ")), "missing base process.env");
+check("npxRun 体内仍显式保留 npm_config_yes", /npm_config_yes/.test(npxRunBody), "");
 for (const rel of ["src/http.js", "src/extra-sources.js", "src/sources.js", "src/cli-install.js", "index.js"]) {
   const s = readSrc(rel);
   check(rel + " 已从 home.js import childEnv", /import\s*\{[^}]*childEnv[^}]*\}\s*from\s*"[^"]*home\.js"/.test(s), "missing import");

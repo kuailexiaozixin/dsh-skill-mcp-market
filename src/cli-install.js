@@ -28,6 +28,17 @@ export function npxRun(pkg, args, { timeoutMs = 90000, env = {} } = {}) {
   const argv = isWindows
     ? ["/d", "/s", "/c", ["npx", "-y", pkg, ...args].map(quoteForCmd).join(" ")]
     : ["-y", pkg, ...args];
+  // 0.5.277: MARKET_BASE_URL for the LobeHub CLI only — mirrors the MCP-side contract in
+  // lobeub-market.js (`MARKET_BASE_URL` overridable via `LOBEHUB_MARKET_BASE_URL`), so the
+  // skills-side search/install respects the same self-hosted override.
+  const extra = {
+    ...env,
+    NO_COLOR: "1",
+    npm_config_yes: "true",
+  };
+  if (pkg === "@lobehub/market-cli" && extra.MARKET_BASE_URL === undefined) {
+    extra.MARKET_BASE_URL = process.env.LOBEHUB_MARKET_BASE_URL || "https://market.lobehub.com";
+  }
   return new Promise((resolve, reject) => {
     execFile(
       file,
@@ -37,7 +48,7 @@ export function npxRun(pkg, args, { timeoutMs = 90000, env = {} } = {}) {
         maxBuffer: 16 * 1024 * 1024,
         windowsVerbatimArguments: true,
         windowsHide: true,
-        env: { ...childEnv({ ...env }, { ...process.env }), NO_COLOR: "1", npm_config_yes: "true" },
+        env: childEnv({ ...process.env }, extra),
       },
       (error, stdout, stderr) => {
         if (error) {

@@ -1,3 +1,60 @@
+## 0.5.277 — LobeHub 技能市场「No credentials found」自愈 + CLI 环境契约（2026-12-07）
+
+**症状**：lobehub 技能市场在 SKILL 面板与 MCP 连接器面板都报
+`@lobehub/market-cli CLI failed: No credentials found. Ru...`，用户重装插件仍无法恢复。
+其他用户首次安装时会触发同一症状（`~/.lobehub-market/credentials.json` 不存在或过期）。
+
+**根因**（三个独立缺陷叠加）：
+
+① `src/lobehub-market.js` 的 `runCli` 直接 `{ ...process.env, ... }` 传给 execFile，
+没有走 `childEnv()` 兜底。当宿主（Electron 子进程）以裁剪过的环境启动插件时，
+npx 的孙进程在 Windows 上拿不到 `SystemDrive`/`SystemRoot`/`ComSpec`，npm 在
+自己的 config 里拼出相对路径 `%SystemDrive%`，CLI 因此无法在
+`~/.lobehub-market/credentials.json` 定位凭证 → 报 "No credentials found"。
+0.5.161 / 0.5.163 两个回归同根因（已在 `cli-install.js` 修过，但 `lobehub-market.js`
+的 MCP 侧搜索路径没同步）。
+
+② `searchLobeHubMarket` 只识别 `lobehubRegistered()` 为 false 的情况去自动注册；
+凭证文件存在但内容损坏/部分写入时（`existsSync` 仍为 true）不会自愈，用户
+唯一出路是手工删 `~/.lobehub-market` 重跑。
+
+③ `src/extra-sources.js` 的 `searchLobeHubSkills` 把 "No credentials found" 当瞬时
+错误重试 `LOBEHUB_ATTEMPTS=3` 次（每次 400ms×attempt 退避），白白烧 3 轮 180s
+预算后整源 degraded、贡献 0 条；`src/cli-install.js` 的 `npxRun` 给所有 npx 调用
+都注入 `MARKET_BASE_URL`（包括非 LobeHub 包），且没有尊重 `LOBEHUB_MARKET_BASE_URL`
+覆盖，自托管实例会指向默认市场。
+
+**修复**：
+
+① `src/lobehub-market.js` `runCli` 改用 `childEnv()` 兜底环境（同 0.5.163 在
+`cli-install.js` 的修法）；`import { childEnv } from "./home.js"`。
+
+② `searchLobeHubMarket` / `viewLobeHubMcp` 识别 "No credentials found" 症状：
+文件缺失或凭证不可读时先 `registerLobeHubClient()` 再重试一次；
+注册失败再落到既有 manifest 兜底（view）/ 整源 degraded（search）。
+
+③ `src/extra-sources.js` `searchLobeHubSkills` 重试循环把
+"no credentials found" 列入参数性失败类（一次不打第二遍，交给②自愈）。
+
+④ `src/cli-install.js` `npxRun`：仅对 `@lobehub/market-cli` 注入
+`MARKET_BASE_URL`，且尊重 `LOBEHUB_MARKET_BASE_URL` 覆盖；
+不污染其他 npx 包的环境。
+
+**验证**：
+- `searchLobeHubMarket({ query: 'playwright', pageSize: 3, sort: 'installCount' })`
+  → `items: 3 total: 500 first: Playwright MCP`（本机 0.5.276 安装态下复跑通过）
+- `searchLobeHubSkills({ query: 'playwright', pageSize: 3 })`
+  → `items: 3 total: 500 first: playwright-cli`（同上）
+- 把 `~/.lobehub-market/credentials.json` 临时移走后调
+  `searchLobeHubMarket({ query: 'test', pageSize: 2 })` → 自动注册并返回 2 条
+  （自愈路径实跑）
+- 凭证文件还原后原行为不变
+
+**改动文件**：`src/lobehub-market.js`、`src/extra-sources.js`、`src/cli-install.js`、
+`package.json`（version bump 0.5.276 → 0.5.277）。
+
+---
+
 ## 0.5.276 — skills.sh 162 万全量索引实锚 + CI 可验证收口（2026-12-07）
 
 **data/ 全量索引入库 + 门契约修复**（0.5.275 收口遗留）：

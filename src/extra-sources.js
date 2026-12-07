@@ -10,13 +10,17 @@
 // is fetched once and sliced locally. That is what makes「加载更多」actually extend the list.
 import { getJsonEscalating, postJsonEscalating, pythonText } from "./http.js";
 import { execFile } from "node:child_process";
+import { safeTempDir, childEnv } from "./home.js";
 const isWinCli = process.platform === "win32";
-function cliRun(pkg, args, { timeoutMs = 120000 } = {}) {
+function cliRun(pkg, args, { timeoutMs = 120000, env = {} } = {}) {
   return new Promise((resolve, reject) => {
     const cmd = isWinCli
       ? [process.env.ComSpec || "cmd.exe", "/d", "/s", "/c", "npx -y " + pkg + " " + args.map((a) => JSON.stringify(a)).join(" ")]
       : ["npx", "-y", pkg, ...args];
-    execFile(cmd[0], cmd.slice(1), { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: childEnv() }, (err, stdout, stderr) => {
+    // 0.5.277：childEnv(base, extra) 兜底 Windows 系统键；非 LobeHub 包不注入 MARKET_BASE_URL
+    //（那是 lobeub CLI 专属契约，见 src/cli-install.js npxRun 与 src/lobeub-market.js）。
+    const base = childEnv({ ...process.env }, { NO_COLOR: "1", npm_config_yes: "true", ...env });
+    execFile(cmd[0], cmd.slice(1), { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: base }, (err, stdout, stderr) => {
       if (err) reject(new Error(pkg + " CLI 失败：" + String((stderr || err.message || "")).slice(0, 160)));
       else resolve(String(stdout || ""));
     });
@@ -27,7 +31,6 @@ import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { skillMetaFromText } from "./frontmatter.js";
-import { safeTempDir, childEnv } from "./home.js";
 
 const UA = { "User-Agent": "dsh-skill-mcp-market/0.9", accept: "application/json" };
 
@@ -1569,7 +1572,11 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
     } catch (error) {
       lobehubError = error;
       const text = String((error && error.message) || error);
+      // 参数性失败（我们传错参数）重试无益：一次都不许多打。
       if (/too many arguments|unknown option|nonexistent flag|Bad Request/i.test(text)) break;
+      // 凭证缺失是注册问题，不是网络问题：重试无益，交给上层自愈逻辑重新注册。
+      // 旧实现这里会走 sleep 重试，白白烧掉 2×400ms 后才抛。
+      if (/no credentials found/i.test(text)) break;
       if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
     }
   }

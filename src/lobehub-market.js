@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getJson } from "./http.js";
+import { childEnv } from "./home.js";
 
 /** Marketplace origin; overridable for self-hosted or test instances. */
 const LOBEHUB_MARKET_BASE = process.env.LOBEHUB_MARKET_BASE_URL || "https://market.lobehub.com";
@@ -44,7 +45,19 @@ function quoteForCmd(value) {
 function runCli(args, timeoutMs = 90000) {
   // Windows cannot execFile a `.cmd` shim without a shell (EINVAL), so the CLI runs through
   // cmd.exe there with an explicitly quoted command line.
+  //
+  // 0.5.277: build the child env with childEnv(). A DSH host that spawns us with a trimmed
+  // environment (Electron child) makes npx's grandchild expand %SystemDrive% etc. from
+  // nothing, creating a literal `%SystemDrive%` tree under cwd and leaving the CLI unable to
+  // locate ~/.lobehub-market/credentials.json — the user-visible "No credentials found.
+  // Ru..." symptom. The 0.5.161/0.5.163 regressions are the same mechanism via npm config.
   const isWindows = process.platform === "win32";
+  const baseEnv = childEnv({
+    ...process.env,
+    MARKET_BASE_URL: LOBEHUB_MARKET_BASE,
+    NO_COLOR: "1",
+    npm_config_yes: "true",
+  });
   const file = isWindows ? process.env.ComSpec || "cmd.exe" : "npx";
   const argv = isWindows
     ? ["/d", "/s", "/c", ["npx", "-y", "@lobehub/market-cli", ...args].map(quoteForCmd).join(" ")]
@@ -58,7 +71,7 @@ function runCli(args, timeoutMs = 90000) {
         maxBuffer: 16 * 1024 * 1024,
         windowsVerbatimArguments: true,
         windowsHide: true,
-        env: { ...process.env, MARKET_BASE_URL: LOBEHUB_MARKET_BASE, NO_COLOR: "1", npm_config_yes: "true" },
+        env: baseEnv,
       },
       (error, stdout, stderr) => {
         if (error) {
@@ -164,7 +177,12 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
     text = await attempt(90000);
   } catch (error) {
     // A missing or rejected registration is the one failure worth repairing automatically.
-    if (lobehubRegistered()) throw error;
+    // 0.5.277: also self-heal the "No credentials found" symptom: the CLI keeps its client
+    // credentials under ~/.lobehub-market/credentials.json; a stale, partial, or unreadable
+    // file makes the CLI refuse to answer, so re-registering (which rewrites it) is the fix.
+    const msg = String((error && error.message) || error);
+    const noCreds = /no credentials found/i.test(msg);
+    if (!noCreds && lobehubRegistered()) throw error;
     await registerLobeHubClient();
     text = await attempt(120000);
   }
@@ -273,6 +291,36 @@ export async function viewLobeHubMcp(identifier, { cache, timeoutMs = 90000 } = 
     if (cache) await cache.put(key, out);
     return out;
   } catch (error) {
+    const msg = String((error && error.message) || error);
+    const noCreds = /no credentials found/i.test(msg);
+    if (noCreds && !lobehubRegistered()) {
+      // 0.5.277: self-heal the "No credentials found" case by re-registering the client,
+      // then retry once through the CLI.
+      await registerLobeHubClient();
+      try {
+        const raw = await runCli(["mcp", "view", identifier, "--output", "json"], timeoutMs);
+        const parsed = JSON.parse(raw.slice(raw.indexOf("{")));
+        const data = parsed.data || parsed;
+        const out = {
+          identifier,
+          slug: identifier,
+          name: data.name || data.identifier || identifier,
+          description: data.description || "",
+          category: data.category || "",
+          rating: data.ratingAverage ?? data.rating ?? null,
+          installs: data.installCount ?? null,
+          envRequired: Array.isArray(data.envRequired) ? data.envRequired : [],
+          envHints: data.envHints || {},
+          homepage: data.homepage || data.url || "https://market.lobehub.com/" + encodeURIComponent(identifier),
+          owner: data.owner || "",
+          detailSource: "lobehub-cli",
+        };
+        if (cache) await cache.put(key, out);
+        return out;
+      } catch {
+        // fall through to the manifest fallback below
+      }
+    }
     const fallback = await lobehubManifestDefinition(identifier);
     return {
       identifier,
