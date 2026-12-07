@@ -1,9 +1,0 @@
-0.5.279: owner/repo/sub 安装 fuzzy 路径解析
-
-anthropics/skills/pdf 实际在 skills/pdf/，旧实现把字面 pdf/ 直接当 skillDir
-导致 downloadSkillDir 找不到，走 tarball 兜底报 no SKILL.md found at "pdf"。
-新实现：先字面值命中判定，未命中按 basename 在 skillDirsFrom 候选里 fuzzy 匹配
-（pdf 命中 skills/pdf/）；fuzzy 也未命中保留字面值让 tarball 兜底（不静默吞）。
-
-改动：src/skills.js installSkill github 分支 + 新套件 test/test-github-subpath.mjs
-（G1-G7 静态锁）+ package.json version 0.5.279。

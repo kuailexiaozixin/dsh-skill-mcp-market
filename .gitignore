@@ -23,6 +23,8 @@ test/replay/store*/
 .msg*.txt
 .entry.md
 .commit-msg.txt
+.cm?.txt
+.git-commit-msg
 .pjhead.tmp
 .al-err.txt
 .al-out.txt
