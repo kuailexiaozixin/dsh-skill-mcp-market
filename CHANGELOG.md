@@ -1,3 +1,32 @@
+## 0.5.285 — `totalCapped` 三跳全链路补完：中间装配层 `loadLobeHubCatalog`（2026-12-08）
+
+**症状**（live 复跑确认，非静态推断）：0.5.284 在工具面/RPC 面补了
+`totalCapped: catalog.totalCapped || undefined`，但实际调用
+`mcp_market_search({query:"test", source:"lobehub"})` 的输出里**仍然没有**
+`totalCapped`。
+
+**根因**：这条链有三跳，0.5.282 只做了第一跳、0.5.284 只补了第三跳，
+中间的装配层一直在吞字段：
+
+1. `src/lobehub-market.js` 源函数设 `totalCapped: true`（0.5.282 已做）
+2. `index.js:134 loadLobeHubCatalog` 用白名单装配 catalog —— 字段列表里没有
+   `totalCapped`，于是 catalog 里它是 `undefined`（0.5.285 本批补上）
+3. `index.js` 工具面 / RPC 面读 `catalog.totalCapped`（0.5.284 已补）
+
+**修法**：`loadLobeHubCatalog` 两个返回分支都加 `totalCapped: result.totalCapped`。
+`test/test-lobehub-total-cap.mjs` 把判据改成三跳全链路锁（① 源函数设值、② 装配层
+`result.totalCapped` ×2、③ 出货面 `catalog.totalCapped` ×2），并加反向锁
+「出货面不得出现第三种 totalCapped 写法」，防止再漏一跳。
+
+**改动文件**：`index.js`、`test/test-lobehub-total-cap.mjs`、`package.json`
+（version 0.5.285）。
+
+**验证**：test-lobehub-total-cap 21/0；12 套件聚合门全绿（harvest 231 /
+panel-harvest 81 / lobehub-category-vocab 126 / total-pages 50 / unjudged 120 /
+theme-dark 27 / subpath 7 …）。
+
+---
+
 ## 0.5.284 — 0.5.282 自引进死字段收口：`totalCapped` 一路透到出货面（2026-12-08）
 
 **症状**（自查发现，非外部报告）：0.5.282 在源函数里给结果挂了

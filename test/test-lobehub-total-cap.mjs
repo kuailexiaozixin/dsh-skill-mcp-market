@@ -89,22 +89,31 @@ console.log('C7/C8 源码形状锁（跨平台照跑）');
 }
 
 console.log('');
-console.log('C9/C10 totalCapped 必须一路透到出货面（0.5.284 修的死字段）');
-// 0.5.282 只在源函数里设了 totalCapped，index.js 两处都没转发 ⇒ 源级测试看得到、
-// 工具/RPC 出货面看不到（CHANGELOG 的说法在出货面上不成立 = 死字段）。
-// 0.5.284 补转发；这里锁住，防止再退回去。
+console.log('C9/C10/C11 totalCapped 必须经过全部三跳才到出货面');
+// 这条链一共三跳，漏任何一跳都是死字段：
+//   ① 源函数 searchLobeHubMarket 设 totalCapped: true
+//   ② loadLobeHubCatalog（index.js）装配 catalog 时白名单转发
+//   ③ 工具面 / RPC 面最终出货
+// 0.5.282 只做了①；0.5.284 只补了③；live 复跑才发现②仍在吞字段（本批 0.5.285 补）。
 {
   const IX = fs.readFileSync(path.join(W, 'index.js'), 'utf8');
-  check('C9 工具面转发 totalCapped', /totalCapped: catalog\.totalCapped \|\| undefined/.test(IX), 'index.js 未见 totalCapped');
-  check('C9 RPC 面同样转发 totalCapped（两面一致）',
-    (IX.match(/totalCapped: catalog\.totalCapped \|\| undefined/g) || []).length === 2,
-    (IX.match(/totalCapped: catalog\.totalCapped \|\| undefined/g) || []).length + ' 处');
-  // 反向锁：源侧一旦把 totalCapped 删掉，这里也要红（防止「源不再设、index 还在转发」的空转发）。
   const lmSrc = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
   const esSrc = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
-  check('C10 源侧仍设 totalCapped（两处 lobehub 实现）',
-    (lmSrc.match(/totalCapped: true/g) || []).length === 1 && (esSrc.match(/totalCapped: true/g) || []).length === 1,
-    'lobehub=' + (lmSrc.match(/totalCapped: true/g) || []).length + ' extra-sources=' + (esSrc.match(/totalCapped: true/g) || []).length);
+  // ① 源侧
+  check('C9a 源函数 lobehub-market.js 设 totalCapped: true', lmSrc.includes('totalCapped: true'), '源函数未设');
+  check('C9b 源函数 extra-sources.js 设 totalCapped: true', esSrc.includes('totalCapped: true'), '源函数未设');
+  // ② 中间装配层（0.5.285 新锁）
+  check('C10a loadLobeHubCatalog 转发 result.totalCapped',
+    (IX.match(/totalCapped: result\.totalCapped/g) || []).length === 2,
+    (IX.match(/totalCapped: result\.totalCapped/g) || []).length + ' 处');
+  // ③ 出货面
+  check('C10b 工具面 + RPC 面转发 catalog.totalCapped',
+    (IX.match(/totalCapped: catalog\.totalCapped \|\| undefined/g) || []).length === 2,
+    (IX.match(/totalCapped: catalog\.totalCapped \|\| undefined/g) || []).length + ' 处');
+  // 反向锁：出货面不得出现 totalCapped 的其它写法（防止写成 totalCapped: catalog.total）
+  check('C11 出货面无其它 totalCapped 口径',
+    (IX.match(/totalCapped:[^\n]*/g) || []).every((l) => /totalCapped: catalog\.totalCapped \|\| undefined/.test(l) || /totalCapped: result\.totalCapped/.test(l)),
+    (IX.match(/totalCapped:[^\n]*/g) || []).join(' | '));
 }
 
 console.log('');

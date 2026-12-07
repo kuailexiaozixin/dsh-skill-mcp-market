@@ -149,6 +149,10 @@ async function loadLobeHubCatalog(cache, query = "", options = {}) {
         page: result.page,
         totalPages: result.totalPages,
         total: result.total,
+        // 0.5.285：searchLobeHubMarket 已标了「规模不可知是因为上游钳位」，
+        // 这一层装配必须原样带出，否则 index.js 出货面拿到的就是 undefined
+        //（0.5.284 只补了出货面转发，这一层被漏掉，live 复跑确认字段被吞）。
+        totalCapped: result.totalCapped,
         hasMore: result.hasMore,
       };
     }
@@ -163,6 +167,7 @@ async function loadLobeHubCatalog(cache, query = "", options = {}) {
       page: result.page,
       totalPages: result.totalPages,
       total: result.total,
+      totalCapped: result.totalCapped,
       hasMore: result.hasMore,
     };
   } catch (error) {
