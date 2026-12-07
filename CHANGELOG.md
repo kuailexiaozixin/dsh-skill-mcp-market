@@ -1,3 +1,39 @@
+## 0.5.283 — 官方注册表 `estimatedTotal` 是随页下界，不再冒充 `total`（2026-12-08）
+
+**症状**：`mcp_market_search({source:"registry"})`（默认源）翻页时报一个**随页增长
+的下界**当 `total`。真机实测（同一次浏览）：
+
+| 页 | `total` | 展示行数 |
+|---|---|---|
+| 1 | **69** | 24 |
+| 2 | **109** | 24 |
+
+`total` 从 69 变 109、只展示 24 行 —— 一个「总数」会随翻页变大，本身就说明它不是规模。
+
+**根因**：官方 MCP registry 是 cursor 分页、**从不报 total**。
+`src/mcp-registry.js:277` 用 `estimatedTotal = 已累计行数 + 一页` 做一个下界，
+`index.js` 两处（工具面/RPC 面）却把它写进 `total` 字段：
+`total: catalog.estimatedTotal || catalog.total || undefined`。
+于是「至少已累计 N 条」被当成「目录共 N 条」报给用户与 agent。
+本仓 `client.js:45-48` 自己就写着这条规则：
+「上游报告的 total 只有「与页码无关」时才是可信的目录规模…… 与首页基准不一致的数字
+一律按未知处理 —— 宁可不显示数量，也不显示一个按页码算出来的假数。」
+
+**修法**：`total` 只填**真报了 total** 的源（LobeHub 服务端分页回真实规模）。
+`estimatedTotal` 另立自己的字段，名字即口径（下界，不是规模），下界不丢。
+工具面与 RPC 面同口径（`total: catalog.total || undefined` ×2、
+`estimatedTotal: catalog.estimatedTotal || undefined` ×2）。
+
+**改动文件**：`index.js`、`test/test-total-pages.mjs`（把旧的「两面同一
+`estimatedTotal` 口径」断言改写为新契约：`total` 不再拿下界兜底 + `estimatedTotal`
+独立成字段，两面各两次）、`package.json`（version 0.5.283）。
+
+**验证**：test-total-pages 50/0；20 套件聚合门全绿（harvest 231 / panel-tail 101 /
+fanout-latency 211 / lobehub-total-cap 16 / theme-dark 27 / subpath 7 …）。
+本机重装 0.5.283 后复跑注册表浏览翻到第 2 页：`total` 不再随页变化。
+
+---
+
 ## 0.5.282 — LobeHub `totalCount=500` 是上游钳位，不再冒充精确命中数（2026-12-08）
 
 **症状**：`mcp_market_search({query:"test"})` 回 `total: 500` / `totalPages: 100`，

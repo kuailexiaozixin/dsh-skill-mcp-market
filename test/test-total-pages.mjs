@@ -161,13 +161,21 @@ console.log('Test 11: 工具面 total 与 RPC 面同口径（D5）');
 {
   const IX = fs.readFileSync(path.resolve(W, 'index.js'), 'utf8');
   check('工具面不再拿本页条数当总数', !IX.includes('total: catalog.total || items.length'), 'index.js 仍写着 catalog.total || items.length');
-  check('工具面优先用估算总数（与 RPC 面一致）',
-    IX.includes('total: catalog.estimatedTotal || catalog.total || undefined'), '工具面没有 estimatedTotal 口径');
+  // 0.5.283：estimatedTotal 是**随页增长的下界**（官方注册表 cursor 型，`已累计行数 + 一页`），
+  // 不是规模。真机实测：同一次 browsing 翻到第 2 页，total 从 69 变 109、只展示 24 行。
+  // 拿它填 total 等于谎报目录规模（本仓 client.js 自己写着「与首页基准不一致的数字一律按未知」）。
+  // 新契约：total 只填真报了 total 的源；下界另放 estimatedTotal，两面同一写法。
+  check('工具面 total 不再拿随页增长的下界兜底',
+    IX.includes('total: catalog.total || undefined') && !IX.includes('total: catalog.estimatedTotal || catalog.total'),
+    '工具面仍在用 estimatedTotal 填 total');
+  check('工具面另给 estimatedTotal 字段（下界不丢，但名字即口径）',
+    IX.includes('estimatedTotal: catalog.estimatedTotal || undefined'), '工具面没有 estimatedTotal 字段');
   check('两面的 canLoadMore 判据同源（同一表达式两次）',
     (IX.match(/catalog\.hasMore !== undefined \? Boolean\(catalog\.hasMore\)/g) || []).length === 2, (IX.match(/catalog\.hasMore !== undefined/g) || []).length + ' 处');
   // 同缺陷的第二处：RPC 面也拿本页条数兜底（catalog.estimatedTotal || catalog.total || catalog.items.length）。
   check('RPC 面不再拿本页条数当总数', !IX.includes('catalog.total || catalog.items.length'), 'RPC 面仍在本页条数兜底');
-  check('两面 total 口径为同一表达式', (IX.match(/total: catalog\.estimatedTotal \|\| catalog\.total \|\| undefined/g) || []).length === 2, '两面 total 写法不同');
+  check('两面 total 口径为同一表达式', (IX.match(/total: catalog\.total \|\| undefined/g) || []).length === 2, '两面 total 写法不同');
+  check('两面 estimatedTotal 口径为同一表达式', (IX.match(/estimatedTotal: catalog\.estimatedTotal \|\| undefined/g) || []).length === 2, '两面 estimatedTotal 写法不同');
   // canLoadMore 的回落分支也要锁：totalPages 未知时旧写法算成 page < 1 恒假，
   // 下一页被永久禁用 —— 与 hasMore 缺失时「不知道能不能翻」是两回事。
   check('两面 totalPages 未知时不回落成「只有 1 页」',

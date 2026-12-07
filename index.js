@@ -973,7 +973,13 @@ export async function apply(ctx, config = {}) {
       const page = Number(catalog.page) || 1;
       return {
         // 0.5.144（D5）：与 RPC 面同口径 —— 上游没报规模就不给数字，不再拿本页条数冒充总数。
-        total: catalog.estimatedTotal || catalog.total || undefined,
+        // 0.5.283：`estimatedTotal`（官方注册表按 cursor 走，`已累计行数 + 一页`）是**随页
+        // 增长的下界**，不是规模：真机实测同一次浏览翻到第 2 页，total 从 69 变 109、只
+        // 展示 24 行。把它写进 `total` 字段等于谎报目录规模（本仓 client.js:45-48 自己
+        // 就写着「与首页基准不一致的数字一律按未知处理」）。只有真报了 total 的源
+        // （LobeHub 服务端分页）才填 total；下界另放 estimatedTotal 字段，名字即口径。
+        total: catalog.total || undefined,
+        estimatedTotal: catalog.estimatedTotal || undefined,
         items,
         installed,
         page,
@@ -1736,7 +1742,11 @@ function needsConfirmFor(patch, current) {
           source: wanted,
           page: catalog.page || 1,
           totalPages: catalog.totalPages || 0,
-          total: catalog.estimatedTotal || catalog.total || undefined,
+          // 0.5.283：estimatedTotal（官方注册表按 cursor 走，`已累计行数 + 一页`）是**随页
+          // 增长的下界**，不是规模：真机实测同一次浏览翻到第 2 页，total 从 69 变 109、只
+          // 展示 24 行。只有真报了 total 的源（LobeHub）才填 total；下界另放字段。
+          total: catalog.total || undefined,
+          estimatedTotal: catalog.estimatedTotal || undefined,
           // The registry has no published total; it walks cursors, so only `hasMore` can
           // answer "is there another page" — the panel must not guess from totalPages.
           canLoadMore: catalog.hasMore !== undefined ? Boolean(catalog.hasMore) : (catalog.page || 1) < (catalog.totalPages || Infinity),
