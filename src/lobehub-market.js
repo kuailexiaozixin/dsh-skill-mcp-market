@@ -206,11 +206,26 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   // 0.5.144（D3）：缺失/0/NaN 都算「上游没说规模」，宁可 undefined 也不编数（0.5.140 起全仓同规）。
   const totalCount = Number(data.totalCount);
   const totalPagesNum = Number(data.totalPages);
+  // 0.5.282：totalCount 命中上游固定钳位值 500 时不是精确规模。
+  // 上游实测（2026-12-08，market.lobehub.com）：
+  //   --q test        → totalCount 500 / totalPages 100（pageSize 5）
+  //   --q playwright  → totalCount 500 / totalPages 100（与上一行逐字相同）
+  //   --q zzzznonexistent → totalCount 0 / totalPages 0
+  //   分类浏览 facet  → totalCount 3074 / totalPages 615（真实规模）
+  //   无 --q 浏览      → totalCount 138114（真实目录规模）
+  // 两个互不相干的查询词回同一个 500 ⇒ 500 是「这次搜索最多能翻到 500 条」的钳位，
+  // 不是命中总数。报成 total 等于告诉用户/agent「正好 500 个」，真实命中数不可知。
+  // 判据取**值本身**而不是「有没有查询词」：分类/多词搜索确实会回真实规模（3074 等），
+  // 那些必须照常透传；只有恰好命中钳位值才退回未知（宁可少说，不编数）。
+  const UPSTREAM_TOTAL_CAP = 500;
+  const cappedByUpstream = totalCount === UPSTREAM_TOTAL_CAP;
+  const totalIsExact = !cappedByUpstream && Number.isFinite(totalCount) && totalCount > 0;
+  const pagesIsExact = !cappedByUpstream && Number.isFinite(totalPagesNum) && totalPagesNum > 0;
   const result = {
     source: "lobehub",
     sourceLabel: "LobeHub",
     items,
-    total: Number.isFinite(totalCount) && totalCount > 0 ? totalCount : undefined,
+    total: totalIsExact ? totalCount : undefined,
     // Upstream mixes display names ("Finance") with real filter codes ("finance"); only the
     // lowercase codes are valid `--category` values, so they are what the panel offers.
     categories: Array.isArray(data.categories)
@@ -218,9 +233,11 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
       : [],
     page: Number(data.currentPage) || 1,
     pageSize: Number(data.pageSize) || size,
-    totalPages: Number.isFinite(totalPagesNum) && totalPagesNum > 0 ? totalPagesNum : undefined,
+    totalPages: pagesIsExact ? totalPagesNum : undefined,
     // 0.5.144（D3）：本页取满即「后面可能还有」——规模未知时下一页不能因 totalPages 缺失被永久禁用。
     hasMore: items.length >= size,
+    // 0.5.282：钳位本身也是事实，明确说出来，别让调用方以为 total 缺失是上游出错。
+    ...(cappedByUpstream ? { totalCapped: true } : {}),
   };
   if (cache) await cache.put(key, result);
   return result;

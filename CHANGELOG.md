@@ -1,3 +1,47 @@
+## 0.5.282 — LobeHub `totalCount=500` 是上游钳位，不再冒充精确命中数（2026-12-08）
+
+**症状**：`mcp_market_search({query:"test"})` 回 `total: 500` / `totalPages: 100`，
+而 `mcp_market_search({query:"playwright"})` 回**逐字相同**的 500/100。用户与 agent
+读到 500 会以为「正好 500 个命中」；面板在首页也据此显示「共约 500 个」。
+
+**根因**：LobeHub 的搜索端点把命中数钳在一个固定上限。2026-12-08 对
+`market.lobehub.com` 直接取证：
+
+| 请求 | totalCount | totalPages |
+|---|---|---|
+| `mcp search --q test --page-size 5` | 500 | 100 |
+| `mcp search --q playwright --page-size 5` | **500（与上行相同）** | **100** |
+| `mcp search --q zzzznonexistent --page-size 5` | 0 | 0 |
+| `skills search --category <facet>` | 3074 | 615 |
+| `mcp search`（无 `--q`，浏览态） | 138114 | 69057 |
+
+两个互不相干的查询词回同一个 500 ⇒ 500 是「这次搜索最多能翻到 500 条」的钳位，
+**不是命中总数**。而 `src/lobehub-market.js` 与 `src/extra-sources.js` 都把
+`totalCount` 原样写进 `total`，于是钳位被当成精确规模报出去。
+
+**修法**（两处同源实现一起改，判据取**值本身**而不是「有没有查询词」）：
+- 命中钳位值 `500` ⇒ `total` / `totalPages` 退回 `undefined`（「规模不可知」），
+  并附 `totalCapped: true` 表明「钳位是事实，不是上游出错」；
+- `hasMore` 改为按页满判定（钳位下翻到空页自然到底，不会卡死在「没有更多」）；
+- 非钳位值（分类/多词搜索回的真实规模 3074、浏览态 138114）**照常透传**——
+  分类与多词搜索确实会拿回真实总数，不能一刀切退回未知。
+
+**改动文件**：`src/lobehub-market.js`、`src/extra-sources.js`、
+`test/test-lobehub-total-cap.mjs`（新，C1-C10 判据）、`package.json`
+（version 0.5.282 + test:chain 登记）。
+
+**验证**：test-lobehub-total-cap 16/0；test-lobehub-cli-retry 22/0；
+test-lobehub-category-vocab 126/0；test-total-pages 48/0；
+test-full-retrieval-bounded 12/0；18 套件聚合门全绿（含 harness / panel-tail /
+full-sort / fanout-latency）。
+
+**已知未改（同类观察，下轮评估）**：官方 MCP registry 的 `total` 来自
+`src/mcp-registry.js` 的 `estimatedTotal = 已累计行数 + 一页`（游标型无真总数），
+`index.js` 把它映射进 `total` 字段。该口径由 `test-total-pages.mjs` 显式锁定
+（「工具面没有 estimatedTotal 口径」），改动牵涉面板渲染，另行评估。
+
+---
+
 ## 0.5.281 — 0.5.280 staging 冲突收口（bump 到 0.5.281 + CHANGELOG 补段）（2026-12-08）
 
 **背景**：0.5.280 推 tag 时 CI 门 npm 步骤报「Cannot publish over previously staged

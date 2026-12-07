@@ -1624,15 +1624,28 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   const total = Number(parsed.totalCount || 0);
   // 上游直接报总页数（实测 facet 页 615）：面板分页不再靠 total/size 反推。
   const totalPages = Number(parsed.totalPages || 0);
+  // 0.5.282：totalCount 命中上游固定钳位值 500 时不是精确规模。
+  // 上游实测（2026-12-08，market.lobehub.com）：--q test 与 --q playwright 都回
+  // totalCount 500 / totalPages 100（pageSize 5）；--q zzzznonexistent 回 0；
+  // 分类浏览 facet 回真实规模 3074。两个互不相干的查询词回同一个 500 ⇒ 500 是
+  // 「这次搜索最多翻到 500 条」的钳位，不是命中总数。
+  // 判据取**值本身**而不是「有没有查询词」：分类/多词搜索确实会回真实规模（3074 等），
+  // 那些必须照常透传；只有恰好命中钳位值才退回未知（宁可少说，不编数）。
+  const UPSTREAM_TOTAL_CAP = 500;
+  const cappedByUpstream = total === UPSTREAM_TOTAL_CAP;
+  const totalIsExact = !cappedByUpstream && total > 0;
+  const pagesIsExact = !cappedByUpstream && totalPages > 0;
   const result = {
     source: "lobehub",
     items,
-    total,
+    total: totalIsExact ? total : undefined,
     // serverFacet 只在「真的发了 --category」时声明（与 clawhub/skillsmp 同一契约）：聚合层据此
     // 走服务端已筛路径，不再本地滤当前页；没发分类就不许声称筛过。
     serverFacet: cat !== "",
-    totalPages: totalPages > 0 ? totalPages : undefined,
-    hasMore: total ? p * size < total : items.length >= size,
+    totalPages: pagesIsExact ? totalPages : undefined,
+    hasMore: totalIsExact ? p * size < total : items.length >= size,
+    // 0.5.282：钳位本身也是事实，明确说出来，别让调用方以为 total 缺失是上游出错。
+    ...(cappedByUpstream ? { totalCapped: true } : {}),
   };
   if (cache) await cache.put(cacheKey, result);
   return result;

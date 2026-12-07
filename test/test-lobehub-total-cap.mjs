@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+// test-lobehub-total-cap.mjs — 0.5.282：LobeHub totalCount=500 是上游钳位，不得当精确规模
+//
+// 缺陷（真机 2026-12-08，market.lobehub.com）：
+//   mcp_market_search({query:"test"}) 回 total:500 / totalPages:100，
+//   mcp_market_search({query:"playwright"}) 回逐字相同的 500/100；
+//   --q zzzznonexistent 回 totalCount 0；分类浏览 facet 回真实规模 3074。
+// 两个互不相干的查询词回同一个 500 ⇒ 500 是「这次搜索最多翻到 500 条」的钳位，
+// 不是命中总数。报成 total 等于告诉用户/agent「正好 500 个命中」。
+//
+// 判据：
+//   C1 searchLobeHubMarket 命中钳位值 500 时 total/totalPages 退回 undefined（不谎报精确规模）
+//   C2 同一调用给出 totalCapped=true（钳位是事实，不是上游出错）
+//   C3 钳位下 hasMore 仍按页满判定（page 1 取满 size → true，不卡死在「没有更多」）
+//   C4 非钳位值（分类/多词搜索回真实规模 3074）照常透传 total/totalPages
+//   C5 无 --q 的浏览态 total 照常透传（138114 是真实目录规模）
+//   C6 totalCount=0 时照旧 undefined（0 不是规模证据，与旧契约一致）
+//   C7 src/lobehub-market.js 源码形状锁：有 UPSTREAM_TOTAL_CAP=500 与 cappedByUpstream 判定
+//   C8 src/extra-sources.js 源码形状锁：同样的钳位判定存在于 searchLobeHubSkills
+//   C9 套件已登记进 CI 门
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { searchLobeHubMarket } from '../src/lobehub-market.js';
+
+const W = path.resolve(import.meta.dirname, '..');
+let passed = 0, failed = 0;
+const check = (name, cond, detail = '') => {
+  if (cond) { passed++; console.log('  PASS ' + name); }
+  else { failed++; console.log('  FAIL ' + name + (detail ? '  [' + String(detail).slice(0, 200) + ']' : '')); }
+};
+
+const mkRows = (n) => Array.from({ length: n }, (_, i) => ({ identifier: 's-' + i, name: 'skill-' + i, description: 'd' + i }));
+const capped = (n) => async () => JSON.stringify({ items: mkRows(n), totalCount: 500, totalPages: 100, currentPage: 1, pageSize: 5 });
+
+console.log('');
+console.log('C1/C2 命中钳位值 500 → 退回未知 + 明确标记钳位');
+{
+  const r = await searchLobeHubMarket({ query: 'test', pageSize: 5, page: 1, run: capped(5) });
+  check('C1 total 是 undefined（不谎报精确规模 500）', r.total === undefined, 'total=' + r.total);
+  check('C1 totalPages 是 undefined', r.totalPages === undefined, 'totalPages=' + r.totalPages);
+  check('C2 totalCapped=true（钳位是事实，不是上游出错）', r.totalCapped === true, JSON.stringify(r.totalCapped));
+  check('C3 hasMore 仍按页满判定（本页取满 size → true）', r.hasMore === true, String(r.hasMore));
+}
+
+console.log('');
+console.log('C4 非钳位值（真实规模）照常透传，不得一并退回未知');
+{
+  const r = await searchLobeHubMarket({
+    query: 'pdf', pageSize: 24, page: 1,
+    run: async () => JSON.stringify({ items: mkRows(24), totalCount: 3074, totalPages: 615, currentPage: 1, pageSize: 24 }),
+  });
+  check('C4 total=3074 照常透传（真实规模不是钳位）', r.total === 3074, 'total=' + r.total);
+  check('C4 totalPages=615 照常透传', r.totalPages === 615, 'totalPages=' + r.totalPages);
+  check('C4 totalCapped 不出现（没有钳位就不许标记）', r.totalCapped === undefined, JSON.stringify(r.totalCapped));
+}
+
+console.log('');
+console.log('C5 无 --q 浏览态 total 照常透传（真实目录规模）');
+{
+  const r = await searchLobeHubMarket({
+    pageSize: 2, page: 1,
+    run: async () => JSON.stringify({ items: mkRows(2), totalCount: 138114, totalPages: 69057, currentPage: 1, pageSize: 2 }),
+  });
+  check('C5 total=138114 照常透传', r.total === 138114, 'total=' + r.total);
+  check('C5 totalPages=69057 照常透传', r.totalPages === 69057, 'totalPages=' + r.totalPages);
+}
+
+console.log('');
+console.log('C6 totalCount=0 照旧 undefined（0 不是规模证据）');
+{
+  const r = await searchLobeHubMarket({
+    query: 'zzzznonexistent', pageSize: 5, page: 1,
+    run: async () => JSON.stringify({ items: [], totalCount: 0, totalPages: 0 }),
+  });
+  check('C6 total/totalPages 都是 undefined', r.total === undefined && r.totalPages === undefined,
+    'total=' + r.total + ' totalPages=' + r.totalPages);
+}
+
+console.log('');
+console.log('C7/C8 源码形状锁（跨平台照跑）');
+{
+  const lm = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
+  check('C7 lobehub-market.js 有 UPSTREAM_TOTAL_CAP=500', /UPSTREAM_TOTAL_CAP\s*=\s*500/.test(lm));
+  check('C7 lobehub-market.js 有 cappedByUpstream 判定', /cappedByUpstream/.test(lm));
+  const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
+  check('C8 extra-sources.js 有 UPSTREAM_TOTAL_CAP=500', /UPSTREAM_TOTAL_CAP\s*=\s*500/.test(es));
+  check('C8 extra-sources.js 有 cappedByUpstream 判定', /cappedByUpstream/.test(es));
+}
+
+console.log('');
+const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
+check('C9 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
+check('C10 判据数 >= 10', passed + failed + 1 >= 10, 'p=' + passed + ' f=' + failed);
+console.log('');
+console.log(passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);
