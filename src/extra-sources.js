@@ -1635,6 +1635,12 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   const cappedByUpstream = total === UPSTREAM_TOTAL_CAP;
   const totalIsExact = !cappedByUpstream && total > 0;
   const pagesIsExact = !cappedByUpstream && totalPages > 0;
+  // 0.5.287：浏览/分类（无 --q）上游只服务前 5 页（2026-12-08 实测，证据同
+  // src/lobehub-market.js；带 --q 的搜索深翻到 500 条上限不受影响）。钳位宣称页数，
+  // hasMore 在可达边界封口；total 仍是真实规模。
+  const BROWSE_REACHABLE_PAGES = 5;
+  const browsePages = q === "" && pagesIsExact ? Math.min(totalPages, BROWSE_REACHABLE_PAGES) : undefined;
+  const shownTotalPages = pagesIsExact ? (browsePages ?? totalPages) : undefined;
   const result = {
     source: "lobehub",
     items,
@@ -1642,8 +1648,10 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
     // serverFacet 只在「真的发了 --category」时声明（与 clawhub/skillsmp 同一契约）：聚合层据此
     // 走服务端已筛路径，不再本地滤当前页；没发分类就不许声称筛过。
     serverFacet: cat !== "",
-    totalPages: pagesIsExact ? totalPages : undefined,
-    hasMore: totalIsExact ? p * size < total : items.length >= size,
+    totalPages: shownTotalPages,
+    hasMore: browsePages !== undefined
+      ? (p < browsePages && items.length >= size)
+      : (totalIsExact ? p * size < total : items.length >= size),
     // 0.5.282：钳位本身也是事实，明确说出来，别让调用方以为 total 缺失是上游出错。
     ...(cappedByUpstream ? { totalCapped: true } : {}),
   };

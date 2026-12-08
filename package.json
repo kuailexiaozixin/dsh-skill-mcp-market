@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-mcp-market",
-  "version": "0.5.286",
+  "version": "0.5.287",
   "type": "module",
   "description": "DSH 技能市场与 MCP 连接器市场：浏览 8 个实时技能源与 2 个 MCP 注册表，一键安装 SKILL.md 技能与 MCP 连接器，装完即刻可用、无需重启。分类可翻到尽头，取不全时如实说明差额与续取进度。SKILL & MCP marketplace for DeepSeek Harness — browse 8 live sources and MCP registries, install skills and connectors instantly, no restart needed.",
   "license": "MIT",

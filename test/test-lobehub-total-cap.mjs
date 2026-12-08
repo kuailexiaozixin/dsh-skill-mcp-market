@@ -63,7 +63,24 @@ console.log('C5 无 --q 浏览态 total 照常透传（真实目录规模）');
     run: async () => JSON.stringify({ items: mkRows(2), totalCount: 138114, totalPages: 69057, currentPage: 1, pageSize: 2 }),
   });
   check('C5 total=138114 照常透传', r.total === 138114, 'total=' + r.total);
-  check('C5 totalPages=69057 照常透传', r.totalPages === 69057, 'totalPages=' + r.totalPages);
+  // 0.5.287：浏览态 totalPages 不再透传——上游只服务前 5 页（实测：size 1/3/24/100 第 6 页起
+  // items=[]，却仍报 totalPages=69057）。透传等于让面板把用户导向必空的深页；钳到可达 5 页。
+  // total 仍是真实目录规模（138114），只是翻不到那么多页。
+  check('C5 totalPages 钳到可达边界 5（上游只服务前 5 页）', r.totalPages === 5, 'totalPages=' + r.totalPages);
+  check('C5 hasMore 在第 1 页仍为真（边界在前面，不是现在）', r.hasMore === true, String(r.hasMore));
+  // 边界收口：第 5 页（可达最后一页）取满也不能再放行到第 6 页空页
+  const r5 = await searchLobeHubMarket({
+    pageSize: 24, page: 5,
+    run: async () => JSON.stringify({ items: mkRows(24), totalCount: 138446, totalPages: 5769, currentPage: 5, pageSize: 24 }),
+  });
+  check('C5b 第 5 页 hasMore=false（封口，不放行到空页）', r5.hasMore === false, String(r5.hasMore));
+  check('C5b 第 5 页 totalPages 已钳到 5', r5.totalPages === 5, 'totalPages=' + r5.totalPages);
+  // 既有分类的真实规模仍透传（小分类 totalPages<5 不受钳位影响）
+  const rSmall = await searchLobeHubMarket({
+    pageSize: 24, page: 1,
+    run: async () => JSON.stringify({ items: mkRows(24), totalCount: 50, totalPages: 3, currentPage: 1, pageSize: 24 }),
+  });
+  check('C5c 小目录 totalPages=3 原样（钳位只压上限，不动真实小值）', rSmall.totalPages === 3, 'totalPages=' + rSmall.totalPages);
 }
 
 console.log('');

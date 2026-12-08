@@ -221,6 +221,16 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   const cappedByUpstream = totalCount === UPSTREAM_TOTAL_CAP;
   const totalIsExact = !cappedByUpstream && Number.isFinite(totalCount) && totalCount > 0;
   const pagesIsExact = !cappedByUpstream && Number.isFinite(totalPagesNum) && totalPagesNum > 0;
+  // 0.5.287：浏览/分类（无 --q）上游**只服务前 5 页**（2026-12-08 实测：pageSize 1/3/24/100
+  // 第 5 页有条目、第 6 页起 items=[]，与页大小/排序/分类无关；totalPages 却按
+  // totalCount/pageSize 报到上万）。照单全收等于让面板把用户导向 15085 页的空页
+  //（用户截图原样：跳第 15085 页 → 「暂时没有取到数据」）。钳到可达页数：
+  // total 仍是真实目录规模（138446），只是翻不到那么多页；hasMore 在第 5 页封口。
+  // 带 --q 的搜索路径不受影响（深翻到 500 条上限，页页是不同条目）。
+  const BROWSE_REACHABLE_PAGES = 5;
+  const currentPageNum = Number(data.currentPage) || 1;
+  const browsePages = !hasQuery && pagesIsExact ? Math.min(totalPagesNum, BROWSE_REACHABLE_PAGES) : undefined;
+  const shownTotalPages = pagesIsExact ? (browsePages ?? totalPagesNum) : undefined;
   const result = {
     source: "lobehub",
     sourceLabel: "LobeHub",
@@ -231,11 +241,12 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
     categories: Array.isArray(data.categories)
       ? [...new Set(data.categories.filter((code) => typeof code === "string" && /^[a-z0-9-]+$/.test(code)))]
       : [],
-    page: Number(data.currentPage) || 1,
+    page: currentPageNum,
     pageSize: Number(data.pageSize) || size,
-    totalPages: pagesIsExact ? totalPagesNum : undefined,
+    totalPages: shownTotalPages,
     // 0.5.144（D3）：本页取满即「后面可能还有」——规模未知时下一页不能因 totalPages 缺失被永久禁用。
-    hasMore: items.length >= size,
+    // 0.5.287：浏览态还要被可达页数封口（第 5 页取满也不能再放行到空页）。
+    hasMore: items.length >= size && (browsePages === undefined || currentPageNum < browsePages),
     // 0.5.282：钳位本身也是事实，明确说出来，别让调用方以为 total 缺失是上游出错。
     ...(cappedByUpstream ? { totalCapped: true } : {}),
   };

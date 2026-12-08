@@ -120,7 +120,12 @@ console.log('\nTest 6: LobeHub 注入用例 —— 缺字段报未知，给数�
   check('缺失时 totalPages 是 undefined（不谎称共 1 页）', r.totalPages === undefined, 'totalPages=' + r.totalPages);
   check('本页条数不受影响', r.items.length === 24, 'items=' + r.items.length);
   const r2 = await searchLobeHubMarket({ pageSize: 2, page: 1, run: async () => JSON.stringify({ items: mk(2), totalCount: 127537, totalPages: 63769 }) });
-  check('上游真给数时照常透传', r2.total === 127537 && r2.totalPages === 63769, 'total=' + r2.total + ' totalPages=' + r2.totalPages);
+  // 0.5.287 更正：total 是真规模照常透传；但这是**浏览态**（无 --q），上游只服务前 5 页，
+  // totalPages 照透传会让面板导向必空的第 6+ 页 —— 钳到可达边界 5。
+  check('浏览态：total 照常透传、totalPages 钳到可达 5 页', r2.total === 127537 && r2.totalPages === 5, 'total=' + r2.total + ' totalPages=' + r2.totalPages);
+  // 带查询词的搜索路径深翻不受钳位影响（上限 500 另有 totalCapped 口径，见 test-lobehub-total-cap）。
+  const r2q = await searchLobeHubMarket({ query: 'pdf', pageSize: 24, page: 1, run: async () => JSON.stringify({ items: mk(24), totalCount: 3074, totalPages: 615, currentPage: 1, pageSize: 24 }) });
+  check('搜索态：真实规模的 total/totalPages 照常透传（不误伤钳位）', r2q.total === 3074 && r2q.totalPages === 615, 'total=' + r2q.total + ' totalPages=' + r2q.totalPages);
   const r3 = await searchLobeHubMarket({ pageSize: 2, page: 1, run: async () => JSON.stringify({ items: mk(2), totalCount: 0, totalPages: 0 }) });
   check('0 也不是规模证据', r3.total === undefined && r3.totalPages === undefined, 'total=' + r3.total + ' totalPages=' + r3.totalPages);
 }
