@@ -151,50 +151,123 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   // The API rejects `--page-size 60` with "Bad Request"; 40 answers reliably.
   const size = Math.max(1, Math.min(40, Number(pageSize) || 24));
   const pageNumber = Math.max(1, Number(page) || 1);
+  const hasQuery = Boolean(String(query).trim());
   const key = `lobehub_market:${String(query).toLowerCase()}:${category}:${sort}:${pageNumber}:${size}`;
-  if (cache) {
+  // 结果缓存只服务搜索态；浏览态走下方大页切片通路（逐上游页缓存），
+  // 不读这里的旧面板页结果（口径已变，0.5.294）。
+  if (cache && hasQuery) {
     const hit = await cache.get(key, 10 * 60 * 1000);
     if (hit) return hit;
   }
-  const hasQuery = Boolean(String(query).trim());
-  const args = ["mcp", "search", "--output", "json", "--page", String(pageNumber), "--page-size", String(size)];
-  if (hasQuery) args.push("--q", String(query).trim());
-  if (category) args.push("--category", category);
-  // `--sort` without a query is rejected ("Bad Request"), so browsering keeps the API order
-  // and the requested ordering is applied to the returned page locally.
-  if (sort && hasQuery) args.push("--sort", sort);
 
-  const attempt = async (timeoutMs) => {
-    // "fetch failed" from the CLI is a transient reachability error on this network (the same
-    // class of flakiness GitHub shows here), so a couple of retries turn it into a success.
-    let lastError;
-    for (let tries = 0; tries < 3; tries += 1) {
-      try {
-        return await run(args, timeoutMs);
-      } catch (error) {
-        lastError = error;
-        if (!/fetch failed|ETIMEDOUT|ECONNRESET|socket hang up/i.test(String(error.message || error))) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 400 * (tries + 1)));
+  // 取数助手（含瞬时重试与凭证自愈两腿），搜索与浏览共用；参数由调用方拼。
+  const runSearch = async (args) => {
+    const attempt = async (timeoutMs) => {
+      // "fetch failed" from the CLI is a transient reachability error on this network (the same
+      // class of flakiness GitHub shows here), so a couple of retries turn it into a success.
+      let lastError;
+      for (let tries = 0; tries < 3; tries += 1) {
+        try {
+          return await run(args, timeoutMs);
+        } catch (error) {
+          lastError = error;
+          if (!/fetch failed|ETIMEDOUT|ECONNRESET|socket hang up/i.test(String(error.message || error))) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 400 * (tries + 1)));
+        }
       }
+      throw lastError;
+    };
+    let text;
+    try {
+      text = await attempt(90000);
+    } catch (error) {
+      // A missing or rejected registration is the one failure worth repairing automatically.
+      // 0.5.277: also self-heal the "No credentials found" symptom: the CLI keeps its client
+      // credentials under ~/.lobehub-market/credentials.json; a stale, partial, or unreadable
+      // file makes the CLI refuse to answer, so re-registering (which rewrites it) is the fix.
+      const msg = String((error && error.message) || error);
+      const noCreds = /no credentials found/i.test(msg);
+      if (!noCreds && lobehubRegistered()) throw error;
+      await registerLobeHubClient();
+      text = await attempt(120000);
     }
-    throw lastError;
+    return parseJsonOutput(text);
   };
 
-  let text;
-  try {
-    text = await attempt(90000);
-  } catch (error) {
-    // A missing or rejected registration is the one failure worth repairing automatically.
-    // 0.5.277: also self-heal the "No credentials found" symptom: the CLI keeps its client
-    // credentials under ~/.lobehub-market/credentials.json; a stale, partial, or unreadable
-    // file makes the CLI refuse to answer, so re-registering (which rewrites it) is the fix.
-    const msg = String((error && error.message) || error);
-    const noCreds = /no credentials found/i.test(msg);
-    if (!noCreds && lobehubRegistered()) throw error;
-    await registerLobeHubClient();
-    text = await attempt(120000);
+  const buildArgs = (pg, sz) => {
+    const a = ["mcp", "search", "--output", "json", "--page", String(pg), "--page-size", String(sz)];
+    if (hasQuery) a.push("--q", String(query).trim());
+    if (category) a.push("--category", category);
+    // `--sort` without a query is rejected ("Bad Request"), so browsing keeps the API order
+    // and the requested ordering is applied to the returned page locally.
+    if (sort && hasQuery) a.push("--sort", sort);
+    return a;
+  };
+
+  // 0.5.294：浏览（无 --q）改大页取数切片。MCP 浏览端上限页大小 40（60 被拒），
+  // 上游只服务前 5 页 ⇒ 可达窗口 5×40=200 条。按上游页取数、逐页缓存、跨页拼接
+  // 本地切片到面板页大小，窗口内真浏览序；搜索路径不受影响。
+  const MCP_BROWSE_FETCH_SIZE = 40;
+  const MCP_BROWSE_MAX_PAGES = 5;
+  if (!hasQuery) {
+    const upKey = (up) => `lobehub_mcp_up:${category || "all"}:${up}`;
+    const fetchUp = async (up) => {
+      if (cache) {
+        const hit = await cache.get(upKey(up), 10 * 60 * 1000).catch(() => undefined);
+        if (hit && Array.isArray(hit.items)) return hit;
+      }
+      const d = await runSearch(buildArgs(up, MCP_BROWSE_FETCH_SIZE));
+      const page = {
+        items: Array.isArray(d.items) ? d.items : [],
+        totalCount: Number(d.totalCount) || 0,
+        categories: Array.isArray(d.categories) ? d.categories : [],
+      };
+      if (cache) await cache.put(upKey(up), page).catch(() => {});
+      return page;
+    };
+    const start = (pageNumber - 1) * size;
+    const end = start + size;
+    const firstUp = Math.floor(start / MCP_BROWSE_FETCH_SIZE) + 1;
+    const lastUp = Math.max(firstUp, Math.floor((end - 1) / MCP_BROWSE_FETCH_SIZE) + 1);
+    const windowRaw = [];
+    let browseTotal = 0;
+    let browseCategories = [];
+    for (let up = firstUp; up <= lastUp; up += 1) {
+      const page = await fetchUp(up);
+      browseTotal = page.totalCount || browseTotal;
+      if (page.categories.length) browseCategories = page.categories;
+      windowRaw.push(...page.items);
+    }
+    const offset = start - (firstUp - 1) * MCP_BROWSE_FETCH_SIZE;
+    const sliced = windowRaw.slice(offset, offset + size);
+    const items = sliced.map(mapItem);
+    if (sort) {
+      const byInstalls = (a, b) => (b.installs || 0) - (a.installs || 0);
+      const byRating = (a, b) => (b.rating || 0) - (a.rating || 0) || (b.ratingCount || 0) - (a.ratingCount || 0);
+      const byNewest = (a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+      items.sort(sort === "ratingAverage" ? byRating : sort === "createdAt" ? byNewest : byInstalls);
+    }
+    const reachable = browseTotal > 0 ? Math.min(browseTotal, MCP_BROWSE_MAX_PAGES * MCP_BROWSE_FETCH_SIZE) : 0;
+    const UPSTREAM_TOTAL_CAP_MCP = 500;
+    const cappedMcp = browseTotal === UPSTREAM_TOTAL_CAP_MCP;
+    const result = {
+      source: "lobehub",
+      sourceLabel: "LobeHub",
+      items,
+      total: !cappedMcp && browseTotal > 0 ? browseTotal : undefined,
+      categories: [...new Set(browseCategories.filter((code) => typeof code === "string" && /^[a-z0-9-]+$/.test(code)))],
+      page: pageNumber,
+      pageSize: size,
+      totalPages: reachable > 0 ? Math.max(1, Math.ceil(reachable / size)) : undefined,
+      hasMore: sliced.length >= size && end < reachable,
+      windowed: true,
+      ...(cappedMcp ? { totalCapped: true } : {}),
+      hint: "匿名浏览仅提供前 5 页（按每页 40 条共 200 条），切换排序或输入关键词可取到其他条目（搜索上限 500 条）",
+    };
+    return result;
   }
-  const data = parseJsonOutput(text);
+
+  const data = await runSearch(buildArgs(pageNumber, size));
   const items = (data.items || []).map(mapItem);
   if (!hasQuery && sort) {
     const byInstalls = (a, b) => (b.installs || 0) - (a.installs || 0);

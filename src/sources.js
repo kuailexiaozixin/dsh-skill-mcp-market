@@ -158,7 +158,7 @@ const SKILLS_SH_ENUM_DRIFT_PCT = 0.01; // 四轮收敛漂移阈值（<1%）
 const SKILLS_SH_ENUM_V18_INSTALLS_NOTE = '162 万 = 站点安装量口径（/api/timeline totalSkills=4430718），非技能条目数；全量可枚举面 = 25.5 万技能行（v18 实测 254819 / 7975 owner）';
 
 // 旧实现串行 await fetchText(owner) 冷启动 ≈ 72h 不可行；改为 CONCURRENCY=8 并发池 + per-owner 缓存。
-const SKILLS_SH_OWNER_CONCURRENCY = 8;
+const SKILLS_SH_OWNER_CONCURRENCY = 24;
 const SKILLS_SH_OWNER_CACHE_TTL = 7 * 24 * 3600 * 1000; // per-owner 缓存 7 天
 const SKILLS_SH_MAX_CONCURRENT_SWEEPS = 50; // 每轮 owner sweep 并发上限（owner 页 HTML 抓取，限流保护上游）
 async function fetchOwnerSkillsConcurrent(owner, cache) {
@@ -765,7 +765,7 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   let hint;
   if (!catalog) {
     catalog = await skillsShHighlights(cache);
-    hint = "skills.sh 当前显示的是首页精选推荐；完整目录（站点目录清单目前收录约 2 万条）正在载入本机缓存，首次载入约需 1 分钟；重新打开本页面后即可按「加载更多」逐页查看这约 2 万条目录";
+    hint = "skills.sh 当前显示的是首页精选推荐；完整目录（页面图全量枚举：全部 owner→repo→技能）正在载入本机缓存，首次载入需时较长；重新打开本页面后即可按「加载更多」逐页查看已取回的目录";
   }
   const needle = String(query || "").trim().toLowerCase();
   const matched = needle
@@ -781,8 +781,9 @@ async function browseSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   const total = ordered.length;
   if (catalog && Array.isArray(catalog) && catalog.length > 1000) {
     const v1On = !!skillsShV1AuthHeader();
+    // 0.5.294：页面图枚举已是全量主路径（>10 万），v1 凭据只是叠加窗口，不再把「10 万」写成上限误导。
     hint = "skills.sh 当前列表包含本机已枚举取回的 " + catalog.length.toLocaleString() +
-      " 条技能" + (v1On ? "（含官方 API 10 万行窗口）" : "（站点目录清单收录量，搜索撞顶时自动逐仓库补取；配置官方 API 凭据后可扩至 10 万行窗口）") +
+      " 条技能" + (v1On ? "（页面图全量枚举 + 官方 API 窗口）" : "（页面图全量枚举：全部 owner→repo→技能遍历，搜索撞顶自动逐仓库补取）") +
       "。上游每次搜索最多返回 200 条命中，超出部分已自动逐仓库补取，无需手动操作。";
   }
   // 首页/sitemap 都不带描述：先读 SKILL.md 头，落空的再读 skills.sh 详情页的 meta。
@@ -995,16 +996,24 @@ async function skillsShFetchOwnerSkills(owner) {
   const html = await fetchText(url, 25000);
   const repos = parseSkillsShOwnerRepos(html, owner);
   const rows = [];
-  for (const repo of repos) {
-    try {
-      const repoHtml = await fetchText(`https://www.skills.sh/${owner}/${repo}`, 25000);
-      for (const slug of parseSkillsShRepoSkills(repoHtml, owner, repo)) {
-        rows.push({ owner: `${owner}/${repo}`, slug, key: `${owner}/${repo}/${slug}` });
+  // 0.5.294：repo 页并行抓取（有界池）。大 owner 有上百 repo，逐个串行是枚举补全的主要耗时；
+  // 并发后单 owner 从分钟级降到秒级（失败仍逐 repo 隔离）。行序不保证，目录按 key 去重、查询时再排。
+  const REPO_CONCURRENCY = 8;
+  let repoIdx = 0;
+  async function repoWorker() {
+    while (repoIdx < repos.length) {
+      const repo = repos[repoIdx++];
+      try {
+        const repoHtml = await fetchText(`https://www.skills.sh/${owner}/${repo}`, 25000);
+        for (const slug of parseSkillsShRepoSkills(repoHtml, owner, repo)) {
+          rows.push({ owner: `${owner}/${repo}`, slug, key: `${owner}/${repo}/${slug}` });
+        }
+      } catch {
+        // 单 repo 抓失败不拖垮整 owner（泵的失败隔离在调用方统一记账）
       }
-    } catch {
-      // 单 repo 抓失败不拖垮整 owner（泵的失败隔离在调用方统一记账）
     }
   }
+  await Promise.all(Array.from({ length: Math.min(REPO_CONCURRENCY, repos.length) }, repoWorker));
   return rows;
 }
 

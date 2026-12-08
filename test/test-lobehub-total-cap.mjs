@@ -63,18 +63,17 @@ console.log('C5 无 --q 浏览态 total 照常透传（真实目录规模）');
     run: async () => JSON.stringify({ items: mkRows(2), totalCount: 138114, totalPages: 69057, currentPage: 1, pageSize: 2 }),
   });
   check('C5 total=138114 照常透传', r.total === 138114, 'total=' + r.total);
-  // 0.5.287：浏览态 totalPages 不再透传——上游只服务前 5 页（实测：size 1/3/24/100 第 6 页起
-  // items=[]，却仍报 totalPages=69057）。透传等于让面板把用户导向必空的深页；钳到可达 5 页。
-  // total 仍是真实目录规模（138114），只是翻不到那么多页。
-  check('C5 totalPages 钳到可达边界 5（上游只服务前 5 页）', r.totalPages === 5, 'totalPages=' + r.totalPages);
+  // 0.5.294：浏览改大页取数切片（MCP 上限页大小 40，5 页 = 200 条窗口）。
+  // totalPages 按可达窗口折算（200/size），不再是旧的「钳到 5 页」——那是按面板页大小取数时的口径。
+  check('C5 totalPages 按 200 条窗口折算（size 2 → 100 页）', r.totalPages === 100, 'totalPages=' + r.totalPages);
   check('C5 hasMore 在第 1 页仍为真（边界在前面，不是现在）', r.hasMore === true, String(r.hasMore));
-  // 边界收口：第 5 页（可达最后一页）取满也不能再放行到第 6 页空页
+  // 窗口内页：取满且未到窗口末仍有下一页（stub 回 40 行的上游整页，切片 [16:40] 满 24）
   const r5 = await searchLobeHubMarket({
     pageSize: 24, page: 5,
-    run: async () => JSON.stringify({ items: mkRows(24), totalCount: 138446, totalPages: 5769, currentPage: 5, pageSize: 24 }),
+    run: async () => JSON.stringify({ items: mkRows(40), totalCount: 138446, totalPages: 5769, currentPage: 5, pageSize: 40 }),
   });
-  check('C5b 第 5 页 hasMore=false（封口，不放行到空页）', r5.hasMore === false, String(r5.hasMore));
-  check('C5b 第 5 页 totalPages 已钳到 5', r5.totalPages === 5, 'totalPages=' + r5.totalPages);
+  check('C5b 第 5 页（窗口内）hasMore=true', r5.hasMore === true, String(r5.hasMore));
+  check('C5b totalPages 按窗口折算（ceil(200/24)=9）', r5.totalPages === 9, 'totalPages=' + r5.totalPages);
   // 0.5.288：浏览到底时给用户出路指引（换排序/关键词搜索取其他窗口），别让用户
   // 以为目录到此为止；搜索路径不给（无截断）。
   check('C5d 浏览态带指引 hint（切换排序或关键词搜索）',
