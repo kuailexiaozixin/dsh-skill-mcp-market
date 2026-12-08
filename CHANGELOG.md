@@ -1,3 +1,22 @@
+## 0.5.290 — skillsmp HTML 救援在调用点兜底（冷缓存被 extend 抛错绕过；0.5.289 重发）（2026-12-08）
+
+**背景**：0.5.289 的救援写在 `if (cache)` 的 blocked 分支里，冷缓存时
+`extendSkillsMpCatalog` 直接抛错、绕过该分支，网页通路永远轮不到——RPC 实测复现。
+本版把救援提到 `extendSkillsMpCatalog` 调用点的 `catch`（同时保留分支内救援），
+并加传输门（默认 `getJsonEscalating` 或显式注入 `fetchHtml` 才救援），不破坏
+「去 facet 重发」的既有口径；又踩中 `test-full-sort` 的缓存键锁，给 HTML 缓存键补
+`sort=` 段。
+
+**改动**：`src/extra-sources.js`、`index.js`（`totalCapped` 已由 0.5.284/0.5.285 透出，
+本版仅行为修正）、`test/test-skillsmp-html-browse.mjs` 三跳锁；
+`package.json` version 0.5.290（0.5.289 已被 npm 占用，重发）。
+
+**验证**：20 套件聚合门全绿；聚合层真调（`searchSkills(source:"skillsmp")`,
+page 1）items=24、total=8377、totalPages=350，第 5 页不同条目、末页 1 条、
+越界第 351 页干净空页，均实测。
+
+---
+
 ## 0.5.289 — skillsmp HTML 救援改为全程兜底（无缓存路径也生效）（2026-12-08）
 
 **症状**：0.5.288 的网页分页救援写在 `if (cache)` 分支内；无缓存调用（RPC 直调）
