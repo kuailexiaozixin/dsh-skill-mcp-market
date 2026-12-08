@@ -149,12 +149,17 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
   check('D1 浏览大页常量存在（FETCH_SIZE=100 / MAX_PAGES=5）',
     /LOBEHUB_BROWSE_FETCH_SIZE = 100/.test(es) && /LOBEHUB_BROWSE_MAX_PAGES = 5/.test(es), 'missing constants');
-  check('D2 无关键词时委托大页切片通路', /if \(!String\(query \|\| ""\)\.trim\(\)\) \{\s*\n\s*return searchLobeHubSkillsBrowse/.test(es), 'no browse dispatch');
+  check('D2 无关键词时委托大页切片通路', /if \(!String\(query \|\| ""\)\.trim\(\)\) \{[\s\S]{0,900}return searchLobeHubSkillsBrowse/.test(es), 'no browse dispatch');
   check('D3 大页缓存键带 sortArg（防跨排序污染，test-full-sort 同口径）',
     /lobehub_browse_up:\$\{cat \|\| "all"\}:\$\{sortArg \|\| "default"\}/.test(es), 'key missing sort segment');
   // 0.5.292：窗口必须声明 windowed，否则聚合层 Math.max(ceil(total/size)) 覆盖可达页深。
   check('D4 浏览助手声明 windowed:true（聚合层据此钳到可达页深）',
     /windowed: true/.test(es), 'missing windowed declaration');
+  // 0.5.295：分类拼装泵存在（逐分类取齐去重落盘）且默认浏览读拼装目录。
+  check('D5 拼装泵存在（pumpLobehubSkillsCatalog + startLobehubSkillsPump 导出）',
+    /export async function pumpLobehubSkillsCatalog/.test(es) && /export function startLobehubSkillsPump/.test(es), 'missing pump');
+  check('D5 默认浏览读拼装目录（catalog.length > 500 才接管）',
+    /catalog\.length > 500/.test(es), 'no catalog serving branch');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);

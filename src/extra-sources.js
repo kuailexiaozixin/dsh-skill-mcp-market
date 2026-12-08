@@ -1536,6 +1536,90 @@ export function lobehubSkillLocalSortApplies(sort) {
 const LOBEHUB_BROWSE_FETCH_SIZE = 100;
 const LOBEHUB_BROWSE_MAX_PAGES = 5;
 
+function mapLobehubSkillCard(raw) {
+  return {
+    id: `lobehub:${raw.identifier || ""}`,
+    slug: raw.name || raw.identifier || "",
+    name: raw.name || raw.identifier || "",
+    description: raw.description || "",
+    source: "lobehub",
+    sourceLabel: "LobeHub 技能市场",
+    owner: raw.author || "",
+    homepage: raw.homepage || "",
+    upstreamUrl: "",
+    reference: raw.identifier || "",
+    category: raw.category || "",
+    tags: [],
+    installCount: Number(raw.installCount || 0),
+    installs: Number(raw.installCount || 0),
+    rating: Number(raw.ratingAverage || 0),
+    installable: Boolean(raw.identifier),
+    note: "通过官方 CLI 安装 LobeHub 技能",
+  };
+}
+
+// 0.5.295：LobeHub 技能目录拼装泵（换方案取全：单端点封顶时逐分类拼装本地目录）。
+// 上游浏览只服务前 5 页、分类词表端点给出全部规范分类（248 个、条数和 33.4 万）。泵按
+// 分类逐页（100 条 × 至多 5 页）取齐、按 identifier 去重增量落盘；默认浏览（无关键词/
+// 无分类/无显式排序）目录攒够后改读本地目录切片，覆盖面从单窗口 500 扩到全部分类的并集。
+// 搜索与显式分类/排序路径不变。单例守卫与既有泵族同口径（重复点火接回在途）。
+const LOBEHUB_SKILLS_CATALOG_KEY = "lobehub_skills_catalog";
+const LOBEHUB_SKILLS_CATALOG_TTL = 7 * 24 * 3600 * 1000;
+let __lobehubSkillsPumpFlight = null;
+
+export async function pumpLobehubSkillsCatalog(cache) {
+  if (!cache) return [];
+  if (__lobehubSkillsPumpFlight) return __lobehubSkillsPumpFlight;
+  __lobehubSkillsPumpFlight = (async () => {
+    let slugs = [];
+    try {
+      const vocab = await lobeHubSkillCategoryVocabulary({ cache });
+      slugs = (vocab && Array.isArray(vocab.categories) ? vocab.categories : [])
+        .map((c) => String(c.slug || c.category || "").trim())
+        .filter((s) => /^[a-z0-9-]+$/.test(s));
+    } catch { /* 词表取不到本轮跳过，下次再试 */ }
+    if (!slugs.length) return [];
+    const byId = new Map();
+    const prior = await cache.get(LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    if (Array.isArray(prior)) {
+      for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    }
+    let idx = 0;
+    let sinceSave = 0;
+    const worker = async () => {
+      while (idx < slugs.length) {
+        const catSlug = slugs[idx++];
+        for (let page = 1; page <= LOBEHUB_BROWSE_MAX_PAGES; page += 1) {
+          const pg = await lobehubBrowseFetchPage(catSlug, "", page, cache).catch(() => null);
+          if (!pg || !pg.items.length) break;
+          for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+          if (pg.items.length < LOBEHUB_BROWSE_FETCH_SIZE) break;
+        }
+        sinceSave += 1;
+        if (sinceSave >= 16) {
+          sinceSave = 0;
+          await cache.put(LOBEHUB_SKILLS_CATALOG_KEY, [...byId.values()]).catch(() => {});
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, worker));
+    const all = [...byId.values()];
+    if (all.length) await cache.put(LOBEHUB_SKILLS_CATALOG_KEY, all).catch(() => {});
+    return all;
+  })();
+  try {
+    return await __lobehubSkillsPumpFlight;
+  } finally {
+    __lobehubSkillsPumpFlight = null;
+  }
+}
+
+export function startLobehubSkillsPump(cache) {
+  if (!cache || __lobehubSkillsPumpFlight) return { armed: Boolean(__lobehubSkillsPumpFlight) };
+  void pumpLobehubSkillsCatalog(cache).catch(() => {});
+  return { armed: true };
+}
+
 async function lobehubBrowseFetchPage(cat, sortArg, upPage, cache) {
   const ck = `lobehub_browse_up:${cat || "all"}:${sortArg || "default"}:${upPage}`;
   if (cache) {
@@ -1590,25 +1674,7 @@ async function searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache }) {
   const hasMore = pageItems.length >= size && end < reachable;
   const sortMode = lobehubSkillLocalSortApplies(sortArg);
   if (sortMode) sortRawRows(pageItems, sortArg, LOBEHUB_SKILL_SORT_GETTERS);
-  const items = pageItems.map((raw) => ({
-    id: `lobehub:${raw.identifier || ""}`,
-    slug: raw.name || raw.identifier || "",
-    name: raw.name || raw.identifier || "",
-    description: raw.description || "",
-    source: "lobehub",
-    sourceLabel: "LobeHub 技能市场",
-    owner: raw.author || "",
-    homepage: raw.homepage || "",
-    upstreamUrl: "",
-    reference: raw.identifier || "",
-    category: raw.category || "",
-    tags: [],
-    installCount: Number(raw.installCount || 0),
-    installs: Number(raw.installCount || 0),
-    rating: Number(raw.ratingAverage || 0),
-    installable: Boolean(raw.identifier),
-    note: "通过官方 CLI 安装 LobeHub 技能",
-  }));
+  const items = pageItems.map(mapLobehubSkillCard);
   return {
     source: "lobehub",
     items,
@@ -1644,6 +1710,23 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   // 本地切面板页）。带关键词搜索仍走下面原单页通路。这条在结果缓存探针之前，
   // 旧面板页缓存（120 条窗口口径）就此绕开、任其过期。
   if (!String(query || "").trim()) {
+    // 0.5.295：默认浏览（无分类/无显式排序）优先读分类拼装目录（攒够后覆盖面远超单窗口）；
+    // 目录为空/不足时回落单窗口取数（searchLobeHubSkillsBrowse）。显式排序/分类不走这里。
+    if (!cat && !sortArg && cache) {
+      const catalog = await cache.get(LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+      if (Array.isArray(catalog) && catalog.length > 500) {
+        const start = (p - 1) * size;
+        return {
+          source: "lobehub",
+          items: catalog.slice(start, start + size).map(mapLobehubSkillCard),
+          total: catalog.length,
+          totalPages: Math.max(1, Math.ceil(catalog.length / size)),
+          hasMore: start + size < catalog.length,
+          serverFacet: false,
+          hint: "LobeHub 目录正在后台累积（已取回 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+        };
+      }
+    }
     return searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache });
   }
   const cacheKey = `lobehub_skills_search:${query.trim()}:${sortKey}:${cat}:${fetchPage}:${fetchSize}`;

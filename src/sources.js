@@ -23,6 +23,7 @@ import {
   startClawHubPump,
   startModelScopePump,
   startTrustToolsPump,
+  startLobehubSkillsPump,
 } from "./extra-sources.js";
 import { safeTempDir, childEnv } from "./home.js";
 import { fetchV1All, fetchV1LeaderboardPage, skillsShV1AuthHeader } from "./skills-sh-v1.js";
@@ -1889,6 +1890,9 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 取到就写进与前台同一份页缓存，下一屏零上游请求交付整屏。内部幂等挡重复，
   // 定时器 unref 不阻止进程退出。
   startTrustToolsPump(cache);
+  // 0.5.295：LobeHub 技能目录拼装泵（逐分类取齐拼装本地目录，默认浏览读拼装集）。
+  // 内部单例守卫挡重复点火，定时器/在途请求不阻止进程退出。
+  startLobehubSkillsPump(cache);
   // 0.5.255 单例守卫：只点起后台单例泵、不等它跑完（冷启动跑满 8034 owner
   // 以小时计，预热必须快速返回；目录随泵推进增量落盘，browse 读已落盘部分）。
   Promise.resolve(skillsShFullEnumCatalog(cache)).catch(() => {});
