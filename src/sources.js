@@ -18,6 +18,7 @@ import {
   searchLobeHubSkills,
   searchModelScope,
   searchSkillsMp,
+  seedSkillsMpIndex,
   searchTrustTools,
   startSkillsMpPump,
   startClawHubPump,
@@ -1876,6 +1877,9 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 0.5.191：clawhub 挂同一套泵（m41100「确保所有技能被完整取回」）——目录进度 TTL 已改 7 天，
   // 后台每 30s 推一面，不再依赖用户翻页，也不再一夜清零。同样由内部幂等挡重复。
   startClawHubPump(cache);
+  // 0.5.298：skillsmp 站点可浏览索引全量播种（84 页 × 100 = 8,377 条）——检索/筛选读它。
+  // 内部单例守卫，重复点火零请求；失败静默（下次翻页/检索仍会逐页汇总）。
+  void Promise.resolve(seedSkillsMpIndex(cache)).catch(() => {});
   // 0.5.196（m43649 实质合规令）：tail 续取泵挂同一族——凡是被本地护栏撞停、挤不出新行、
   // 或取数半途失败的「其他」分类，记号都已落盘（TAIL_RESUME_KEY），这里每 TAIL_PUMP_GAP_MS
   // 真接着往后翻，直到上游说到底；补回的行在下一次 tail 取数时并进交付。内部幂等挡重复。

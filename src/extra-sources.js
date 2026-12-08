@@ -2473,6 +2473,105 @@ export async function searchSkillsMpV1({ query = "", page = 1, pageSize = 24, so
 //（fetch/curl/urllib 全拒，见 src/http.js 与 0.5.286 的分类口径），v1 搜索端点又强制
 // 要 q/creator。故无关键词浏览改走这条 HTML 通路：CPython urllib 抓页 → 解析 JSON-LD。
 const SKILLSMP_HTML_PAGE_SIZE = 100;
+const SKILLSMP_HTML_CATALOG_KEY = "skillsmp_html_catalog";
+const SKILLSMP_HTML_TTL = 24 * 3600 * 1000;
+
+/** 本地 HTML 索引目录（浏览通路已逐页缓存并汇总到该键，见 searchSkillsMpHtmlBrowse）。 */
+/** 读分片汇总的技能 HTML 索引目录（分片规避 2MB 单条目上限：带简介的整表 ~3.3MB）。 */
+const SKILLSMP_CHUNK_SIZE = 2000;
+async function skillsMpCatalogRows(cache) {
+  if (!cache) return [];
+  const keys = (await cache.get(`${SKILLSMP_HTML_CATALOG_KEY}:keys`, SKILLSMP_HTML_TTL).catch(() => undefined)) || [];
+  const rows = [];
+  for (const k of Array.isArray(keys) ? keys : []) {
+    const part = await cache.get(k, SKILLSMP_HTML_TTL).catch(() => undefined);
+    if (Array.isArray(part)) rows.push(...part);
+  }
+  // 兼容：旧整表键仍能读
+  const legacy = await cache.get(SKILLSMP_HTML_CATALOG_KEY, SKILLSMP_HTML_TTL).catch(() => undefined);
+  if (Array.isArray(legacy) && legacy.length) rows.push(...legacy);
+  return rows;
+}
+
+async function skillsMpAppendCatalog(cache, newItems) {
+  const rows = await skillsMpCatalogRows(cache);
+  const seen = new Set(rows.map((r) => r.id));
+  let added = 0;
+  for (const it of newItems) {
+    if (seen.has(it.id)) continue;
+    seen.add(it.id);
+    rows.push(it);
+    added += 1;
+  }
+  if (!added) return;
+  const keys = [];
+  for (let i = 0; i < rows.length; i += SKILLSMP_CHUNK_SIZE) {
+    const k = `${SKILLSMP_HTML_CATALOG_KEY}:c${Math.floor(i / SKILLSMP_CHUNK_SIZE)}`;
+    await cache.put(k, rows.slice(i, i + SKILLSMP_CHUNK_SIZE));
+    keys.push(k);
+  }
+  await cache.put(`${SKILLSMP_HTML_CATALOG_KEY}:keys`, keys);
+}
+
+/**
+ * 0.5.298：把站点可浏览索引全量播种进本地目录（84 个上游页 × 100 条 = 8,377 条）。
+ * 浏览时逐页也会汇总，但那是「用户翻到哪页算哪页」；播种让检索/筛选一开始就覆盖全索引。
+ * 单例守卫 + 逐页缓存，重复点火零请求（页命中同样汇总）。
+ */
+let __skillsMpIndexSeedFlight = null;
+export async function seedSkillsMpIndex(cache) {
+  if (!cache) return 0;
+  if (__skillsMpIndexSeedFlight) return __skillsMpIndexSeedFlight;
+  __skillsMpIndexSeedFlight = (async () => {
+    let added = 0;
+    for (let up = 1; up <= 200; up += 1) {
+      const pg = await fetchSkillsMpHtmlPage("", up, cache).catch(() => null);
+      if (!pg || !pg.items.length) break;
+      added += pg.items.length;
+      if (pg.items.length < SKILLSMP_HTML_PAGE_SIZE) break;
+    }
+    const rows = await skillsMpCatalogRows(cache);
+    return rows.length;
+  })();
+  try {
+    return await __skillsMpIndexSeedFlight;
+  } finally {
+    __skillsMpIndexSeedFlight = null;
+  }
+}
+
+async function skillsMpLocalHits({ query, category, cache }) {
+  if (!cache) return null;
+  const rows = await skillsMpCatalogRows(cache);
+  if (!Array.isArray(rows) || rows.length < 100) return null;
+  const q = String(query || "").trim().toLowerCase();
+  const cat = String(category || "").trim().toLowerCase();
+  const hits = [];
+  const seen = new Set();
+  for (const it of rows) {
+    if (cat && String(it.category || "").toLowerCase() !== cat) continue;
+    if (q && !`${it.name || ""} ${it.description || ""} ${it.owner || ""} ${it.id || ""}`.toLowerCase().includes(q)) continue;
+    const key = it.id || `${it.owner}/${it.slug}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    hits.push(it);
+  }
+  return hits;
+}
+
+/** 上游 v1 行（raw）→ 与本地同形；未命中本地键的接在后面。 */
+function mergeSkillsMpHits(localItems, v1Result) {
+  const out = [...localItems];
+  const seen = new Set(localItems.map((i) => i.id));
+  if (v1Result && Array.isArray(v1Result.items)) {
+    for (const it of v1Result.items) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      out.push(it);
+    }
+  }
+  return out;
+}
 
 function parseSkillsMpLdJson(html) {
   const scripts = [...String(html || "").matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
@@ -2561,7 +2660,11 @@ async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = 
   const cacheKeyParts = `skillsmp_html:${category || "all"}:${upstreamPage}:sort=${sort || ""}`;
   if (cache) {
     const hit = await cache.get(cacheKeyParts, SKILLSMP_TTL).catch(() => undefined);
-    if (hit && Array.isArray(hit.items)) return hit;
+    if (hit && Array.isArray(hit.items)) {
+      // 命中也汇总：汇总不能只在首次抓取时做，否则缓存命中的页永远不进本地索引目录。
+      await skillsMpAppendCatalog(cache, hit.items).catch(() => {});
+      return hit;
+    }
   }
   // fetchHtml 仅供测试注入（离线复现 403/结构变化）；默认走 python 传输。
   const html = typeof fetchHtml === "function"
@@ -2574,9 +2677,12 @@ async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = 
   const items = parsed.items.map((it) => {
     const key = String(it.url || "").replace(/^https?:\/\/[^/]+/, "").replace(/^\//, "").replace(/^zh\//, "");
     const e = enrich.get(key);
-    return { ...it, description: e && e.description ? e.description : "", stars: e ? e.stars : 0 };
+    const card = skillsMpCardFromLd(it, "");
+    return { ...card, description: e && e.description ? e.description : (card.description || ""), stars: e ? e.stars : (card.stars || 0) };
   });
   const page = { total: parsed.total, items };
+  // 汇总进本地索引目录（检索/分类筛选读它，按 id 去重，分片规避单条目上限）。
+  if (cache) await skillsMpAppendCatalog(cache, items).catch(() => {});
   if (cache) await cache.put(cacheKeyParts, page).catch(() => {});
   return page;
 }
@@ -2589,7 +2695,8 @@ async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = ""
   if (cat) {
     const first = await fetchSkillsMpHtmlPage(cat, 1, cache, fetchHtml, sort).catch(() => null);
     if (!first) return null;
-    const items = first.items.slice((p - 1) * size, (p - 1) * size + size).map((it) => skillsMpCardFromLd(it, cat));
+    const toCard = (it) => (it && it.id ? { ...it, category: cat || it.category || "" } : skillsMpCardFromLd(it, cat));
+    const items = first.items.slice((p - 1) * size, (p - 1) * size + size).map(toCard);
     const total = first.total || first.items.length;
     return {
       source: "skillsmp",
@@ -2626,7 +2733,8 @@ async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = ""
   const all = chunks.flat();
   const offsetInWindow = start - (firstUp - 1) * SKILLSMP_HTML_PAGE_SIZE;
   const windowItems = all.slice(offsetInWindow, offsetInWindow + size);
-  const items = windowItems.map((it) => skillsMpCardFromLd(it, ""));
+  const toCard2 = (it) => (it && it.id ? { ...it, category: it.category || "" } : skillsMpCardFromLd(it, ""));
+  const items = windowItems.map(toCard2);
   const totalPages = total > 0 ? Math.max(1, Math.ceil(total / size)) : undefined;
   return {
     source: "skillsmp",
@@ -2648,6 +2756,29 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
   // 关键词态只在 v1 上搜：旧端点对 skillsmp 已整体 403，它的 bearer token（legacy
   // api_token.js）与 cursor 链在真机上都不可用。v1 的分页由服务端负责，链路里不再
   // 掺「本地目录切片/进度」，免得同一个词在不同页看到同一批行。
+  // 0.5.298：检索/分类筛选优先读本地 HTML 索引目录（「检索/筛选须返回所有结果」）——8,377
+  // 条已全量取回且持续累积；命中数由本地目录决定，不再被上游 500/查询钳位。v1 搜索作为
+  // 「目录外的补充窗口」并进结果（质量更高的实时行优先），并保留原语义。
+  if (!sort && (q || String(category || "").trim())) {
+    const localHits = await skillsMpLocalHits({ query: q, category, cache }).catch(() => null);
+    if (localHits) {
+      const v1 = await searchSkillsMpV1({ query: q || "", page: 1, pageSize: size, sort, cache, fetchJson }).catch(() => null);
+      const merged = mergeSkillsMpHits(localHits, v1);
+      const start = (p - 1) * size;
+      return {
+        source: "skillsmp",
+        items: merged.slice(start, start + size),
+        total: merged.length,
+        totalPages: Math.max(1, Math.ceil(merged.length / size)),
+        hasMore: start + size < merged.length,
+        serverFacet: category !== "",
+        windowed: true,
+        hint: q
+          ? `skillsmp 本地索引命中 ${localHits.length} 条、上游补充 ${merged.length - localHits.length} 条（共 ${merged.length} 条）`
+          : `skillsmp 本地索引共 ${merged.length} 条（已全量取回的站点可浏览目录）`,
+      };
+    }
+  }
   if (q) return searchSkillsMpV1({ query: q, page: p, pageSize: size, sort, cache, fetchJson });
   // 0.5.288：无关键词（纯浏览/纯分类）改走网页服务端分页通路（见
   // searchSkillsMpHtmlBrowse 注释）。排序参数在 HTML 通路上无对应物：
