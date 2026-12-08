@@ -2450,7 +2450,7 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
       // 取不到才落回下面的 blocked 收尾。本地已攒的行优先——bItems 非空时不打这条
       //（既有口径「已取回的目录照样服务」不变）。带显式排序时排序语义与 HTML 通路
       // 不合，跳过救援，走既有收尾。
-      if (bItems.length === 0 && !sort) {
+      if (bItems.length === 0 && !sort && (typeof fetchHtml === "function" || fetchJson === getJsonEscalating)) {
         const rescued = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null, sort }).catch(() => null);
         if (rescued && rescued.items && rescued.items.length > 0) return rescued;
       }
@@ -2501,6 +2501,9 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
     // 带显式排序时不走这条（HTML 无排序语义）。
     const tryRescue = async () => {
       if (sort) return null;
+      // 只在生产传输（默认 getJsonEscalating）或显式注入 fetchHtml 时救援：
+      // 测试注入 fetchJson 桩时不打真网（否则去 facet 重发的既有契约被真数据顶掉）。
+      if (typeof fetchHtml !== "function" && fetchJson !== getJsonEscalating) return null;
       const r = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null, sort }).catch(() => null);
       return r && r.items && r.items.length > 0 ? r : null;
     };

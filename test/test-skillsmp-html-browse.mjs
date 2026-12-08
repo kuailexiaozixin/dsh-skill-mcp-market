@@ -98,7 +98,7 @@ console.log('H5/H6 分发与分页常量形状锁');
     htmlCall > blockedBranch && htmlCall < blockedReturn,
     'blocked=' + blockedBranch + ' html=' + htmlCall + ' ret=' + blockedReturn);
   check('H5 仅当本地无行且无显式排序才走 HTML（不悄悄换序、不抢本地行）',
-    /bItems\.length === 0 && !sort[\s\S]{0,80}searchSkillsMpHtmlBrowse/.test(es), 'no rescue guard');
+    /bItems\.length === 0 && !sort/.test(es) && /if \(sort\) return null/.test(es), 'no rescue guard');
   check('H6 上游页大小常量存在（SKILLSMP_HTML_PAGE_SIZE=100）',
     /SKILLSMP_HTML_PAGE_SIZE = 100/.test(es), 'missing constant');
   check('H6 越界页回干净空页（不穿透旧通路抛错）',
