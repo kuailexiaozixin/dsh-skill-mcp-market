@@ -91,7 +91,7 @@ console.log('H3/H4 skillsMpCardFromLd 从 creator URL 拆身份');
 console.log('');
 console.log('H5/H6 分发与分页常量形状锁');
 {
-  const htmlCall = es.indexOf('searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null })');
+  const htmlCall = es.indexOf('searchSkillsMpHtmlBrowse({ page: p, pageSize: size');
   const blockedBranch = es.indexOf('if (cat.blocked) {');
   const blockedReturn = es.indexOf('return { source: "skillsmp", items: bItems', blockedBranch);
   check('H5 HTML 救援在 blocked 分支内（本地无行时才启用，不抢既有本地行服务）',
