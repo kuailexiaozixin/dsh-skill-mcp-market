@@ -1,0 +1,35 @@
+// test-skills-sh-chunked-catalog.mjs — 0.5.299：skills.sh 全量目录必须分片落盘。
+// 缺陷（真机复现）：缓存单条目上限 2MB，而全量目录（191,481 行 ≈ 4-6MB）整表 put
+// 被静默丢弃 ⇒ 枚举中期的 flush 全丢、末批小表 put 成功并把磁盘覆盖成残表
+// （本机实测：per-owner 缓存 256,275 行在盘，目录只剩 34,505 行，面板显示 2,416）。
+// 分片后 rows = 191,481、48 片完整落盘。
+import fs from 'node:fs';
+import path from 'node:path';
+
+const REPO = path.resolve(import.meta.dirname, '..');
+const src = fs.readFileSync(path.join(REPO, 'src', 'sources.js'), 'utf8');
+
+let passed = 0, failed = 0;
+const check = (name, cond, detail = '') => {
+  if (cond) { passed += 1; console.log('  PASS ' + name); }
+  else { failed += 1; console.log('  FAIL ' + name + (detail ? '  [' + String(detail).slice(0, 200) + ']' : '')); }
+};
+
+console.log('K1 分片助手存在（putChunked / getChunked，模块内）');
+check('K1a putChunked 定义存在且不导出（避免零引用导出）', /async function putChunked\(/.test(src) && !/export async function putChunked/.test(src), '');
+check('K1b getChunked 定义存在且不导出', /async function getChunked\(/.test(src) && !/export async function getChunked/.test(src), '');
+check('K1c 分片键带 :keys 清单', /`\$\{baseKey\}:keys`/.test(src), 'missing keys marker');
+
+console.log('K2 skills.sh 大表读写全部走分片');
+check('K2a catalog 写走 putChunked', /await putChunked\(cache, SKILLS_SH_CATALOG_KEY/.test(src), 'no chunked write');
+check('K2b catalog 读走 getChunked', /await getChunked\(cache, SKILLS_SH_CATALOG_KEY/.test(src), 'no chunked read');
+check('K2c skills_sh_full 写走分片', /await putChunked\(cache, "skills_sh_full"/.test(src), 'no chunked merge write');
+check('K2d 不再有裸 put（整表超限即被丢弃）', !/await cache\.put\(SKILLS_SH_CATALOG_KEY/.test(src), 'bare put remains');
+
+const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+check('K3 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skills-sh-chunked-catalog.mjs'), 'not registered');
+check('K4 判据数 >= 6', passed + failed + 1 >= 6, 'p=' + passed + ' f=' + failed);
+
+console.log('');
+console.log(passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

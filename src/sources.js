@@ -65,6 +65,42 @@ async function fetchText(url, timeoutMs = 20000) {
 const CACHE_RETAIN_ENTRY_BYTES = 2 * 1024 * 1024;
 const CACHE_RETAIN_BYTES = 16 * 1024 * 1024;
 
+/**
+ * 0.5.299：大表分片读写（缓存单条目 2MB 上限会把整表 put 静默丢掉 —— 实测
+ * skills.sh 全量目录 25.6 万行 ≈ 5MB，此前「flush 后只剩末批」正是这个原因：
+ * 中间 flush 的 put 被丢，末批小表 put 成功并把磁盘覆盖成残表）。
+ * 按固定行数切片，另存一份 keys 清单；读时按序拼回。旧整表键作为兼容回落。
+ */
+const CHUNK_ROWS = 4000;
+async function putChunked(cache, baseKey, rows, ttlMs) {
+  if (!cache || !Array.isArray(rows) || !rows.length) return false;
+  const chunks = [];
+  for (let i = 0; i < rows.length; i += CHUNK_ROWS) chunks.push(rows.slice(i, i + CHUNK_ROWS));
+  const keys = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    const k = `${baseKey}:c${i}`;
+    await cache.put(k, chunks[i], typeof ttlMs === "number" ? ttlMs : undefined);
+    keys.push(k);
+  }
+  await cache.put(`${baseKey}:keys`, keys, typeof ttlMs === "number" ? ttlMs : undefined);
+  return true;
+}
+
+async function getChunked(cache, baseKey, ttlMs) {
+  if (!cache) return null;
+  const keys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  if (Array.isArray(keys) && keys.length) {
+    const out = [];
+    for (const k of keys) {
+      const part = await cache.get(k, ttlMs).catch(() => undefined);
+      if (Array.isArray(part)) out.push(...part);
+    }
+    if (out.length) return out;
+  }
+  const legacy = await cache.get(baseKey, ttlMs).catch(() => undefined);
+  return Array.isArray(legacy) && legacy.length ? legacy : null;
+}
+
 export function makeCache(dir, opts = {}) {
   const entryLimit = Number(opts.entryBytes) > 0 ? Number(opts.entryBytes) : CACHE_RETAIN_ENTRY_BYTES;
   const totalLimit = Number(opts.retainBytes) > 0 ? Number(opts.retainBytes) : CACHE_RETAIN_BYTES;
@@ -215,7 +251,7 @@ async function sweepOwnersConcurrent(owners, cache) {
         // 已收行去重合并进落盘目录键（读回既有 + 本批去重），再清空内存 out。
         // 全量不牺牲（行都进落盘），查询走 pageSlice 本地切片，不整载入内存。
         if (out.length >= SKILLS_SH_ENUM_FLUSH_ROWS && cache) {
-          const priorRows = (await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL)) || [];
+          const priorRows = (await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL)) || [];
           const mergedSet = new Set();
           const merged = [];
           for (const r of [...priorRows, ...out]) {
@@ -224,7 +260,7 @@ async function sweepOwnersConcurrent(owners, cache) {
             mergedSet.add(r.key);
             merged.push(r);
           }
-          await cache.put(SKILLS_SH_CATALOG_KEY, merged);
+          await putChunked(cache, SKILLS_SH_CATALOG_KEY, merged, SKILLS_SH_CATALOG_TTL);
           out.length = 0; // 清空内存驻留，仅保留已落盘
         }
       } catch { failed += 1; /* 单 owner 失败隔离，不影响其他 */ }
@@ -533,7 +569,7 @@ function skillsShCatalogExtras(cards, query, catalog, sort) {
 
 
 export async function skillsShCatalog(cache) {
-  const cached = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
+  const cached = cache ? await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
   if (Array.isArray(cached) && cached.length > 0) return cached;
 
   // 0.5.255 快速契约订正（chain255d 实测 test-paging 段挂死）：本函数是同步
@@ -565,7 +601,7 @@ export async function skillsShCatalog(cache) {
       out.push({ owner: `${hit[1]}/${hit[2]}`, slug: hit[3] });
     }
   }
-  if (out.length > 0 && cache) await cache.put(SKILLS_SH_CATALOG_KEY, out);
+  if (out.length > 0 && cache) await putChunked(cache, SKILLS_SH_CATALOG_KEY, out, SKILLS_SH_CATALOG_TTL);
 
   // ② Owners 目录（10,503 个 owner）——逐 owner 抓技能已归枚举泵（见上订正）：
   // 本函数不再内联 sweep，只落 sitemap 兜底目录；枚举泵在后台把 per-owner
@@ -574,7 +610,7 @@ export async function skillsShCatalog(cache) {
   // 目录 = sitemap 技能 ∪ owner 页技能（均已按 key 去重），后续再由 skillsShFullCatalog 接 v1。
   // 注意：owner 本身不是技能行，不得入目录（0.5.247 订正旧口径）。
   const merged = Array.isArray(out) ? out : [];
-  if (cache) await cache.put(SKILLS_SH_CATALOG_KEY, merged);
+  if (cache) await putChunked(cache, SKILLS_SH_CATALOG_KEY, merged, SKILLS_SH_CATALOG_TTL);
   return merged;
 }
 
@@ -613,7 +649,7 @@ export async function skillsShFullEnumCatalog(cache) {
   // 到目录键，故返回值只含「最后一批未 flush 的尾部行」；完整目录 = 落盘目录键
   // ∪ 尾部行。读回落盘目录并并集去重，避免把 flush 过的历史行丢弃。
   const ownerRows = await sweepOwnersConcurrent(owners, cache);
-  const flushedRows = (cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : null) || [];
+  const flushedRows = (cache ? await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : null) || [];
   const seen = new Set();
   const out = [];
   for (const row of flushedRows) {
@@ -628,7 +664,7 @@ export async function skillsShFullEnumCatalog(cache) {
     seen.add(row.key);
     out.push({ owner: row.owner, slug: row.slug });
   }
-  if (cache && out.length) await cache.put(SKILLS_SH_CATALOG_KEY, out);
+  if (cache && out.length) await putChunked(cache, SKILLS_SH_CATALOG_KEY, out, SKILLS_SH_CATALOG_TTL);
   return out;
   })();
   try {
@@ -645,9 +681,9 @@ export async function skillsShFullEnumCatalog(cache) {
  */
 export async function skillsShFullCatalogLocal(cache) {
   if (!cache) return null;
-  const merged = await cache.get("skills_sh_full", SKILLS_SH_CATALOG_TTL);
+  const merged = await getChunked(cache, "skills_sh_full", SKILLS_SH_CATALOG_TTL);
   if (Array.isArray(merged) && merged.length > 0) return merged;
-  const sm = await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL);
+  const sm = await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL);
   if (Array.isArray(sm) && sm.length > 0) return sm;
   return null;
 }
@@ -738,7 +774,7 @@ const CATALOG_WAIT_MS = 12000;
 
 async function loadSkillsShCatalog(cache) {
   // 0.5.236：先查合并缓存键（sitemap ∪ v1），再查 sitemap 单键，最后走取全（v1 在场时自动扩窗）。
-  const merged = cache ? await cache.get("skills_sh_full", SKILLS_SH_CATALOG_TTL) : undefined;
+  const merged = cache ? await getChunked(cache, "skills_sh_full", SKILLS_SH_CATALOG_TTL) : undefined;
   if (Array.isArray(merged) && merged.length > 0) return merged;
   const fetching = skillsShFullCatalog(cache);
   let timer;
@@ -748,7 +784,7 @@ async function loadSkillsShCatalog(cache) {
   try {
     const winner = await Promise.race([fetching.catch(() => null), timeout]);
     if (Array.isArray(winner) && winner.length > 0) {
-      if (cache) await cache.put("skills_sh_full", winner);
+      if (cache) await putChunked(cache, "skills_sh_full", winner, SKILLS_SH_CATALOG_TTL);
       return winner;
     }
   } finally {
@@ -876,7 +912,7 @@ async function searchSkillsSh({ query = "", page = 1, pageSize = 24, cache, sort
   let catalogExtra = [];
   let catalogLoading = false;
   if (hitCap) {
-    const ready = cache ? await cache.get(SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
+    const ready = cache ? await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
     if (Array.isArray(ready) && ready.length > 0) {
       catalogExtra = skillsShCatalogExtras(cards, q, ready, sort);
       // 逐 repo 补取：窗口内每个 owner/repo 再取一轮，把该 repo 全部命中接上
