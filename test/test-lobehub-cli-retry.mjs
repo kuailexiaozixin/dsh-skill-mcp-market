@@ -155,7 +155,8 @@ else {
     const waited = Date.now() - t0;
     const n = callCount();
     releaseShim();
-    check('L1 一次瞬时失败不再报废整屏（夹具回 40 行全交付）', g.ok && g.v.items.length === 40, g.ok ? g.v.items.length : g.err.slice(0, 160));
+    // 0.5.291：浏览改大页取数 + 本地切片，交付量 = 请求 pageSize（24），不再是夹具回多少给多少。
+    check('L1 一次瞬时失败不再报废整屏（夹具回 40 行、按 pageSize 切 24 交付）', g.ok && g.v.items.length === 24, g.ok ? g.v.items.length : g.err.slice(0, 160));
     check('L1 确实重打了上游（调用数 >=2）', n >= 2, n);
     check('L1 两次调用之间确有退避间隔（不是零间隔猛打）', waited >= 300, waited + 'ms');
     check('L1 total 仍如实（上游 totalCount 未被重试搅坏）', g.ok && g.v.total === 722, g.ok ? g.v.total : '-');

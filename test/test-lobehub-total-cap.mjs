@@ -145,6 +145,15 @@ console.log('C9/C10/C11 totalCapped 必须经过全部三跳才到出货面');
 
 console.log('');
 const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
+// 0.5.291：技能浏览改大页（100）取数 + 本地切片，可达窗口 5×100=500 条（原 5×24=120）。
+{
+  const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
+  check('D1 浏览大页常量存在（FETCH_SIZE=100 / MAX_PAGES=5）',
+    /LOBEHUB_BROWSE_FETCH_SIZE = 100/.test(es) && /LOBEHUB_BROWSE_MAX_PAGES = 5/.test(es), 'missing constants');
+  check('D2 无关键词时委托大页切片通路', /if \(!String\(query \|\| ""\)\.trim\(\)\) \{\s*\n\s*return searchLobeHubSkillsBrowse/.test(es), 'no browse dispatch');
+  check('D3 大页缓存键带 sortArg（防跨排序污染，test-full-sort 同口径）',
+    /lobehub_browse_up:\$\{cat \|\| "all"\}:\$\{sortArg \|\| "default"\}/.test(es), 'key missing sort segment');
+}
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);
 console.log('');

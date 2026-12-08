@@ -1528,6 +1528,97 @@ export function lobehubSkillLocalSortApplies(sort) {
   return typeof LOBEHUB_SKILL_SORT_GETTERS[key] === "function";
 }
 
+// 0.5.291：LobeHub 浏览（无关键词）大页取数 + 本地切片。
+// 上游浏览只服务前 5 页（与页大小无关，见 searchLobeHubMarket 的 BROWSE_REACHABLE_PAGES
+// 取证）。按面板页大小 24 取数时只能翻 5 页（120 条）；改按上游最大页大小 100 取数、
+// 缓存逐页、本地切片，同一可达窗口能取到 500 条（5 页 × 100），仍是真浏览序、不借道搜索。
+// 带关键词搜索路径不受影响（仍走原单页取数）。
+const LOBEHUB_BROWSE_FETCH_SIZE = 100;
+const LOBEHUB_BROWSE_MAX_PAGES = 5;
+
+async function lobehubBrowseFetchPage(cat, sortArg, upPage, cache) {
+  const ck = `lobehub_browse_up:${cat || "all"}:${sortArg || "default"}:${upPage}`;
+  if (cache) {
+    const hit = await cache.get(ck, 30 * 60 * 1000).catch(() => undefined);
+    if (hit && Array.isArray(hit.items)) return hit;
+  }
+  const { npxRun } = await import("./cli-install.js");
+  const args = ["skills", "search"];
+  if (cat) args.push("--category", cat);
+  if (sortArg) args.push("--sort", sortArg, "--order", "desc");
+  args.push("--page", String(upPage), "--page-size", String(LOBEHUB_BROWSE_FETCH_SIZE), "--output", "json");
+  let stdout = "";
+  let lastError = null;
+  for (let attempt = 1; attempt <= LOBEHUB_ATTEMPTS; attempt += 1) {
+    try {
+      stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      const text = String((error && error.message) || error);
+      if (/too many arguments|unknown option|nonexistent flag|Bad Request|no credentials found/i.test(text)) break;
+      if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
+    }
+  }
+  if (lastError) throw lastError;
+  const parsed = JSON.parse(stdout);
+  const page = {
+    items: Array.isArray(parsed.items) ? parsed.items : [],
+    totalCount: Number(parsed.totalCount) || 0,
+    totalPages: Number(parsed.totalPages) || 0,
+  };
+  if (cache) await cache.put(ck, page).catch(() => {});
+  return page;
+}
+
+async function searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache }) {
+  const start = (p - 1) * size;
+  const end = start + size;
+  const firstUp = Math.floor(start / LOBEHUB_BROWSE_FETCH_SIZE) + 1;
+  const lastUp = Math.max(firstUp, Math.floor((end - 1) / LOBEHUB_BROWSE_FETCH_SIZE) + 1);
+  const windowItems = [];
+  let total = 0;
+  for (let up = firstUp; up <= lastUp; up += 1) {
+    const page = await lobehubBrowseFetchPage(cat, sortArg, up, cache);
+    total = page.totalCount || total;
+    windowItems.push(...page.items);
+  }
+  const offset = start - (firstUp - 1) * LOBEHUB_BROWSE_FETCH_SIZE;
+  const pageItems = windowItems.slice(offset, offset + size);
+  const reachable = total > 0 ? Math.min(total, LOBEHUB_BROWSE_MAX_PAGES * LOBEHUB_BROWSE_FETCH_SIZE) : 0;
+  const hasMore = pageItems.length >= size && end < reachable;
+  const sortMode = lobehubSkillLocalSortApplies(sortArg);
+  if (sortMode) sortRawRows(pageItems, sortArg, LOBEHUB_SKILL_SORT_GETTERS);
+  const items = pageItems.map((raw) => ({
+    id: `lobehub:${raw.identifier || ""}`,
+    slug: raw.name || raw.identifier || "",
+    name: raw.name || raw.identifier || "",
+    description: raw.description || "",
+    source: "lobehub",
+    sourceLabel: "LobeHub 技能市场",
+    owner: raw.author || "",
+    homepage: raw.homepage || "",
+    upstreamUrl: "",
+    reference: raw.identifier || "",
+    category: raw.category || "",
+    tags: [],
+    installCount: Number(raw.installCount || 0),
+    installs: Number(raw.installCount || 0),
+    rating: Number(raw.ratingAverage || 0),
+    installable: Boolean(raw.identifier),
+    note: "通过官方 CLI 安装 LobeHub 技能",
+  }));
+  return {
+    source: "lobehub",
+    items,
+    total: total > 0 ? total : undefined,
+    serverFacet: cat !== "",
+    totalPages: reachable > 0 ? Math.max(1, Math.ceil(reachable / size)) : undefined,
+    hasMore,
+  };
+}
+
 export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "" }) {
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Number(pageSize) || 24);
@@ -1546,6 +1637,12 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   const fetchSize = size;
   // category 进 cacheKey：面板换分类时必须重新打上游，拿上一个分类的缓存页答它属于假数据。
   const cat = String(category || "").trim();
+  // 0.5.291：无关键词浏览走大页切片通路（上游每页 100 条取尽前 5 页 = 500 条，
+  // 本地切面板页）。带关键词搜索仍走下面原单页通路。这条在结果缓存探针之前，
+  // 旧面板页缓存（120 条窗口口径）就此绕开、任其过期。
+  if (!String(query || "").trim()) {
+    return searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache });
+  }
   const cacheKey = `lobehub_skills_search:${query.trim()}:${sortKey}:${cat}:${fetchPage}:${fetchSize}`;
   const cached = cache ? await cache.get(cacheKey, 30 * 60 * 1000) : undefined;
   if (cached) return { source: "lobehub", ...cached };
