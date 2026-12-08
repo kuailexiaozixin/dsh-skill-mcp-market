@@ -33,7 +33,7 @@ import { categoryChipPolicy } from "./src/category-capability.js";
 import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhubCategoryVocabulary, clawhubCategoryVocabulary,
   trusttoolsCategoryVocabulary, readLobeHubSkillCategoryVocabulary, lobeHubSkillCategoryVocabulary, modelscopeCategoryVocabulary } from "./src/extra-sources.js";
 import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
-import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobehubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
+import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
 import { inspectSessionLog, repairSessionLog } from "./src/session-repair.js";
