@@ -9,6 +9,7 @@
 // Every source here answers a real `page`: either the upstream pages, or a whole catalogue
 // is fetched once and sliced locally. That is what makes「加载更多」actually extend the list.
 import { getJsonEscalating, postJsonEscalating, pythonText } from "./http.js";
+import { putChunked, getChunked } from "./sources.js";
 import { execFile } from "node:child_process";
 import { safeTempDir, childEnv } from "./home.js";
 const isWinCli = process.platform === "win32";
@@ -1580,7 +1581,7 @@ export async function pumpLobehubSkillsCatalog(cache) {
     } catch { /* 词表取不到本轮跳过，下次再试 */ }
     if (!slugs.length) return [];
     const byId = new Map();
-    const prior = await cache.get(LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(prior)) {
       for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
     }
@@ -1598,13 +1599,13 @@ export async function pumpLobehubSkillsCatalog(cache) {
         sinceSave += 1;
         if (sinceSave >= 16) {
           sinceSave = 0;
-          await cache.put(LOBEHUB_SKILLS_CATALOG_KEY, [...byId.values()]).catch(() => {});
+          await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, [...byId.values()], LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, worker));
     const all = [...byId.values()];
-    if (all.length) await cache.put(LOBEHUB_SKILLS_CATALOG_KEY, all).catch(() => {});
+    if (all.length) await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, all, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
     return all;
   })();
   try {
@@ -1617,7 +1618,83 @@ export async function pumpLobehubSkillsCatalog(cache) {
 export function startLobehubSkillsPump(cache) {
   if (!cache || __lobehubSkillsPumpFlight) return { armed: Boolean(__lobehubSkillsPumpFlight) };
   void pumpLobehubSkillsCatalog(cache).catch(() => {});
+  // 0.5.300：分类窗口只有 500/类（分类和 33.4 万），前缀枚举是第二覆盖层——
+  // 搜索路径每查询可深翻 500 条，按 2 字母前缀 676 个扫一遍即可覆盖全库。
+  void pumpLobehubSkillPrefixes(cache).catch(() => {});
   return { armed: true };
+}
+
+const LOBEHUB_PREFIX_TTL = 7 * 24 * 3600 * 1000;
+const LOBEHUB_PREFIX_PROGRESS = "lobehub_skill_prefix_progress";
+let __lobehubPrefixFlight = null;
+
+/** 上游技能搜索取一页（泵专用：绕开本地目录分支，直调 CLI）。 */
+async function lobehubSkillSearchPage(q, page, size, cache) {
+  const key = `lobehub_skill_q:${q}:${page}`;
+  if (cache) {
+    const hit = await cache.get(key, LOBEHUB_PREFIX_TTL).catch(() => undefined);
+    if (hit && Array.isArray(hit.items)) return hit;
+  }
+  const { npxRun } = await import("./cli-install.js");
+  const args = ["skills", "search", "--q", q, "--page", String(page), "--page-size", String(size), "--output", "json"];
+  let lastError = null;
+  for (let attempt = 1; attempt <= LOBEHUB_ATTEMPTS; attempt += 1) {
+    try {
+      const stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+      const parsed = JSON.parse(stdout);
+      const page = {
+        items: Array.isArray(parsed.items) ? parsed.items : [],
+        totalCount: Number(parsed.totalCount) || 0,
+      };
+      if (cache) await cache.put(key, page).catch(() => {});
+      return page;
+    } catch (error) {
+      lastError = error;
+      const text = String((error && error.message) || error);
+      if (/too many arguments|unknown option|nonexistent flag|Bad Request|no credentials found/i.test(text)) break;
+      if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
+    }
+  }
+  throw lastError;
+}
+
+/** 676 个 2 字母前缀逐词取尽（每词 5 页 × 100 = 500 条上限），去重并入分类目录。 */
+export async function pumpLobehubSkillPrefixes(cache) {
+  if (!cache) return 0;
+  if (__lobehubPrefixFlight) return __lobehubPrefixFlight;
+  __lobehubPrefixFlight = (async () => {
+    const progress = (await cache.get(LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
+    const byId = new Map();
+    const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const prefixes = [];
+    for (const a of letters) for (const b of letters) prefixes.push(a + b);
+    let i = Math.max(0, Number(progress.next) || 0);
+    const before = byId.size;
+    for (; i < prefixes.length; i += 1) {
+      const q = prefixes[i];
+      for (let page = 1; page <= 5; page += 1) {
+        const pg = await lobehubSkillSearchPage(q, page, 100, cache).catch(() => null);
+        if (!pg || !pg.items.length) break;
+        for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+        if (pg.items.length < 100) break;
+      }
+      if (i % 25 === 24) {
+        await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, [...byId.values()], LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next: i + 1 }).catch(() => {});
+      }
+    }
+    const all = [...byId.values()];
+    if (all.length) await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, all, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+    await cache.put(LOBEHUB_PREFIX_PROGRESS, { next: prefixes.length }).catch(() => {});
+    return all.length - before;
+  })();
+  try {
+    return await __lobehubPrefixFlight;
+  } finally {
+    __lobehubPrefixFlight = null;
+  }
 }
 
 async function lobehubBrowseFetchPage(cat, sortArg, upPage, cache) {
@@ -1716,7 +1793,7 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   const qNeedle = String(query || "").trim().toLowerCase();
   const catLower = String(category || "").trim().toLowerCase();
   if (cache && !sort) {
-    const catalog = await cache.get(LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    const catalog = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(catalog) && catalog.length > 500) {
       const needle = qNeedle;
       const scoped = catalog.filter((raw) => {
@@ -1741,7 +1818,7 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
     // 0.5.295：默认浏览（无分类/无显式排序）优先读分类拼装目录（攒够后覆盖面远超单窗口）；
     // 目录为空/不足时回落单窗口取数（searchLobeHubSkillsBrowse）。显式排序/分类不走这里。
     if (!cat && !sortArg && cache) {
-      const catalog = await cache.get(LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+      const catalog = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
       if (Array.isArray(catalog) && catalog.length > 500) {
         const start = (p - 1) * size;
         return {

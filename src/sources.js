@@ -72,7 +72,7 @@ const CACHE_RETAIN_BYTES = 16 * 1024 * 1024;
  * 按固定行数切片，另存一份 keys 清单；读时按序拼回。旧整表键作为兼容回落。
  */
 const CHUNK_ROWS = 4000;
-async function putChunked(cache, baseKey, rows, ttlMs) {
+export async function putChunked(cache, baseKey, rows, ttlMs) {
   if (!cache || !Array.isArray(rows) || !rows.length) return false;
   const chunks = [];
   for (let i = 0; i < rows.length; i += CHUNK_ROWS) chunks.push(rows.slice(i, i + CHUNK_ROWS));
@@ -86,7 +86,7 @@ async function putChunked(cache, baseKey, rows, ttlMs) {
   return true;
 }
 
-async function getChunked(cache, baseKey, ttlMs) {
+export async function getChunked(cache, baseKey, ttlMs) {
   if (!cache) return null;
   const keys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
   if (Array.isArray(keys) && keys.length) {
