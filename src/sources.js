@@ -1594,7 +1594,10 @@ const classifyFailure = (errorText) => {
   if (/对匿名|已关闭|API key|API密钥|配额|重置时刻/.test(msg)) {
     return msg.length > FAILURE_LINE_CAP ? msg.slice(0, FAILURE_LINE_CAP - 1) + "…" : msg;
   }
-  const http = msg.match(/HTTP\s+(\d{3})/i);
+  // 0.5.286：CPython urllib 的 403 长这样：`urllib.error.HTTPError: HTTP Error 403: Forbidden`
+  // ——「HTTP」与状态码之间隔着一个 Error，旧 /HTTP\s+(\d{3})/ 匹配不上，于是落进下面
+  // 「取数脚本异常」把真因咽掉。容忍 HTTPError / HTTP Error 两种上游措辞。
+  const http = msg.match(/(?:HTTPError|HTTP)\s*:?\s*(?:Error\s+)?(\d{3})\b/i);
   if (http) return "上游返回 HTTP " + http[1] + "（该来源拒绝或找不到这次请求）";
   if (/取数脚本|Traceback|urlopen|urllib/.test(msg)) return "该来源的取数脚本异常，未取到数据";
   // 0.5.225：AbortSignal 到点的原文（真机 sk178 漏进面板那句裸英文）既不含「响应超时」

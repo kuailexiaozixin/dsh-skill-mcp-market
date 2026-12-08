@@ -1,3 +1,38 @@
+## 0.5.286 — skillsmp 浏览态「取数脚本异常」误报：403 被两层截断吞掉（2026-12-08）
+
+**症状**（用户截图 + 本机复跑）：SKILL 面板切到 skillsmp（无关键词）显示
+「skillsmp：该来源的取数脚本异常，未取到数据」，列表为空。真因其实是
+**skillsmp.com 的旧浏览端点 `/api/skills` 对匿名客户端整体 403（Cloudflare）**。
+
+**根因（两层截断 + 一条正则不匹配，合计三处）**：
+
+1. `src/http.js` 的 `pythonText` 用 `String(stderr).slice(0, 200)` 截 traceback。
+   CPython 把异常放在**最后一行**（`urllib.error.HTTPError: HTTP Error 403: Forbidden`），
+   前 200 字只含半截文件路径 ⇒ 403 字样被整行切掉。
+2. `src/http.js` 的 `getJsonEscalating` 再 `error.message.slice(0, 120)` 截一次
+   （errors.push），末行再次被切。
+3. `src/sources.js:1597` 的 HTTP 正则 `/HTTP\s+(\d{3})/` 匹配不到
+   「HTTP **Error** 403」这种措辞，就算前两处修好也仍会落进
+   「取数脚本异常」分支。
+
+**修法**：`http.js` 新增 `summarizeCliError()`（留现场前段 + 保异常末行，长度封顶），
+两处截断都换成它；`sources.js` 正则放宽为
+`/(?:HTTPError|HTTP)\s*:?\s*(?:Error\s+)?(\d{3})\b/`。
+现在 403 会走两条诚实归因之一：内层游标链捕获 →「skillsmp 对匿名浏览已关闭
+（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索」；
+若错穿到聚合层 →「上游返回 HTTP 403（该来源拒绝或找不到这次请求）」。
+
+**改动文件**：`src/http.js`、`src/sources.js`、`package.json`、新套件
+`test/test-skillsmp-stderr-403.mjs`（S0–S14：函数体真跑 + 两层形状锁 + 聚合层
+端到端注入）。
+
+**验证**：test-skillsmp-stderr-403 18/0；15 套件聚合门全绿（skillsmp 家族 5 套、
+latency-recovery / fanout / harvest / panel-harvest / lobehub-total-cap / dead-exports …）；
+真机复跑 `searchSkills({source:"skillsmp"})` 的 sourceErrors 已从
+「取数脚本异常」变为「上游返回 HTTP 403（该来源拒绝或找不到这次请求）」。
+
+---
+
 ## 0.5.285 — `totalCapped` 三跳全链路补完：中间装配层 `loadLobeHubCatalog`（2026-12-08）
 
 **症状**（live 复跑确认，非静态推断）：0.5.284 在工具面/RPC 面补了

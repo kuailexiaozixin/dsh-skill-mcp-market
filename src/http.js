@@ -159,6 +159,31 @@ function findPython() {
   return pythonPromise;
 }
 
+/**
+ * 0.5.286：把「多行错误输出」压成「留现场 + 保异常末行」的一句话。
+ *
+ * 旧写法 `String(stderr).slice(0, 200)`（pythonText）与 `error.message.slice(0, 120)`
+ * （getJsonEscalating 的 errors.push）截的都是**前**若干字，而 CPython traceback 把异常
+ * 类型与信息放在**最后一行**（`urllib.error.HTTPError: HTTP Error 403: Forbidden` 在多帧
+ * 栈信息之后）。两处一截就把这行整掉，只留半截文件路径 —— 上层
+ * src/extra-sources.js 靠 `/HTTP Error 403/` 判「skillsmp 对匿名浏览已关闭」的分支
+ * 永不命中，用户看到的是「取数脚本异常」而不是「上游 403」。
+ * 真机复现（2026-12-08）：skillsmp 浏览态 items=[] + sourceErrors「取数脚本异常」。
+ *
+ * 形状：前 headChars 字上下文 + ` | ` + 末行全量（总长仍封顶，不会把长栈灌进错误串）。
+ * 单行输入原样返回（截到 maxChars），空输入给兜底文案。
+ */
+function summarizeCliError(raw, { headChars = 120, maxChars = 400 } = {}) {
+  const text = String(raw || "").replace(/\r\n/g, "\n").trim();
+  if (!text) return "(无错误输出)";
+  const lines = text.split("\n").filter((line) => line.trim());
+  if (lines.length <= 1) return text.slice(0, maxChars);
+  const head = text.slice(0, headChars).replace(/\s+$/, "");
+  const tail = lines[lines.length - 1].trim();
+  if (head.includes(tail)) return text.slice(0, maxChars);
+  return `${head} | ${tail}`.slice(0, maxChars);
+}
+
 export async function pythonText(url, { headers = {}, timeoutMs = 20000 } = {}) {
   const python = await findPython();
   if (!python) throw new Error("没有可用的 Python 解释器，无法通过该传输取数");
@@ -173,7 +198,7 @@ export async function pythonText(url, { headers = {}, timeoutMs = 20000 } = {}) 
         env: { ...process.env, ...childEnv({ PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }) },
       },
       (error, stdout, stderr) => {
-        if (error) reject(new Error(`python 取数失败：${String(stderr || error.message).slice(0, 200)}`));
+        if (error) reject(new Error(`python 取数失败：${summarizeCliError(stderr || error.message)}`));
         else resolve(String(stdout));
       },
     );
@@ -236,7 +261,8 @@ export async function getJsonEscalating(url, { headers = {}, timeoutMs = 20000 }
       // eslint-disable-next-line no-await-in-loop
       return await attempt();
     } catch (error) {
-      errors.push(String((error && error.message) || error).slice(0, 120));
+      // 0.5.286：不裸截前 120 字 —— 那会把异常末行整掉（详见 summarizeCliError 注释）。
+      errors.push(summarizeCliError((error && error.message) || error, { headChars: 90, maxChars: 300 }));
     }
   }
   throw new Error(errors[0] || "所有传输方式都失败");
@@ -317,7 +343,8 @@ export async function postJsonEscalating(url, body, { headers = {}, timeoutMs = 
       // eslint-disable-next-line no-await-in-loop
       return await attempt();
     } catch (error) {
-      errors.push(String((error && error.message) || error).slice(0, 120));
+      // 0.5.286：不裸截前 120 字 —— 那会把异常末行整掉（详见 summarizeCliError 注释）。
+      errors.push(summarizeCliError((error && error.message) || error, { headChars: 90, maxChars: 300 }));
     }
   }
   throw new Error(errors[0] || "所有传输方式都失败");
