@@ -241,6 +241,34 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   const size = Math.max(1, Math.min(40, Number(pageSize) || 24));
   const pageNumber = Math.max(1, Number(page) || 1);
   const hasQuery = Boolean(String(query).trim());
+  // 0.5.297：检索/分类筛选读拼装目录（「检索/筛选须返回所有结果」）——目录攒够时在整份
+  // 已取回目录上本地筛并按页切片，命中数不被上游 500/查询、5 页浏览封顶截断；显式排序
+  // 与目录不足时回落上游路径。
+  if (cache && !sort) {
+    const catalog = await cache.get(LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    if (Array.isArray(catalog) && catalog.length > 500) {
+      const q = String(query || "").trim().toLowerCase();
+      const catLower = String(category || "").trim().toLowerCase();
+      const scoped = catalog.filter((raw) => {
+        if (catLower && String(raw.category || "").toLowerCase() !== catLower) return false;
+        if (!q) return true;
+        const hay = `${raw.identifier || ""} ${raw.name || ""} ${raw.description || ""} ${raw.author || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+      const start = (pageNumber - 1) * size;
+      return {
+        source: "lobehub",
+        sourceLabel: "LobeHub",
+        items: scoped.slice(start, start + size).map(mapItem),
+        total: scoped.length,
+        totalPages: Math.max(1, Math.ceil(scoped.length / size)),
+        hasMore: start + size < scoped.length,
+        windowed: true,
+        categories: [],
+        hint: "LobeHub 目录正在后台累积（本视图 " + scoped.length.toLocaleString() + " 条命中，目录共 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+      };
+    }
+  }
   const key = `lobehub_market:${String(query).toLowerCase()}:${category}:${sort}:${pageNumber}:${size}`;
   // 结果缓存只服务搜索态；浏览态走下方大页切片通路（逐上游页缓存），
   // 不读这里的旧面板页结果（口径已变，0.5.294）。

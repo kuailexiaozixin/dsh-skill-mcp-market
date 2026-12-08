@@ -1709,6 +1709,34 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
   // 0.5.291：无关键词浏览走大页切片通路（上游每页 100 条取尽前 5 页 = 500 条，
   // 本地切面板页）。带关键词搜索仍走下面原单页通路。这条在结果缓存探针之前，
   // 旧面板页缓存（120 条窗口口径）就此绕开、任其过期。
+  // 0.5.297：检索与分类筛选同样读拼装目录（「检索/筛选须返回所有结果」，不设上游上限）。
+  // 目录攒够时，查询与分类都在**整份已取回目录**上本地筛，并按页切片——命中数不再被
+  // 上游 500/查询、500/分类的封顶截断；目录仍由后台泵持续增长，命中数随之增长。
+  // 目录不足/不存在时回落原上游路径（显式排序不在这里干预，交给上游全盘排序）。
+  const qNeedle = String(query || "").trim().toLowerCase();
+  const catLower = String(category || "").trim().toLowerCase();
+  if (cache && !sort) {
+    const catalog = await cache.get(LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    if (Array.isArray(catalog) && catalog.length > 500) {
+      const needle = qNeedle;
+      const scoped = catalog.filter((raw) => {
+        if (catLower && String(raw.category || "").toLowerCase() !== catLower) return false;
+        if (!needle) return true;
+        const hay = `${raw.identifier || ""} ${raw.name || ""} ${raw.description || ""} ${raw.author || ""}`.toLowerCase();
+        return hay.includes(needle);
+      });
+      const start = (Math.max(1, Number(page) || 1) - 1) * size;
+      return {
+        source: "lobehub",
+        items: scoped.slice(start, start + size).map(mapLobehubSkillCard),
+        total: scoped.length,
+        totalPages: Math.max(1, Math.ceil(scoped.length / size)),
+        hasMore: start + size < scoped.length,
+        serverFacet: catLower !== "",
+        hint: "LobeHub 目录正在后台累积（本视图 " + scoped.length.toLocaleString() + " 条命中，目录共 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+      };
+    }
+  }
   if (!String(query || "").trim()) {
     // 0.5.295：默认浏览（无分类/无显式排序）优先读分类拼装目录（攒够后覆盖面远超单窗口）；
     // 目录为空/不足时回落单窗口取数（searchLobeHubSkillsBrowse）。显式排序/分类不走这里。
