@@ -1,3 +1,20 @@
+## 0.5.296 — LobeHub MCP 目录拼装泵：默认浏览从单窗口 200 扩到分类并集（实测 4,196 条）（2026-12-09）
+
+**换方案续作**（`src/lobehub-market.js`）：MCP 侧同样受「浏览只服务前 5 页、官网 402」封顶。新增
+`pumpLobehubMcpCatalog` / `startLobehubMcpPump`——按 MCP 分类词表端点
+（`/api/v1/plugins/categories`，81 行、76 个有效 slug、条数和 138,830 ≈ 全量）逐分类取齐
+（每类至多 5 页 × 40 条）、按 identifier 去重增量落盘（7 天 TTL、单例守卫）。
+`searchLobeHubMarket` 默认浏览（无 `--q`、无分类、无排序）攒够（>500）后读本地目录切片；
+搜索与显式分类/排序路径不变。`index.js` 把泵挂进启动链（`startLobehubMcpPump`）。
+
+**实测**：泵一轮 187s 产出 **4,196 条**去重目录（单窗口 200 条的 20 倍；大类被 5 页窗口截断，
+是分类拼装而非全量，长尾类贡献大部分唯一条目）。默认浏览读拼装集并提示后台累积。
+
+**改动**：`src/lobehub-market.js`、`index.js`（启动链挂泵）、`test/test-lobehub-total-cap.mjs`
+（D6 形状锁）、`package.json`（0.5.296）。
+
+---
+
 ## 0.5.295 — LobeHub 技能目录拼装泵：默认浏览从单窗口 500 扩到分类并集（实测 16,611 条）（2026-12-09）
 
 **换方案**（上游浏览只服务前 5 页、官网 402 付费墙）：`src/extra-sources.js` 新增

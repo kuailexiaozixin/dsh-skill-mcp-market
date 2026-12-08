@@ -147,6 +147,95 @@ function mapItem(raw) {
  * Search the LobeHub marketplace. Registered credentials are reused; a first run without any
  * registers this plugin automatically so the tab is never dead on arrival.
  */
+// 0.5.296：MCP 目录拼装泵（与技能侧同法：换方案取全）。上游浏览只服务前 5 页，
+// 而分类词表端点给出全部规范分类（81 行、76 个有效 slug、条数和 138,830 ≈ 全量）。
+// 逐分类取齐（每类至多 5 页 × 40 条）按 identifier 去重增量落盘；默认浏览读拼装集。
+const LOBEHUB_MCP_CATALOG_KEY = "lobehub_mcp_catalog";
+const LOBEHUB_MCP_CATALOG_TTL = 7 * 24 * 3600 * 1000;
+const LOBEHUB_MCP_CATEGORIES_URL = "https://market.lobehub.com/api/v1/plugins/categories";
+let __lobehubMcpPumpFlight = null;
+
+async function fetchLobehubMcpPage(catSlug, page, size, run, cache) {
+  const key = `lobehub_mcp_up:${catSlug || "all"}:${page}`;
+  if (cache) {
+    const hit = await cache.get(key, 10 * 60 * 1000).catch(() => undefined);
+    if (hit && Array.isArray(hit.items)) return hit;
+  }
+  const args = ["mcp", "search", "--output", "json", "--page", String(page), "--page-size", String(size)];
+  if (catSlug) args.push("--category", catSlug);
+  let lastError;
+  for (let tries = 0; tries < 3; tries += 1) {
+    try {
+      const text = await run(args, 120000);
+      const parsed = parseJsonOutput(text);
+      const page = {
+        items: Array.isArray(parsed.items) ? parsed.items : [],
+        totalCount: Number(parsed.totalCount) || 0,
+      };
+      if (cache) await cache.put(key, page).catch(() => {});
+      return page;
+    } catch (err) {
+      lastError = err;
+      if (!/fetch failed|ETIMEDOUT|ECONNRESET|socket hang up/i.test(String(err.message || err))) break;
+      await new Promise((r) => setTimeout(r, 400 * (tries + 1)));
+    }
+  }
+  throw lastError;
+}
+
+export async function pumpLobehubMcpCatalog(cache, run = runCli) {
+  if (!cache) return [];
+  if (__lobehubMcpPumpFlight) return __lobehubMcpPumpFlight;
+  __lobehubMcpPumpFlight = (async () => {
+    let slugs = [];
+    try {
+      const payload = await getJson(LOBEHUB_MCP_CATEGORIES_URL);
+      const rows = Array.isArray(payload) ? payload : (payload.categories || []);
+      slugs = rows.map((r) => String((r && (r.category || r.slug)) || "").trim())
+        .filter((s) => /^[a-z0-9-]+$/.test(s));
+    } catch { /* 词表取不到本轮跳过 */ }
+    if (!slugs.length) return [];
+    const byId = new Map();
+    const prior = await cache.get(LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const SIZE = 40;
+    const MAX_PAGES = 5;
+    let idx = 0;
+    let sinceSave = 0;
+    const worker = async () => {
+      while (idx < slugs.length) {
+        const catSlug = slugs[idx++];
+        for (let page = 1; page <= MAX_PAGES; page += 1) {
+          const pg = await fetchLobehubMcpPage(catSlug, page, SIZE, run, cache).catch(() => null);
+          if (!pg || !pg.items.length) break;
+          for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+          if (pg.items.length < SIZE) break;
+        }
+        sinceSave += 1;
+        if (sinceSave >= 16) {
+          sinceSave = 0;
+          await cache.put(LOBEHUB_MCP_CATALOG_KEY, [...byId.values()]).catch(() => {});
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, worker));
+    const all = [...byId.values()];
+    if (all.length) await cache.put(LOBEHUB_MCP_CATALOG_KEY, all).catch(() => {});
+    return all;
+  })();
+  try {
+    return await __lobehubMcpPumpFlight;
+  } finally {
+    __lobehubMcpPumpFlight = null;
+  }
+}
+
+export function startLobehubMcpPump(cache, run = runCli) {
+  if (!cache || __lobehubMcpPumpFlight) return { armed: Boolean(__lobehubMcpPumpFlight) };
+  void pumpLobehubMcpCatalog(cache, run).catch(() => {});
+  return { armed: true };
+}
+
 export async function searchLobeHubMarket({ query = "", pageSize = 24, category = "", sort = "", page = 1, cache, run = runCli } = {}) {
   // The API rejects `--page-size 60` with "Bad Request"; 40 answers reliably.
   const size = Math.max(1, Math.min(40, Number(pageSize) || 24));
@@ -207,6 +296,24 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   // 0.5.294：浏览（无 --q）改大页取数切片。MCP 浏览端上限页大小 40（60 被拒），
   // 上游只服务前 5 页 ⇒ 可达窗口 5×40=200 条。按上游页取数、逐页缓存、跨页拼接
   // 本地切片到面板页大小，窗口内真浏览序；搜索路径不受影响。
+  // 0.5.296：默认浏览（无 --q）优先读分类拼装目录（攒够后覆盖面远大于单窗口）。
+  if (!hasQuery && cache && !category && !sort) {
+    const catalog = await cache.get(LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    if (Array.isArray(catalog) && catalog.length > 500) {
+      const start = (pageNumber - 1) * size;
+      return {
+        source: "lobehub",
+        sourceLabel: "LobeHub",
+        items: catalog.slice(start, start + size).map(mapItem),
+        total: catalog.length,
+        totalPages: Math.max(1, Math.ceil(catalog.length / size)),
+        hasMore: start + size < catalog.length,
+        windowed: true,
+        categories: [],
+        hint: "LobeHub 目录正在后台累积（已取回 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+      };
+    }
+  }
   const MCP_BROWSE_FETCH_SIZE = 40;
   const MCP_BROWSE_MAX_PAGES = 5;
   if (!hasQuery) {

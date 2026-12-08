@@ -156,8 +156,12 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D4 浏览助手声明 windowed:true（聚合层据此钳到可达页深）',
     /windowed: true/.test(es), 'missing windowed declaration');
   // 0.5.295：分类拼装泵存在（逐分类取齐去重落盘）且默认浏览读拼装目录。
-  check('D5 拼装泵存在（pumpLobehubSkillsCatalog + startLobehubSkillsPump 导出）',
-    /export async function pumpLobehubSkillsCatalog/.test(es) && /export function startLobehubSkillsPump/.test(es), 'missing pump');
+  check('D5 拼装泵存在（技能侧 pumpLobehubSkillsCatalog/startLobehubSkillsPump + MCP 侧 pumpLobehubMcpCatalog/startLobehubMcpPump 导出）',
+    /export async function pumpLobehubSkillsCatalog/.test(es) && /export function startLobehubSkillsPump/.test(es),
+    'missing skills pump');
+  const mjs = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
+  check('D6 MCP 拼装泵存在（pumpLobehubMcpCatalog + startLobehubMcpPump 导出）',
+    /export async function pumpLobehubMcpCatalog/.test(mjs) && /export function startLobehubMcpPump/.test(mjs), 'missing mcp pump');
   check('D5 默认浏览读拼装目录（catalog.length > 500 才接管）',
     /catalog\.length > 500/.test(es), 'no catalog serving branch');
 }

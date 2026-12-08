@@ -33,7 +33,7 @@ import { categoryChipPolicy } from "./src/category-capability.js";
 import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhubCategoryVocabulary, clawhubCategoryVocabulary,
   trusttoolsCategoryVocabulary, readLobeHubSkillCategoryVocabulary, lobeHubSkillCategoryVocabulary, modelscopeCategoryVocabulary } from "./src/extra-sources.js";
 import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
-import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp } from "./src/lobehub-market.js";
+import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobehubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
 import { inspectSessionLog, repairSessionLog } from "./src/session-repair.js";
@@ -2047,6 +2047,8 @@ function needsConfirmFor(patch, current) {
 
   // Warm the two slow catalogues in the background so the first panel open is instant.
   // A failed warmup is harmless: the search path retries on demand.
+  // 0.5.296：MCP 目录拼装泵挂启动链（分类并集，默认浏览读拼装集；单例守卫）。
+  startLobehubMcpPump(marketCache);
   void warmMarketCache(marketCache).catch((error) => {
     log("debug", `dsh-market warmup skipped: ${String((error && error.message) || error).slice(0, 120)}`);
   });
