@@ -2313,9 +2313,11 @@ function skillsMpCardFromLd(item, catSlug) {
   };
 }
 
-async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = null) {
+async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = null, sort = "") {
   const url = skillsMpHtmlPageUrl(category, upstreamPage);
-  const cacheKeyParts = `skillsmp_html:${category || "all"}:${upstreamPage}`;
+  // 缓存键带 sort 段（test-full-sort 的全键锁）：HTML 通路当前只在无显式排序时走，
+  // sort 恒空，但键形与其它结果缓存一致——将来若按排序分发也不会跨排序污染。
+  const cacheKeyParts = `skillsmp_html:${category || "all"}:${upstreamPage}:sort=${sort || ""}`;
   if (cache) {
     const hit = await cache.get(cacheKeyParts, SKILLSMP_TTL).catch(() => undefined);
     if (hit && Array.isArray(hit.items)) return hit;
@@ -2331,13 +2333,13 @@ async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = 
   return page;
 }
 
-async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = "", cache, fetchHtml = null }) {
+async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = "", cache, fetchHtml = null, sort = "" }) {
   const size = Math.max(1, Number(pageSize) || 24);
   const p = Math.max(1, Number(page) || 1);
   const cat = String(category || "").trim().toLowerCase();
   // 分类态：精选页只有一页（约 10 条），分页语义退化为「第 1 页即全部」。
   if (cat) {
-    const first = await fetchSkillsMpHtmlPage(cat, 1, cache, fetchHtml).catch(() => null);
+    const first = await fetchSkillsMpHtmlPage(cat, 1, cache, fetchHtml, sort).catch(() => null);
     if (!first) return null;
     const items = first.items.slice((p - 1) * size, (p - 1) * size + size).map((it) => skillsMpCardFromLd(it, cat));
     const total = first.total || first.items.length;
@@ -2360,7 +2362,7 @@ async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = ""
   const chunks = [];
   let total = 0;
   for (let up = firstUp; up <= lastUp; up++) {
-    const pageData = await fetchSkillsMpHtmlPage("", up, cache, fetchHtml).catch(() => null);
+    const pageData = await fetchSkillsMpHtmlPage("", up, cache, fetchHtml, sort).catch(() => null);
     if (!pageData) {
       // 上游页不存在（越界）：已取到前页就用已有的收尾；一页都没取到且不是首页
       // → 这是「跳过了末页」的越界请求，回干净空页（不穿透到旧通路抛错）。
@@ -2449,7 +2451,7 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
       //（既有口径「已取回的目录照样服务」不变）。带显式排序时排序语义与 HTML 通路
       // 不合，跳过救援，走既有收尾。
       if (bItems.length === 0 && !sort) {
-        const rescued = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null }).catch(() => null);
+        const rescued = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null, sort }).catch(() => null);
         if (rescued && rescued.items && rescued.items.length > 0) return rescued;
       }
       return { source: "skillsmp", items: bItems, total: undefined, hasMore: undefined, totalPages: undefined, serverFacet: false, facetUsed: cat.facetUsed || "", windowed: false, catalogProgressive: true, blocked: true, degradedReason: "skillsmp-anonymous-browse-closed", hint: "skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索" };
