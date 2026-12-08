@@ -2438,7 +2438,18 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
     // 翻到哪面/搜过哪个词就把哪面记进后台补链队列（0.5.190，m41100 令：目录进度不能只靠翻页
     // 驱动，但用户翻过的面优先补——泵按这个队列轮转推进；0.5.207 起关键词同样入队持续取全）。
     noteSkillsMpDemand(facet, q);
-    const cat = await extendSkillsMpCatalog(cache, size * p, facet, sort, fetchJson, options, SKILLSMP_CHAIN_ROUNDS, q);
+    // 0.5.289：冷缓存时 extend 腿直接抛 blockedError（rows=0 时 throw 而非回 blocked），
+    // 绕过下面的 blocked 分支——救援必须在这里接住（真机 RPC 复现：同代码直调能取、经聚合层仍 blocked）。
+    let cat;
+    try {
+      cat = await extendSkillsMpCatalog(cache, size * p, facet, sort, fetchJson, options, SKILLSMP_CHAIN_ROUNDS, q);
+    } catch (extendErr) {
+      if (!sort && (typeof fetchHtml === "function" || fetchJson === getJsonEscalating)) {
+        const rescued = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null, sort }).catch(() => null);
+        if (rescued && rescued.items && rescued.items.length > 0) return rescued;
+      }
+      throw extendErr;
+    }
     // 0.5.273：旧浏览端点对匿名浏览已关闭（extend 腿回 blocked）——出屏本地已取到的行，
     // 但总数/页数/hasMore 一律留未知、hint 换成关门人话；绝不沿用进度 hint 那句「接着翻页会
     // 继续往后取」（上游明说关门后那是反向承诺）。不落页缓存（下一次直接再探，门若开立即复活）。
