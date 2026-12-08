@@ -1,3 +1,13 @@
+## 0.5.292 — LobeHub 浏览助手声明 windowed：聚合层不再把可达页深覆盖成上万页（2026-12-08）
+
+**症状**：0.5.291 直调 `searchLobeHubSkills` 已是 21 页，但经聚合层（面板实际路径）返回 18102 页——`foldFanResults` 用 `Math.max(pagesSum, ceil(total/size))` 长尾覆盖，且源未声明窗口时不夹取，可达窗口被真实总数冲掉。
+
+**修复**（`src/extra-sources.js`）：`searchLobeHubSkillsBrowse` 结果补 `windowed: true`（500 条窗口确是硬封顶，与既有 skillsmp 窗口同语义）。聚合层据此把页深钳到源声明的可达值（21 页 @24），`total` 仍透真实目录规模 362036。
+
+**验证**：聚合层真调第 1/10/21 页——`totalPages=21`、`pages=21`、末页 20 条、`hasMore` 正确收口；9 套件（含 total-pages/full-sort/harvest/fanout）全绿。
+
+---
+
 ## 0.5.291 — LobeHub 浏览改大页取数切片：可达窗口 120 → 500 条（真浏览序）（2026-12-08）
 
 **症状**：LobeHub 技能浏览默认面板只能翻到 120 条（5 页 × 24）。上游浏览只服务前 5 页，却与页大小无关——按面板页大小取数时第 5 页就到顶。

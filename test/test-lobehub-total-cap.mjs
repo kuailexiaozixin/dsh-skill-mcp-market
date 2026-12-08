@@ -153,6 +153,9 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D2 无关键词时委托大页切片通路', /if \(!String\(query \|\| ""\)\.trim\(\)\) \{\s*\n\s*return searchLobeHubSkillsBrowse/.test(es), 'no browse dispatch');
   check('D3 大页缓存键带 sortArg（防跨排序污染，test-full-sort 同口径）',
     /lobehub_browse_up:\$\{cat \|\| "all"\}:\$\{sortArg \|\| "default"\}/.test(es), 'key missing sort segment');
+  // 0.5.292：窗口必须声明 windowed，否则聚合层 Math.max(ceil(total/size)) 覆盖可达页深。
+  check('D4 浏览助手声明 windowed:true（聚合层据此钳到可达页深）',
+    /windowed: true/.test(es), 'missing windowed declaration');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);

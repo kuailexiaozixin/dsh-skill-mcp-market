@@ -1616,6 +1616,9 @@ async function searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache }) {
     serverFacet: cat !== "",
     totalPages: reachable > 0 ? Math.max(1, Math.ceil(reachable / size)) : undefined,
     hasMore,
+    // 窗口硬封顶（与 skillsmp 旧窗口同语义）：聚合层据此把页深钳到可达窗口，
+    // 否则 ceil(total/size) 会把 362036 条冒成一万五千页（sources.js foldFanResults）。
+    windowed: true,
   };
 }
 
