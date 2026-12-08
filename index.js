@@ -142,7 +142,9 @@ async function loadLobeHubCatalog(cache, query = "", options = {}) {
       await cache.put(key, result.items);
       return {
         items: result.items,
-        hint: "",
+        // 0.5.288：源函数的 hint（浏览截断时「切换排序/关键词搜索」的出路指引）原样带出，
+        // 否则装配层白名单把它吞掉，出货面拿不到（与 totalCapped 三跳同坑）。
+        hint: result.hint || "",
         live: true,
         categories: result.categories,
         source: "lobehub",

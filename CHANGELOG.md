@@ -1,3 +1,25 @@
+## 0.5.288 — skillsmp 浏览恢复：走网页服务端分页（/zh/skills/page/<n>）；LobeHub 浏览边界指引（2026-12-08）
+
+**症状**：skillsmp 技能市场默认浏览整源失效（「skillsmp 对匿名浏览已关闭」），用户无法浏览/分类选取技能。经真机复现确认：旧 JSON 端点 `/api/skills` 对匿名整体 403，但技能市场网页自身是可用的。
+
+**真通路（2026-12-08 实测）**：网站用服务端分页 `/zh/skills/page/<n>`（每页 100 条，JSON-LD `ItemList`，`numberOfItems=8377`，第 85 页起 404）；分类页 `/zh/categories/<slug>`（精选集，约 10 条）。HTML 页对浏览器头返回 200（`pythonText` 可达），JSON 端点 403。
+
+**修复**（同口径两处 lobehub + 一处 skillsmp）：
+- `src/extra-sources.js`：无关键词浏览在旧端点被阻断且本地无行时，用独立的网页分页通路 `searchSkillsMpHtmlBrowse`（抓 `/zh/skills/page/<n>` → 解析 JSON-LD → 按插件页大小切片）；分类态走 `/zh/categories/<slug>` 的 ItemList。本地已攒的行优先（不抢既有），带显式排序时不走这条（HTML 无排序语义，不悄悄换序）。越界页回干净空页。新增 `parseSkillsMpLdJson` / `skillsMpCardFromLd` / `fetchSkillsMpHtmlPage`（带缓存与 `fetchHtml` 测试注入）。
+- `src/lobehub-market.js` + `src/extra-sources.js`：浏览被截在前 5 页时随结果带 `hint`「匿名浏览仅提供前 5 页，切换排序（如按安装数）或输入关键词可取到其他条目（搜索上限 500 条）」；`index.js` 的 `loadLobeHubCatalog` 补上 `hint` 转发（与 0.5.285 三跳口径一致）。
+- 既有测试注入面不变：`searchSkillsMp({fetchHtml})` 可离线复现 403/结构变化。
+
+**改动文件**：`src/extra-sources.js`、`src/lobehub-market.js`、`index.js`、
+`test/test-skillsmp-html-browse.mjs`（新，H0–H8）、`test/test-lobehub-total-cap.mjs`
+（C5d 边界指引断言）、`test/test-skillsmp-blocked-upstream.mjs`（注入 fetchHtml 的 403 复现）、
+`package.json`（version 0.5.288 + test:chain 登记）。
+
+**验证**：20 套件聚合门全绿（skillsmp 家族 8 套含新 html-browse 17/0、blocked-upstream 26/0、
+search 186/0；lobehub-total-cap 27/0；harvest/panel-harvest/fanout 等）。
+真机端到端：无关键词第 1/2/5 页与尾页（第 350 页共 8377 条、末页 1 条）与越界页（351 页干净空页）均实测；排序窗口互不重叠（默认∩安装数=0）已核实但未接入自动拼目录。
+
+---
+
 ## 0.5.287 — LobeHub 浏览/分类只服务前 5 页：钳位宣称页数，不再导向必空深页（2026-12-08）
 
 **症状**（用户截图 + 真机复现）：LobeHub 技能市场面板显示「共 362030 个 · 第 15085 /

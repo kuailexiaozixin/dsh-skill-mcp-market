@@ -249,6 +249,9 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
     hasMore: items.length >= size && (browsePages === undefined || currentPageNum < browsePages),
     // 0.5.282：钳位本身也是事实，明确说出来，别让调用方以为 total 缺失是上游出错。
     ...(cappedByUpstream ? { totalCapped: true } : {}),
+    // 0.5.288：浏览被上游截在前 5 页时把出路说出来（切换排序/关键词搜索取其他窗口，
+    // 搜索上限 500 条）——只在浏览路径给（带 --q 的搜索不给，避免噪声）。
+    ...(browsePages !== undefined ? { hint: "匿名浏览仅提供前 5 页，切换排序（如按安装数）或输入关键词可取到其他条目（搜索上限 500 条）" } : {}),
   };
   if (cache) await cache.put(key, result);
   return result;

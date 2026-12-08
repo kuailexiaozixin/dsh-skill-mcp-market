@@ -1654,6 +1654,9 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
       : (totalIsExact ? p * size < total : items.length >= size),
     // 0.5.282：钳位本身也是事实，明确说出来，别让调用方以为 total 缺失是上游出错。
     ...(cappedByUpstream ? { totalCapped: true } : {}),
+    // 0.5.288：浏览被上游截在前 5 页时把出路说出来（同 lobehub-market.js 口径；
+    // sources.js 聚合层会把 result.hint 收进 hints[] 透到面板）。
+    ...(browsePages !== undefined ? { hint: "匿名浏览仅提供前 5 页，切换排序（如按安装数）或输入关键词可取到其他条目（搜索上限 500 条）" } : {}),
   };
   if (cache) await cache.put(cacheKey, result);
   return result;
@@ -2252,7 +2255,141 @@ export async function searchSkillsMpV1({ query = "", page = 1, pageSize = 24, so
   return payload2;
 }
 
-export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "", fetchJson = getJsonEscalating }) {
+// ---------------------------------------------------------------- skillsmp 网页浏览通路（0.5.288）
+// 匿名浏览/分类的真通路（2026-12-08 实测）：技能市场网页自身用**服务端分页**
+// /zh/skills/page/<n>（每页 100 条，JSON-LD ItemList，numberOfItems=8377；第 85 页起 404），
+// 分类页 /zh/categories/<slug>（精选集，量小）。旧 JSON 端点 /api/skills 对匿名整体 403
+//（fetch/curl/urllib 全拒，见 src/http.js 与 0.5.286 的分类口径），v1 搜索端点又强制
+// 要 q/creator。故无关键词浏览改走这条 HTML 通路：CPython urllib 抓页 → 解析 JSON-LD。
+const SKILLSMP_HTML_PAGE_SIZE = 100;
+
+function parseSkillsMpLdJson(html) {
+  const scripts = [...String(html || "").matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  for (const m of scripts) {
+    try {
+      const j = JSON.parse(m[1]);
+      const list = Array.isArray(j) ? j.find((x) => x && x["@type"] === "ItemList") : (j && j["@type"] === "ItemList" ? j : ((j || {}).mainEntity || {}));
+      const items = list && Array.isArray(list.itemListElement) ? list.itemListElement : null;
+      if (items) {
+        const total = Number((list || {}).numberOfItems) || 0;
+        return { total, items: items.map((it) => ({ name: String(it.name || ""), url: String(it.url || "") })).filter((it) => it.url) };
+      }
+    } catch { /* 不是这一块，继续找下一块 */ }
+  }
+  return null;
+}
+
+function skillsMpHtmlPageUrl(category, upstreamPage) {
+  const slug = String(category || "").trim().toLowerCase();
+  if (slug) return `https://skillsmp.com/zh/categories/${encodeURIComponent(slug)}`;
+  return `https://skillsmp.com/zh/skills/page/${Math.max(1, upstreamPage)}`;
+}
+
+function skillsMpCardFromLd(item, catSlug) {
+  const url = String(item.url || "");
+  const m = url.match(/\/creators\/([^/]+)\/([^/]+)\/(.+)$/);
+  const owner = m ? m[1] : "";
+  const repo = m ? `${m[1]}/${m[2]}` : "";
+  const segment = m ? m[3] : "";
+  const name = String(item.name || "") || segment.split("/").pop() || "";
+  return {
+    id: `skillsmp:${owner}-${m ? m[2] : ""}-${segment}-skill-md`,
+    slug: name,
+    name,
+    description: "",
+    source: "skillsmp",
+    sourceLabel: "skillsmp",
+    owner,
+    homepage: url,
+    // 安装走既有 github 通路：upstreamUrl=`owner/repo`（无 @ref → resolveRef 取默认分支），
+    // skillDir 留空交解析器按 name 的 basename 找目录（0.5.279 的 fuzzy 匹配）。
+    upstreamUrl: repo,
+    skillDir: "",
+    ref: "",
+    // 不写 stars：HTML 目录页不带星数，缺字段即「未知」，别写零冒充真值
+    //（test-skillsmp-search Test 13 锁的就是「区域内不得有写死的零星数」）。
+    category: catSlug || "",
+    installable: Boolean(repo),
+  };
+}
+
+async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = null) {
+  const url = skillsMpHtmlPageUrl(category, upstreamPage);
+  const cacheKeyParts = `skillsmp_html:${category || "all"}:${upstreamPage}`;
+  if (cache) {
+    const hit = await cache.get(cacheKeyParts, SKILLSMP_TTL).catch(() => undefined);
+    if (hit && Array.isArray(hit.items)) return hit;
+  }
+  // fetchHtml 仅供测试注入（离线复现 403/结构变化）；默认走 python 传输。
+  const html = typeof fetchHtml === "function"
+    ? await fetchHtml(url)
+    : await pythonText(url, { headers: { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }, timeoutMs: 40000 });
+  const parsed = parseSkillsMpLdJson(html);
+  if (!parsed) throw new Error("skillsmp 网页没有给出目录数据（结构已变化）");
+  const page = { total: parsed.total, items: parsed.items };
+  if (cache) await cache.put(cacheKeyParts, page).catch(() => {});
+  return page;
+}
+
+async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = "", cache, fetchHtml = null }) {
+  const size = Math.max(1, Number(pageSize) || 24);
+  const p = Math.max(1, Number(page) || 1);
+  const cat = String(category || "").trim().toLowerCase();
+  // 分类态：精选页只有一页（约 10 条），分页语义退化为「第 1 页即全部」。
+  if (cat) {
+    const first = await fetchSkillsMpHtmlPage(cat, 1, cache, fetchHtml).catch(() => null);
+    if (!first) return null;
+    const items = first.items.slice((p - 1) * size, (p - 1) * size + size).map((it) => skillsMpCardFromLd(it, cat));
+    const total = first.total || first.items.length;
+    return {
+      source: "skillsmp",
+      items,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / size)),
+      hasMore: p * size < total,
+      serverFacet: true,
+      facetUsed: cat,
+      hint: "分类页为精选集，完整筛选请用关键词搜索（输入关键词 + 分类）",
+    };
+  }
+  // 纯浏览：上游每页 100 条，按插件页大小切片（最多跨 2 个上游页）。
+  const start = (p - 1) * size;
+  const end = start + size;
+  const firstUp = Math.floor(start / SKILLSMP_HTML_PAGE_SIZE) + 1;
+  const lastUp = Math.floor((end - 1) / SKILLSMP_HTML_PAGE_SIZE) + 1;
+  const chunks = [];
+  let total = 0;
+  for (let up = firstUp; up <= lastUp; up++) {
+    const pageData = await fetchSkillsMpHtmlPage("", up, cache, fetchHtml).catch(() => null);
+    if (!pageData) {
+      // 上游页不存在（越界）：已取到前页就用已有的收尾；一页都没取到且不是首页
+      // → 这是「跳过了末页」的越界请求，回干净空页（不穿透到旧通路抛错）。
+      if (chunks.length === 0 && start > 0) {
+        return { source: "skillsmp", items: [], total: undefined, totalPages: undefined, hasMore: false, serverFacet: false, facetUsed: "" };
+      }
+      if (chunks.length === 0) return null;
+      break;
+    }
+    total = pageData.total || total;
+    chunks.push(pageData.items);
+  }
+  const all = chunks.flat();
+  const offsetInWindow = start - (firstUp - 1) * SKILLSMP_HTML_PAGE_SIZE;
+  const windowItems = all.slice(offsetInWindow, offsetInWindow + size);
+  const items = windowItems.map((it) => skillsMpCardFromLd(it, ""));
+  const totalPages = total > 0 ? Math.max(1, Math.ceil(total / size)) : undefined;
+  return {
+    source: "skillsmp",
+    items,
+    total: total > 0 ? total : undefined,
+    totalPages,
+    hasMore: total > 0 ? end < total : windowItems.length >= size,
+    serverFacet: false,
+    facetUsed: "",
+  };
+}
+
+export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "", fetchJson = getJsonEscalating, fetchHtml = null }) {
   const q = String(query || "").trim();
   const p = Math.max(1, Number(page) || 1);
   // limit 上限按端点分治（0.5.272）：关键词态走 v1（上限 50），纯浏览/分类态走旧端点链
@@ -2262,6 +2399,12 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
   // api_token.js）与 cursor 链在真机上都不可用。v1 的分页由服务端负责，链路里不再
   // 掺「本地目录切片/进度」，免得同一个词在不同页看到同一批行。
   if (q) return searchSkillsMpV1({ query: q, page: p, pageSize: size, sort, cache, fetchJson });
+  // 0.5.288：无关键词（纯浏览/纯分类）改走网页服务端分页通路（见
+  // searchSkillsMpHtmlBrowse 注释）。排序参数在 HTML 通路上无对应物：
+  // 只有默认浏览走这条；带显式排序的浏览仍走下面既有通路（其排序语义由
+  // sortBy 服务端全盘序保证，不在此处改序）。HTML 取不到才落回既有降级。
+  // （HTML 浏览救援在下方 blocked 分支：本地无行且旧端点被关时才启用，
+  // 不抢既有本地行服务——见 cat.blocked 分支注释。）
   // facet 是服务端过滤，缓存键必须带上它；带关键词时上游会忽略 facet 并静默换集合（见上），
   // 所以 facet 只在纯浏览态生效。
   const facet = q ? "" : String(category || "").trim().toLowerCase();
@@ -2300,7 +2443,16 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
     if (cat.blocked) {
       const bRows = Array.isArray(cat.state.rows) ? cat.state.rows : [];
       const bItems = bRows.slice((p - 1) * size, (p - 1) * size + size).map((raw) => skillsMpItemOf(raw, cat.facetUsed || ""));
-      return { source: "skillsmp", items: bItems, total: undefined, hasMore: undefined, totalPages: undefined, serverFacet: false, facetUsed: cat.facetUsed || "", windowed: false, catalogProgressive: true, blocked: true, degradedReason: "skillsmp-anonymous-browse-closed", hint: "skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类取不到更多，需要 API key；带关键词仍可搜索" };
+      // 0.5.288：旧 JSON 端点对匿名关闭时先试网页服务端分页通路
+      //（/zh/skills/page/<n> 的 JSON-LD，真机实测可达）；取到条目就当正常浏览返回，
+      // 取不到才落回下面的 blocked 收尾。本地已攒的行优先——bItems 非空时不打这条
+      //（既有口径「已取回的目录照样服务」不变）。带显式排序时排序语义与 HTML 通路
+      // 不合，跳过救援，走既有收尾。
+      if (bItems.length === 0 && !sort) {
+        const rescued = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null }).catch(() => null);
+        if (rescued && rescued.items && rescued.items.length > 0) return rescued;
+      }
+      return { source: "skillsmp", items: bItems, total: undefined, hasMore: undefined, totalPages: undefined, serverFacet: false, facetUsed: cat.facetUsed || "", windowed: false, catalogProgressive: true, blocked: true, degradedReason: "skillsmp-anonymous-browse-closed", hint: "skillsmp 对匿名浏览已关闭（上游 Cloudflare 403）：纯浏览/分类暂时取不到，需要 API key；带关键词仍可搜索" };
     }
     // 只要上游没退回页码形状就用目录切片——包括「本地目录已攒够、这一轮根本不需要再链」的深页
     // （真机 0.5.188 首测第 22 页就撞在这里：链没跑 ⇒ probed=false ⇒ 误落页码通路，

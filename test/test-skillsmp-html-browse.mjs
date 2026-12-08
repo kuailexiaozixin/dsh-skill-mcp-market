@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+// test-skillsmp-html-browse.mjs — 0.5.288：skillsmp 浏览走网页服务端分页
+//
+// 缺陷（用户截图 + 真机实测 2026-12-08）：skillsmp 匿名浏览整源失效
+//（「skillsmp 对匿名浏览已关闭」），用户点分类/默认浏览看不到任何条目。
+// 真通路不在 /api/*：技能市场网页自身用服务端分页 /zh/skills/page/<n>
+//（每页 100 条，JSON-LD ItemList，numberOfItems=8377，第 85 页起 404），
+// 分类页 /zh/categories/<slug>（精选集）。
+//
+// 判据：
+//   H1 parseSkillsMpLdJson 从真实形状的 ld+json 里取出 total 与条目（name/url）
+//   H2 无 ItemList 时返回 null（不编数据）
+//   H3 skillsMpCardFromLd 从 creator URL 拆出 owner/repo，upstreamUrl=owner/repo
+//   H4 卡片带 name（安装按 name 的 basename 找目录）且 homepage=creator URL
+//   H5 searchSkillsMp 在无关键词时先试 HTML 通路（源码形状锁：分发在 v1 之后、
+//      游标链之前，且仅当无显式 sort——排序已有 dropdown，不在此悄悄换序）
+//   H6 分页映射：插件页大小切片逻辑存在（SKILLSMP_HTML_PAGE_SIZE=100，上游页为单位）
+//   H7 套件已登记进 CI 门
+import fs from 'node:fs';
+import path from 'node:path';
+
+const W = path.resolve(import.meta.dirname, '..');
+const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
+
+let passed = 0, failed = 0;
+const check = (name, cond, detail = '') => {
+  if (cond) { passed++; console.log('  PASS ' + name); }
+  else { failed++; console.log('  FAIL ' + name + (detail ? '  [' + String(detail).slice(0, 200) + ']' : '')); }
+};
+
+// 提取纯函数并求值（与 test-unjudged-exports 的 sliceFn 同法）
+function sliceFn(src, name) {
+  const sig = 'function ' + name + '(';
+  const start = src.indexOf(sig);
+  if (start < 0) return '';
+  let paren = 1;
+  let i = start + sig.length;
+  for (; i < src.length; i++) {
+    if (src[i] === '(') paren++;
+    else if (src[i] === ')') { paren--; if (paren === 0) break; }
+  }
+  if (i >= src.length) return '';
+  const open = src.indexOf('{', i + 1);
+  if (open < 0) return '';
+  let depth = 0;
+  for (let j = open; j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}') { depth--; if (depth === 0) return src.slice(start, j + 1); }
+  }
+  return '';
+}
+
+console.log('');
+console.log('H1/H2 parseSkillsMpLdJson（真跑提取出的函数体，夹具取自真页形状）');
+{
+  const body = sliceFn(es, 'parseSkillsMpLdJson');
+  check('H0 函数体可提取', !!body, 'sliceFn 失败');
+  const parseSkillsMpLdJson = new Function(body + '\nreturn parseSkillsMpLdJson;')();
+  const FIXTURE = '<html><head><title>Agent Skills 索引 - 第 2 页</title>'
+    + '<script type="application/ld+json">{"@context":"https://schema.org","@type":"CollectionPage",'
+    + '"name":"Agent Skills 索引 - 第 2 页","mainEntity":{"@type":"ItemList","numberOfItems":8377,'
+    + '"itemListElement":[{"@type":"ListItem","position":101,"name":"nature-reviewer",'
+    + '"url":"https://skillsmp.com/creators/yuan1z0825/nature-skills/skills-nature-reviewer"},'
+    + '{"@type":"ListItem","position":102,"name":"api-design",'
+    + '"url":"https://skillsmp.com/creators/affaan-m/ecc/agents-skills-api-design"}]}}</script>'
+    + '</head><body></body></html>';
+  const r = parseSkillsMpLdJson(FIXTURE);
+  check('H1 total=8377', r && r.total === 8377, JSON.stringify(r && r.total));
+  check('H1 items=2 且首条 name/url 正确',
+    r && r.items.length === 2 && r.items[0].name === 'nature-reviewer' && r.items[0].url.endsWith('/skills-nature-reviewer'),
+    JSON.stringify(r && r.items && r.items[0]));
+  check('H2 无 ItemList 时返回 null（不编数据）',
+    parseSkillsMpLdJson('<html><body>nothing</body></html>') === null, 'should be null');
+}
+
+console.log('');
+console.log('H3/H4 skillsMpCardFromLd 从 creator URL 拆身份');
+{
+  const body = sliceFn(es, 'skillsMpCardFromLd');
+  check('H0b 函数体可提取', !!body, 'sliceFn 失败');
+  const skillsMpCardFromLd = new Function(body + '\nreturn skillsMpCardFromLd;')();
+  const card = skillsMpCardFromLd({ name: 'api-design', url: 'https://skillsmp.com/creators/affaan-m/ecc/agents-skills-api-design' }, '');
+  check('H3 owner=affaan-m', card.owner === 'affaan-m', JSON.stringify(card.owner));
+  check('H3 upstreamUrl=affaan-m/ecc', card.upstreamUrl === 'affaan-m/ecc', JSON.stringify(card.upstreamUrl));
+  check('H3 installable=true（有 repo）', card.installable === true, String(card.installable));
+  check('H4 name 保留 api-design（安装按 name 找目录）', card.name === 'api-design', JSON.stringify(card.name));
+  check('H4 homepage=creator URL', card.homepage.endsWith('/agents-skills-api-design'), JSON.stringify(card.homepage));
+  check('H4 skillDir 留空（交解析器按名匹配，不猜路径）', card.skillDir === '', JSON.stringify(card.skillDir));
+}
+
+console.log('');
+console.log('H5/H6 分发与分页常量形状锁');
+{
+  const htmlCall = es.indexOf('searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null })');
+  const blockedBranch = es.indexOf('if (cat.blocked) {');
+  const blockedReturn = es.indexOf('return { source: "skillsmp", items: bItems', blockedBranch);
+  check('H5 HTML 救援在 blocked 分支内（本地无行时才启用，不抢既有本地行服务）',
+    htmlCall > blockedBranch && htmlCall < blockedReturn,
+    'blocked=' + blockedBranch + ' html=' + htmlCall + ' ret=' + blockedReturn);
+  check('H5 仅当本地无行且无显式排序才走 HTML（不悄悄换序、不抢本地行）',
+    /bItems\.length === 0 && !sort[\s\S]{0,80}searchSkillsMpHtmlBrowse/.test(es), 'no rescue guard');
+  check('H6 上游页大小常量存在（SKILLSMP_HTML_PAGE_SIZE=100）',
+    /SKILLSMP_HTML_PAGE_SIZE = 100/.test(es), 'missing constant');
+  check('H6 越界页回干净空页（不穿透旧通路抛错）',
+    /if \(chunks\.length === 0 && start > 0\)/.test(es), 'no beyond-end guard');
+}
+
+console.log('');
+const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
+check('H7 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skillsmp-html-browse.mjs'), 'not registered');
+check('H8 判据数 >= 12', passed + failed + 1 >= 12, 'p=' + passed + ' f=' + failed);
+console.log('');
+console.log(passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

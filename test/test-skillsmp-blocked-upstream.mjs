@@ -58,6 +58,7 @@ console.log('T1 已取回的目录照样服务：一次 403 不许把整源报�
   await c.put(CATALOG_KEY + 'any', { rows, cursor: 'C1', done: false, totalAll: 40 });
   let calls = 0;
   const r = await searchSkillsMp({
+    fetchHtml: async () => { calls += 1; throw new Error(CF403); },
     query: '', page: 1, pageSize: 24, cache: c,
     fetchJson: async () => { calls += 1; throw new Error(CF403); },
   });

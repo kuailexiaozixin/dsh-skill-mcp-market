@@ -75,6 +75,16 @@ console.log('C5 无 --q 浏览态 total 照常透传（真实目录规模）');
   });
   check('C5b 第 5 页 hasMore=false（封口，不放行到空页）', r5.hasMore === false, String(r5.hasMore));
   check('C5b 第 5 页 totalPages 已钳到 5', r5.totalPages === 5, 'totalPages=' + r5.totalPages);
+  // 0.5.288：浏览到底时给用户出路指引（换排序/关键词搜索取其他窗口），别让用户
+  // 以为目录到此为止；搜索路径不给（无截断）。
+  check('C5d 浏览态带指引 hint（切换排序或关键词搜索）',
+    typeof r.hint === 'string' && /切换排序/.test(r.hint) && /关键词/.test(r.hint),
+    String(r.hint).slice(0, 80));
+  const rSearch = await searchLobeHubMarket({
+    query: 'pdf', pageSize: 5, page: 1,
+    run: async () => JSON.stringify({ items: mkRows(5), totalCount: 500, totalPages: 100, currentPage: 1, pageSize: 5 }),
+  });
+  check('C5d 搜索态不带浏览指引 hint', rSearch.hint === undefined, String(rSearch.hint));
   // 既有分类的真实规模仍透传（小分类 totalPages<5 不受钳位影响）
   const rSmall = await searchLobeHubMarket({
     pageSize: 24, page: 1,
