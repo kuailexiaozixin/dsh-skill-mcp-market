@@ -2496,14 +2496,30 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
   if (seedData) {
     data = seedData;
   } else {
+    // 0.5.288-fix3：旧端点在无缓存路径上撞 403/不可达时，先试网页分页救援
+    //（此前救援只放在 `if (cache)` 分支内，无缓存调用拿不到，真机 RPC 复现）。
+    // 带显式排序时不走这条（HTML 无排序语义）。
+    const tryRescue = async () => {
+      if (sort) return null;
+      const r = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null, sort }).catch(() => null);
+      return r && r.items && r.items.length > 0 ? r : null;
+    };
     try {
       data = await fetchJson(`https://skillsmp.com/api/skills?${params.toString()}`, options);
     } catch (err) {
+      const rescued = await tryRescue();
+      if (rescued) return rescued;
       // 页面 63 个可浏览 slug 里 62 个实测被 legacy 接受，板块标题与 documents（探针超时、可浏览性未知）不保证。词表只能从页面解析，
       // 无法运行时预知，所以被拒时去掉 facet 重发一次：宁可给全库首页并说明，也不许整源进 degraded。
       if (!facet) throw err;
       params.delete("category");
-      data = await fetchJson(`https://skillsmp.com/api/skills?${params.toString()}`, options);
+      try {
+        data = await fetchJson(`https://skillsmp.com/api/skills?${params.toString()}`, options);
+      } catch (err2) {
+        const rescued2 = await tryRescue();
+        if (rescued2) return rescued2;
+        throw err2;
+      }
       facetRefused = true;
       facetUsed = "";
     }
