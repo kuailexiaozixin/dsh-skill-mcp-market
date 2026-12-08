@@ -42,7 +42,7 @@ console.log("Test 2: 全量枚举泵带内存/落盘预算（防 DSH OOM）");
   check("枚举泵有行数预算常量 + 攒满即 flush（防无界累积顶爆内存）", hasBudget, "未见 SKILLS_SH_ENUM_FLUSH_ROWS 预算 / 未做攒满 flush");
   // 增量落盘：每 N 行写一次盘，而非全量攒完再写
   const incremental = /out\.length\s*%|flush|写盘|增量/.test(IX.slice(IX.indexOf("sweepOwnersConcurrent"), IX.indexOf("sweepOwnersConcurrent") + 4000));
-  check("枚举增量落盘/分批", /cache\.put\(SKILLS_SH_CATALOG_KEY/.test(IX), "未见目录键落盘");
+  check("枚举增量落盘/分批（分片存储，0.5.299）", /putChunked\(cache, SKILLS_SH_CATALOG_KEY/.test(IX), "未见目录分片落盘");
 }
 
 console.log("");
