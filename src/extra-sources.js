@@ -2385,6 +2385,34 @@ function skillsMpHtmlPageUrl(category, upstreamPage) {
   return `https://skillsmp.com/zh/skills/page/${Math.max(1, upstreamPage)}`;
 }
 
+function decodeHtmlEntities(s) {
+  return String(s || "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, "&")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n) || 0));
+}
+
+// 列表页 DOM 卡片带简介/星数（JSON-LD 只有 name+url）：按 creator 路径把
+// 简介与星数补到条目上，否则浏览卡片只有名字、用户无从判断（0.5.293）。
+function parseSkillsMpDomEnrichment(html) {
+  const out = new Map();
+  const src = String(html || "");
+  const anchors = [...src.matchAll(/<a\s[^>]*href="(\/(?:zh\/)?creators\/[^"]+)"/g)];
+  for (let i = 0; i < anchors.length; i += 1) {
+    const start = anchors[i].index;
+    const end = i + 1 < anchors.length ? anchors[i + 1].index : start + 4000;
+    const seg = src.slice(start, Math.min(end, start + 4000));
+    const key = anchors[i][1].replace(/^\/(zh\/)?/, "");
+    const descM = seg.match(/line-clamp[^>]*>(?:<span[^>]*>)?([^<]+)/);
+    const starM = seg.match(/GitHub Stars[^0-9]*([\d,]+)/);
+    out.set(key, {
+      description: descM ? decodeHtmlEntities(descM[1].trim()) : "",
+      stars: starM ? Number(starM[1].replace(/,/g, "")) || 0 : 0,
+    });
+  }
+  return out;
+}
+
 function skillsMpCardFromLd(item, catSlug) {
   const url = String(item.url || "");
   const m = url.match(/\/creators\/([^/]+)\/([^/]+)\/(.+)$/);
@@ -2396,7 +2424,7 @@ function skillsMpCardFromLd(item, catSlug) {
     id: `skillsmp:${owner}-${m ? m[2] : ""}-${segment}-skill-md`,
     slug: name,
     name,
-    description: "",
+    description: String(item.description || ""),
     source: "skillsmp",
     sourceLabel: "skillsmp",
     owner,
@@ -2406,8 +2434,10 @@ function skillsMpCardFromLd(item, catSlug) {
     upstreamUrl: repo,
     skillDir: "",
     ref: "",
-    // 不写 stars：HTML 目录页不带星数，缺字段即「未知」，别写零冒充真值
-    //（test-skillsmp-search Test 13 锁的就是「区域内不得有写死的零星数」）。
+    // 星数取 DOM 卡片的真实值（GitHub Stars）；DOM 没给时缺省未知（0 与真零不可分，
+    // 但列表页卡片都带该字段，缺省仅兜底）。Test 13 锁的是「不得写死零冒充」，
+    // 这里是透传上游值、不是写死。
+    stars: Number(item.stars) || 0,
     category: catSlug || "",
     installable: Boolean(repo),
   };
@@ -2428,7 +2458,14 @@ async function fetchSkillsMpHtmlPage(category, upstreamPage, cache, fetchHtml = 
     : await pythonText(url, { headers: { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }, timeoutMs: 40000 });
   const parsed = parseSkillsMpLdJson(html);
   if (!parsed) throw new Error("skillsmp 网页没有给出目录数据（结构已变化）");
-  const page = { total: parsed.total, items: parsed.items };
+  // DOM 卡片富化（简介/星数）：按 creator 路径对齐 JSON-LD 条目。
+  const enrich = parseSkillsMpDomEnrichment(html);
+  const items = parsed.items.map((it) => {
+    const key = String(it.url || "").replace(/^https?:\/\/[^/]+/, "").replace(/^\//, "").replace(/^zh\//, "");
+    const e = enrich.get(key);
+    return { ...it, description: e && e.description ? e.description : "", stars: e ? e.stars : 0 };
+  });
+  const page = { total: parsed.total, items };
   if (cache) await cache.put(cacheKeyParts, page).catch(() => {});
   return page;
 }

@@ -107,6 +107,32 @@ console.log('H5/H6 分发与分页常量形状锁');
 }
 
 console.log('');
+console.log('H9 parseSkillsMpDomEnrichment（DOM 卡片简介/星数对齐）');
+{
+  const body = sliceFn(es, 'parseSkillsMpDomEnrichment');
+  check('H9 函数体可提取', !!body, 'sliceFn 失败');
+  const parseDom = new Function('decodeHtmlEntities', body + '\nreturn parseSkillsMpDomEnrichment;')(
+    new Function(sliceFn(es, 'decodeHtmlEntities') + '\nreturn decodeHtmlEntities;')(),
+  );
+  const DOM_FIXTURE = '<a href="/creators/obra/superpowers/skills-writing-plans">'
+    + '<span class="block truncate">writing-plans</span>'
+    + '<span class="mt-1 line-clamp-2 block"><span dir="auto">Use when you have a spec &amp; requirements</span></span></a>'
+    + '<div>仓库: obra/superpowers GitHub Stars : 332,581 更新: 2026年9月25日</div>'
+    + '<a href="/creators/mattpocock/skills/skills-handoff">'
+    + '<span class="block truncate">handoff</span>'
+    + '<span class="line-clamp-2"><span dir="auto">Compact the conversation</span></span></a>'
+    + '<div>GitHub Stars : 12,345</div>';
+  const m = parseDom(DOM_FIXTURE);
+  const e1 = m.get('creators/obra/superpowers/skills-writing-plans');
+  check('H9 简介提取且实体解码（&amp; → &）',
+    e1 && e1.description === 'Use when you have a spec & requirements', JSON.stringify(e1));
+  check('H9 星数提取（332,581 → 332581）', e1 && e1.stars === 332581, JSON.stringify(e1 && e1.stars));
+  const e2 = m.get('creators/mattpocock/skills/skills-handoff');
+  check('H9 第二卡亦提取（分段不串扰）',
+    e2 && e2.description === 'Compact the conversation' && e2.stars === 12345, JSON.stringify(e2));
+}
+
+console.log('');
 const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
 check('H7 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skillsmp-html-browse.mjs'), 'not registered');
 check('H8 判据数 >= 12', passed + failed + 1 >= 12, 'p=' + passed + ' f=' + failed);

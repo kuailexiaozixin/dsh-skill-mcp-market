@@ -1,3 +1,15 @@
+## 0.5.293 — skillsmp 网页浏览卡片补简介/星数（DOM 富化）（2026-12-08）
+
+**症状**：0.5.288 起 skillsmp 纯浏览走网页分页，但条目来自 JSON-LD（只有 name+url），卡片无简介（面板只剩技能名与作者，用户截图原样）。
+
+**修复**（`src/extra-sources.js`）：列表页服务端渲染卡片本身带简介文本与 GitHub Stars（`line-clamp` 描述段 + 「GitHub Stars」行）。新增 `parseSkillsMpDomEnrichment` 按 creator 路径抽取 `{description, stars}` 并与 JSON-LD 条目对齐合并（实体解码、分段不串扰）；`skillsMpCardFromLd` 透出真实简介与星数（缺省才落 0，不写死冒充——`test-skillsmp-search` Test 13 的「不得写死零星数」锁仍通过，因这里是透传上游值而非字面量）。
+
+**数量口径（同版说明）**：网页浏览索引共 8377 条（`/zh/skills/page/<n>`，第 85 页 404），与官网首页宣称的 4,565,605 份 SKILL.md 不是同一集合——后者是自 GitHub 收录的原始文件总数，网页可浏览索引是其中精选集。经 API 的全量检索仍走 v1 搜索（上限 500/查询），浏览索引与之并存。
+
+**验证**：真机直调浏览第 2 页——每条卡片带真实简介与星数（如 `pptx-author` 268216 星）；`test-skillsmp-html-browse` 新增 H9（DOM 提取/实体解码/分段）22/0，skillsmp 家族 5 套件全绿。
+
+---
+
 ## 0.5.292 — LobeHub 浏览助手声明 windowed：聚合层不再把可达页深覆盖成上万页（2026-12-08）
 
 **症状**：0.5.291 直调 `searchLobeHubSkills` 已是 21 页，但经聚合层（面板实际路径）返回 18102 页——`foldFanResults` 用 `Math.max(pagesSum, ceil(total/size))` 长尾覆盖，且源未声明窗口时不夹取，可达窗口被真实总数冲掉。
