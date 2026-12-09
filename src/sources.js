@@ -176,7 +176,11 @@ export async function getChunked(cache, baseKey, ttlMs) {
   return pick.size ? [...pick.values()] : null;
 }
 
+const DIR_SYMBOL = Symbol("cacheDir");
 export function makeCache(dir, opts = {}) {
+  const c = {
+    [DIR_SYMBOL]: dir,
+  };
   const entryLimit = Number(opts.entryBytes) > 0 ? Number(opts.entryBytes) : CACHE_RETAIN_ENTRY_BYTES;
   const totalLimit = Number(opts.retainBytes) > 0 ? Number(opts.retainBytes) : CACHE_RETAIN_BYTES;
   const memory = new Map();

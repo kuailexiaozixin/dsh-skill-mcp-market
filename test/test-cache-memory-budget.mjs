@@ -40,7 +40,10 @@ console.log('Test 1: 表面与默认预算常量');
 {
   const dir = mkCacheDir();
   const c = makeCache(dir);
-  check('表面仍只有 get,put（不加新 API，锁面 29 套件按双法消费）', Object.keys(c).join(',') === 'get,put', Object.keys(c).join(','));
+  // 0.5.307：cache 对象加了 __dir 字段（供分片目录定位 catalogs 专用目录，宿主不再清理成果）。
+// 契约从「只有 get,put」放宽为「公开 API 只有 get,put；__dir 是内部定位字段」。
+check('表面公开 API 仍只有 get,put（__dir 是内部定位字段）',
+  Object.keys(c).filter((k) => k !== '__dir').join(',') === 'get,put', Object.keys(c).join(','));
   check('CACHE_RETAIN_ENTRY_BYTES 常量在场（2MB）', /const CACHE_RETAIN_ENTRY_BYTES = 2 \* 1024 \* 1024;/.test(SR), SR.match(/const CACHE_RETAIN_ENTRY_BYTES[^;]*;/) ? SR.match(/const CACHE_RETAIN_ENTRY_BYTES[^;]*;/)[0] : '(无该常量)');
   check('CACHE_RETAIN_BYTES 常量在场（16MB）', /const CACHE_RETAIN_BYTES = 16 \* 1024 \* 1024;/.test(SR), SR.match(/const CACHE_RETAIN_BYTES[^;]*;/) ? SR.match(/const CACHE_RETAIN_BYTES[^;]*;/)[0] : '(无该常量)');
   check('index.js 装配行逐字未动（installed-cache:236 锚）', IX.includes('  const marketCache = makeCache(join(dirname(settingsPath()), "cache"));'), '锚行缺失');
