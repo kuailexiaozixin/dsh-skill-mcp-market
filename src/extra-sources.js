@@ -284,6 +284,21 @@ export const CLAWHUB_SEARCH_SORT_GETTERS = {
 };
 
 const CLAWHUB_CATALOG_KEY = "clawhub_catalog_v1";
+async function clawhubCatalogRows(cache) {
+  const rows = await getChunked(cache, CLAWHUB_CATALOG_KEY, 7 * 24 * 3600 * 1000).catch(() => undefined);
+  return Array.isArray(rows) ? rows : [];
+}
+
+/** 只追加目录行（不重写），已存在的 key 跳过。 */
+async function clawhubAppendCatalog(cache, newRows) {
+  const rows = await clawhubCatalogRows(cache);
+  const seen = new Set(rows.map((r) => r && r.slug));
+  const fresh = (Array.isArray(newRows) ? newRows : []).filter((r) => r && r.slug && !seen.has(r.slug));
+  if (!fresh.length) return 0;
+  // 0.5.307：目录分片存 catalogs 专用目录（宿主不清理），只追加不重写。
+  await appendChunked(cache, CLAWHUB_CATALOG_KEY, fresh, 7 * 24 * 3600 * 1000, 2000);
+  return fresh.length;
+}
 // 0.5.191：目录进度的装载 TTL 从 6 小时改为 7 天（用户 m41100「必须确保所有技能被完整
 // 取回」）。旧值 6h 意味着后台泵攒的进度一夜清零——clawhub browse 是 28k+ 的无界游标流，
 // 每轮 40 跳 × 50 行 ≈ 40 分钟，宿主重启隔夜之后一切从头再来，取满永远追不上。
@@ -503,7 +518,7 @@ export async function searchClawHub({ query = "", page = 1, pageSize = 24, cache
     let catChecked = false;
     let catWaiting = false;
     if (capped && cache) {
-      const catState = await cache.get(CLAWHUB_CATALOG_KEY, CLAWHUB_PROGRESS_TTL);
+      const catState = { rows: await clawhubCatalogRows(cache) };
       if (catState && Array.isArray(catState.rows) && catState.rows.length) {
         catChecked = true;
         const inWindow = new Set();
@@ -651,7 +666,7 @@ export async function warmClawHubCatalog(cache, options = {}) {
   // 口径约定：budget 是首页预热上限，预热上限非目录上限（目录总行数 >1200，取全口径由
   // 后台泵 extendClawHubCatalog 的 done（游标尽头）决定，浏览交付不得把它当成目录总数）。
   const budget = Math.max(50, Number(options.budget) || 1200);
-  const state0 = cache ? await cache.get(CLAWHUB_CATALOG_KEY, CLAWHUB_PROGRESS_TTL) : undefined;
+  const state0 = cache ? { rows: await clawhubCatalogRows(cache), cursor: "", done: false } : undefined;
   const seen = new Set((state0?.rows || []).map((raw) => clawhubIdOf(raw)));
   const rows = [...(state0?.rows || [])];
   let cursor = state0?.cursor || null;
@@ -678,7 +693,7 @@ export async function warmClawHubCatalog(cache, options = {}) {
     }
   }
   // 预算用满但游标未尽：done 保持 false，让分页器显示「共约」。
-  if (cache) await cache.put(CLAWHUB_CATALOG_KEY, { rows, cursor, done });
+  if (cache) await clawhubAppendCatalog(cache, rows);
   return { rows, done, budget };
 }
 

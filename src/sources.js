@@ -159,17 +159,21 @@ export async function appendChunked(cache, baseKey, rows, ttlMs, chunkRows = CHU
 export async function getChunked(cache, baseKey, ttlMs) {
   if (!cache) return null;
   const sink = chunkSink(cache);
-  const keys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
-  if (Array.isArray(keys) && keys.length) {
-    const out = [];
-    for (const k of keys) {
+  const chunkKeys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  const pick = new Map();
+  const rowKey = (r) => (r && typeof r === "object"
+    ? String(r.key || r.id || r.identifier || r.slug || JSON.stringify(r))
+    : String(r));
+  // 先 raw 整表（旧写者/测试用 cache.put(baseKey) 直接写整表），再分片，按 rowKey 去重。
+  const raw = await cache.get(baseKey, ttlMs).catch(() => undefined);
+  if (Array.isArray(raw)) for (const r of raw) if (!pick.has(rowKey(r))) pick.set(rowKey(r), r);
+  if (Array.isArray(chunkKeys) && chunkKeys.length) {
+    for (const k of chunkKeys) {
       const part = await sink.get(k, ttlMs).catch(() => undefined);
-      if (Array.isArray(part)) out.push(...part);
+      if (Array.isArray(part)) for (const r of part) if (!pick.has(rowKey(r))) pick.set(rowKey(r), r);
     }
-    if (out.length) return out;
   }
-  const legacy = await sink.get(baseKey, ttlMs).catch(() => undefined);
-  return Array.isArray(legacy) && legacy.length ? legacy : null;
+  return pick.size ? [...pick.values()] : null;
 }
 
 export function makeCache(dir, opts = {}) {

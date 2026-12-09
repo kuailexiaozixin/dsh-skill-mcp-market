@@ -226,7 +226,11 @@ console.log('Test 11: 源码锁——泵复用同一条链实现，翻页挂点�
   check('泵常量在场（轮次与间隔显式命名）', /const CLAWHUB_PUMP_ROUNDS = \d+;/.test(src) && /const CLAWHUB_PUMP_GAP_MS = \d+;/.test(src), '');
   check('泵定时器不阻止宿主退出', /CLAWHUB_PUMP_TIMER[\s\S]{0,600}?\.unref\(\)/.test(src), '');
   const warmBody = bodyOf('export async function warmClawHubCatalog(');
-  check('未破 warmClawHubCatalog 的既有形态（预算/错误上限/落盘）', !!warmBody && /rows\.length < budget/.test(warmBody) && /consecutiveErrors < 3/.test(warmBody) && /cache\.put\(CLAWHUB_CATALOG_KEY, \{ rows, cursor, done \}\)/.test(warmBody), '');
+  // 0.5.307：clawhub 目录 88k 行整表 put 已超 2MB 单条目上限被丢弃，且写在会被宿主清理的
+  // market/cache 里 ⇒ 改走分片 + catalogs 专用目录 + 只追加不重写。锁新口径。
+  check('warmClawHubCatalog 预算/错误上限保留 + 目录改分片/只追加',
+    !!warmBody && /rows\.length < budget/.test(warmBody) && /consecutiveErrors < 3/.test(warmBody)
+      && /clawhubAppendCatalog\(cache, rows\)/.test(src), '');
   const sources = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'sources.js'), 'utf8').replace(/\r\n/g, '\n');
   // 0.5.300/0.5.302：预热不再即刻起泵（会把测试进程占住不退出，CI test-cache-root-parity
   // 420s 超时）——泵改为首次使用时懒启动。这里锁懒启动语义而非「预热挂两面泵」。
