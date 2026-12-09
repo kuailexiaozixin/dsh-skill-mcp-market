@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getJson } from "./http.js";
-import { putChunked, getChunked } from "./sources.js";
+import { putChunked, getChunked, appendChunked } from "./sources.js";
 import { childEnv } from "./home.js";
 
 /** Marketplace origin; overridable for self-hosted or test instances. */
@@ -154,6 +154,17 @@ function mapItem(raw) {
 const LOBEHUB_MCP_CATALOG_KEY = "lobehub_mcp_catalog";
 const LOBEHUB_MCP_CATALOG_TTL = 7 * 24 * 3600 * 1000;
 const LOBEHUB_MCP_CATEGORIES_URL = "https://market.lobehub.com/api/v1/plugins/categories";
+async function flushMcpDelta(byId, flushed, cache) {
+  const delta = [];
+  for (const r of byId.values()) {
+    if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+    flushed.add(r.identifier);
+    delta.push(r);
+  }
+  if (!delta.length) return 0;
+  return appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL);
+}
+
 let __lobehubMcpPumpFlight = null;
 
 async function fetchLobehubMcpPage(catSlug, page, size, run, cache) {
@@ -250,6 +261,7 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
     const byId = new Map();
     const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL);
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const flushedMp = new Set([...byId.keys()]);
     const before = byId.size;
     const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
     for (; i < prefixes.length; i += 1) {
@@ -265,12 +277,12 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
         if (items.length < limit) break;
       }
       if (i % 10 === 9) {
-        await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, [...byId.values()], LOBEHUB_MCP_CATALOG_TTL);
+        await flushMcpDelta(byId, flushedMcp, cache);
         await cache.put(LOBEHUB_MCP_PREFIX_PROGRESS, { next: i + 1 }).catch(() => {});
       }
     }
     const all = [...byId.values()];
-    if (all.length) await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, all, LOBEHUB_MCP_CATALOG_TTL);
+    await flushMcpDelta(byId, flushedMcp, cache);
     await cache.put(LOBEHUB_MCP_PREFIX_PROGRESS, { next: i >= prefixes.length ? prefixes.length : i }).catch(() => {});
     return byId.size - before;
   })();

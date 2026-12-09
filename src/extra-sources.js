@@ -9,7 +9,7 @@
 // Every source here answers a real `page`: either the upstream pages, or a whole catalogue
 // is fetched once and sliced locally. That is what makes「加载更多」actually extend the list.
 import { getJsonEscalating, postJsonEscalating, pythonText } from "./http.js";
-import { putChunked, getChunked } from "./sources.js";
+import { putChunked, getChunked, appendChunked } from "./sources.js";
 import { execFile } from "node:child_process";
 import { safeTempDir, childEnv } from "./home.js";
 const isWinCli = process.platform === "win32";
@@ -1593,6 +1593,17 @@ const LOBEHUB_SKILLS_CATALOG_KEY = "lobehub_skills_catalog";
 const LOBEHUB_SKILLS_CATALOG_TTL = 7 * 24 * 3600 * 1000;
 let __lobehubSkillsPumpFlight = null;
 
+async function flushLobehubSkillsDelta(byId, flushed, cache) {
+  const delta = [];
+  for (const r of byId.values()) {
+    if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+    flushed.add(r.identifier);
+    delta.push(r);
+  }
+  if (!delta.length) return 0;
+  return appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL);
+}
+
 export async function pumpLobehubSkillsCatalog(cache) {
   if (!cache) return [];
   if (__lobehubSkillsPumpFlight) return __lobehubSkillsPumpFlight;
@@ -2602,21 +2613,11 @@ async function skillsMpCatalogRows(cache) {
 async function skillsMpAppendCatalog(cache, newItems) {
   const rows = await skillsMpCatalogRows(cache);
   const seen = new Set(rows.map((r) => r.id));
-  let added = 0;
-  for (const it of newItems) {
-    if (seen.has(it.id)) continue;
-    seen.add(it.id);
-    rows.push(it);
-    added += 1;
-  }
-  if (!added) return;
-  const keys = [];
-  for (let i = 0; i < rows.length; i += SKILLSMP_CHUNK_SIZE) {
-    const k = `${SKILLSMP_HTML_CATALOG_KEY}:c${Math.floor(i / SKILLSMP_CHUNK_SIZE)}`;
-    await cache.put(k, rows.slice(i, i + SKILLSMP_CHUNK_SIZE));
-    keys.push(k);
-  }
-  await cache.put(`${SKILLSMP_HTML_CATALOG_KEY}:keys`, keys);
+  const fresh = (Array.isArray(newItems) ? newItems : []).filter((it) => it && it.id && !seen.has(it.id));
+  if (!fresh.length) return 0;
+  // 0.5.306：只追加不重写——旧实现「读回全部→合并→全量重写」，读丢一次目录就缩水。
+  await appendChunked(cache, SKILLSMP_HTML_CATALOG_KEY, fresh, SKILLSMP_HTML_TTL);
+  return fresh.length;
 }
 
 /**

@@ -87,6 +87,29 @@ export async function putChunked(cache, baseKey, rows, ttlMs) {
   return true;
 }
 
+/**
+ * 0.5.306：只追加不重写的分片写入。putChunked 是「读回全部 → 合并 → 全量重写」，
+ * 任一环读丢（TTL/文件缺失/并发覆盖）目录就整体缩水（真机：13,311 行两轮后掉到 ~6.7k）。
+ * 追加协议：新分片从现有 keys 的下一个索引开始写，keys 只增不减，读时按序拼回。
+ */
+export async function appendChunked(cache, baseKey, rows, ttlMs, chunkRows = CHUNK_ROWS) {
+  if (!cache || !Array.isArray(rows) || !rows.length) return 0;
+  let keys = (await cache.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined));
+  if (!Array.isArray(keys)) keys = [];
+  const ttl = typeof ttlMs === 'number' ? ttlMs : undefined;
+  let idx = keys.length;
+  let written = 0;
+  for (let i = 0; i < rows.length; i += chunkRows) {
+    const k = baseKey + ':c' + idx;
+    await cache.put(k, rows.slice(i, i + chunkRows), ttl);
+    keys.push(k);
+    idx += 1;
+    written += Math.min(chunkRows, rows.length - i);
+  }
+  await cache.put(baseKey + ':keys', keys, ttl);
+  return written;
+}
+
 export async function getChunked(cache, baseKey, ttlMs) {
   if (!cache) return null;
   const keys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
