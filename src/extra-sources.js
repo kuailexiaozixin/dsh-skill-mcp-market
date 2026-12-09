@@ -2676,6 +2676,7 @@ async function skillsMpSitemapSeed(cache) {
 const SKILLSMP_PREFIX_PROGRESS = "skillsmp_prefix_progress";
 let __skillsMpPrefixFlight = null;
 
+const SKILLSMP_429_BACKOFF_MS = 15000;
 export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, maxPages = 20 } = {}) {
   if (!cache) return 0;
   if (__skillsMpPrefixFlight) return __skillsMpPrefixFlight;
@@ -2698,10 +2699,19 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
       if (Date.now() > deadline) break;
       const q = prefixes[i];
       for (let page = 1; page <= maxPages; page += 1) {
-        const payload = await getJsonEscalating(
+        let payload = await getJsonEscalating(
           `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
           { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
         ).catch(() => null);
+        // 0.5.310：上游 429 限流时退避重查，而不是把该前缀当「没数据」跳过（旧实现会把大量
+        // 前缀误标完成、目录缺口永久存在）。退避一次仍失败则跳过本页、继续下一个前缀。
+        if (!payload && Date.now() + 15000 < deadline + SKILLSMP_429_BACKOFF_MS) {
+          await new Promise((r) => setTimeout(r, SKILLSMP_429_BACKOFF_MS));
+          payload = await getJsonEscalating(
+            `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
+            { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
+          ).catch(() => null);
+        }
         const rows = payload && payload.data && Array.isArray(payload.data.skills) ? payload.data.skills : [];
         if (!rows.length) break;
         const fresh = [];

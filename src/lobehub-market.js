@@ -261,7 +261,7 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
     const byId = new Map();
     const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL);
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
-    const flushedMp = new Set([...byId.keys()]);
+    const flushedMcp = new Set([...byId.keys()]);
     const before = byId.size;
     const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
     for (; i < prefixes.length; i += 1) {
