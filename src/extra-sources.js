@@ -2690,6 +2690,7 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
     } else {
       for (const a of letters) for (const b of letters) for (const c of letters) prefixes.push(a + b + c);
     }
+    let i = Math.max(0, Number(progress.next) || 0);
     // 0.5.315：进度只准前进。宿主泵与 ad-hoc 泵可能并发写同一份进度文件，
     // 后启动实例读到旧值会把进度往回写（真机 5,920 → 3,660），已处理前缀被重复
     // 处理、白烧上游配额。起始点抬到当前磁盘值之上。
@@ -2707,7 +2708,6 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
         await cache.put(SKILLSMP_PREFIX_PROGRESS, { next, len: ln }).catch(() => {});
       }
     };
-    let i = Math.max(0, Number(progress.next) || 0);
     const prior = await skillsMpCatalogRows(cache);
     const seen = new Set(prior.map((r) => r.id));
     const before = seen.size;
