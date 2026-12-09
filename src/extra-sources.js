@@ -2598,16 +2598,9 @@ const SKILLSMP_HTML_TTL = 24 * 3600 * 1000;
 const SKILLSMP_CHUNK_SIZE = 2000;
 async function skillsMpCatalogRows(cache) {
   if (!cache) return [];
-  const keys = (await cache.get(`${SKILLSMP_HTML_CATALOG_KEY}:keys`, SKILLSMP_HTML_TTL).catch(() => undefined)) || [];
-  const rows = [];
-  for (const k of Array.isArray(keys) ? keys : []) {
-    const part = await cache.get(k, SKILLSMP_HTML_TTL).catch(() => undefined);
-    if (Array.isArray(part)) rows.push(...part);
-  }
-  // 兼容：旧整表键仍能读
-  const legacy = await cache.get(SKILLSMP_HTML_CATALOG_KEY, SKILLSMP_HTML_TTL).catch(() => undefined);
-  if (Array.isArray(legacy) && legacy.length) rows.push(...legacy);
-  return rows;
+  // 0.5.307：读写同一套存储（先前读走 LRU 缓存目录、写走 catalogs 专用目录，两边不一致）
+  const rows = await getChunked(cache, SKILLSMP_HTML_CATALOG_KEY, SKILLSMP_HTML_TTL).catch(() => undefined);
+  return Array.isArray(rows) ? rows : [];
 }
 
 async function skillsMpAppendCatalog(cache, newItems) {

@@ -73,17 +73,62 @@ const CACHE_RETAIN_BYTES = 16 * 1024 * 1024;
  * 按固定行数切片，另存一份 keys 清单；读时按序拼回。旧整表键作为兼容回落。
  */
 const CHUNK_ROWS = 4000;
+/**
+ * 0.5.307：目录专用存储。大表原先走市场缓存根（~/.dsh/market/cache），该目录会受宿主侧
+ * 清理影响（真机：skillsmp/MCP 分片一夜归零，13,258 行目录清零）。目录是「取全」的成果，
+ * 不能放在会被清掉的缓存里 ⇒ 改存兄弟目录 ~/.dsh/market/catalogs，fs 直写（含 TTL），
+ * 不再经过 makeCache 的 16MB LRU。
+ */
+const __catalogStores = new Map();
+function catalogStore(cache) {
+  const root = cache && typeof cache.__dir === "string" ? cache.__dir : null;
+  if (!root) return null;
+  let st = __catalogStores.get(root);
+  if (st) return st;
+  const dir = join(join(root, ".."), "catalogs");
+  const file = (k) => join(dir, String(k).replace(/[^A-Za-z0-9_.-]/g, "_") + ".json");
+  st = {
+    dir,
+    async get(k, ttlMs) {
+      try {
+        const p = file(k);
+        if (!fs.existsSync(p)) return undefined;
+        const parsed = JSON.parse(await fs.promises.readFile(p, "utf8"));
+        if (typeof ttlMs === "number" && Date.now() - Number(parsed.at || 0) > ttlMs) return undefined;
+        return parsed.value;
+      } catch { return undefined; }
+    },
+    async put(k, v) {
+      try {
+        await fs.promises.mkdir(dir, { recursive: true });
+        await fs.promises.writeFile(file(k), JSON.stringify({ at: Date.now(), value: v }), "utf8");
+      } catch { /* best-effort */ }
+    },
+  };
+  __catalogStores.set(root, st);
+  return st;
+}
+
+/** 分片读写的落点：有专用目录就走专用目录，否则退回传入的 cache 对象。 */
+function chunkSink(cache) {
+  const st = catalogStore(cache);
+  return {
+    async get(k, ttlMs) { return st ? st.get(k, ttlMs) : cache.get(k, ttlMs); },
+    async put(k, v) { return st ? st.put(k, v) : cache.put(k, v); },
+  };
+}
 export async function putChunked(cache, baseKey, rows, ttlMs) {
   if (!cache || !Array.isArray(rows) || !rows.length) return false;
+  const sink = chunkSink(cache);
   const chunks = [];
   for (let i = 0; i < rows.length; i += CHUNK_ROWS) chunks.push(rows.slice(i, i + CHUNK_ROWS));
   const keys = [];
   for (let i = 0; i < chunks.length; i += 1) {
     const k = `${baseKey}:c${i}`;
-    await cache.put(k, chunks[i], typeof ttlMs === "number" ? ttlMs : undefined);
+    await sink.put(k, chunks[i]);
     keys.push(k);
   }
-  await cache.put(`${baseKey}:keys`, keys, typeof ttlMs === "number" ? ttlMs : undefined);
+  await sink.put(`${baseKey}:keys`, keys);
   return true;
 }
 
@@ -94,34 +139,36 @@ export async function putChunked(cache, baseKey, rows, ttlMs) {
  */
 export async function appendChunked(cache, baseKey, rows, ttlMs, chunkRows = CHUNK_ROWS) {
   if (!cache || !Array.isArray(rows) || !rows.length) return 0;
-  let keys = (await cache.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined));
+  const sink = chunkSink(cache);
+  let keys = (await sink.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined));
   if (!Array.isArray(keys)) keys = [];
   const ttl = typeof ttlMs === 'number' ? ttlMs : undefined;
   let idx = keys.length;
   let written = 0;
   for (let i = 0; i < rows.length; i += chunkRows) {
     const k = baseKey + ':c' + idx;
-    await cache.put(k, rows.slice(i, i + chunkRows), ttl);
+    await sink.put(k, rows.slice(i, i + chunkRows));
     keys.push(k);
     idx += 1;
     written += Math.min(chunkRows, rows.length - i);
   }
-  await cache.put(baseKey + ':keys', keys, ttl);
+  await sink.put(baseKey + ':keys', keys);
   return written;
 }
 
 export async function getChunked(cache, baseKey, ttlMs) {
   if (!cache) return null;
-  const keys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  const sink = chunkSink(cache);
+  const keys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
   if (Array.isArray(keys) && keys.length) {
     const out = [];
     for (const k of keys) {
-      const part = await cache.get(k, ttlMs).catch(() => undefined);
+      const part = await sink.get(k, ttlMs).catch(() => undefined);
       if (Array.isArray(part)) out.push(...part);
     }
     if (out.length) return out;
   }
-  const legacy = await cache.get(baseKey, ttlMs).catch(() => undefined);
+  const legacy = await sink.get(baseKey, ttlMs).catch(() => undefined);
   return Array.isArray(legacy) && legacy.length ? legacy : null;
 }
 
@@ -150,6 +197,7 @@ export function makeCache(dir, opts = {}) {
     }
   };
   return {
+    __dir: dir,
     async get(key, ttlMs) {
       const hit = memory.get(key);
       if (hit) {
@@ -323,6 +371,7 @@ const SKILLS_SH_OWNER_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/<]+)\/?$/i
 // 旧 skillsShFetchOwnerSkills 按「### source」Markdown 标题解析（真页面无此
 // 形态）+ 链接兜底，靠兜底偶尔命中——解析主路径是假的，本批换成真形态。
 function skillsShFlightText(html) {
+  const sink = chunkSink(cache);
   const chunks = [];
   for (const m of String(html || "").matchAll(/self\.__next_f\.push\(\[1,"((?:\\.|[^"\\])*)"\]\)/g)) {
     try { chunks.push(JSON.parse('"' + m[1] + '"')); } catch { /* 单块破损不拖全页 */ }
