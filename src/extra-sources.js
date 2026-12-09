@@ -2690,6 +2690,23 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
     } else {
       for (const a of letters) for (const b of letters) for (const c of letters) prefixes.push(a + b + c);
     }
+    // 0.5.315：进度只准前进。宿主泵与 ad-hoc 泵可能并发写同一份进度文件，
+    // 后启动实例读到旧值会把进度往回写（真机 5,920 → 3,660），已处理前缀被重复
+    // 处理、白烧上游配额。起始点抬到当前磁盘值之上。
+    {
+      const diskNow = (await cache.get(SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
+      const dNext = Number(diskNow.next) || 0;
+      const dLen = Number(diskNow.len) || 2;
+      if (dLen > len || (dLen === len && dNext > i)) i = dNext;
+    }
+    const saveSkillsMpProgress = async (next, ln) => {
+      const cur = (await cache.get(SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
+      const cNext = Number(cur.next) || 0;
+      const cLen = Number(cur.len) || 2;
+      if (ln > cLen || (ln === cLen && next > cNext)) {
+        await cache.put(SKILLSMP_PREFIX_PROGRESS, { next, len: ln }).catch(() => {});
+      }
+    };
     let i = Math.max(0, Number(progress.next) || 0);
     const prior = await skillsMpCatalogRows(cache);
     const seen = new Set(prior.map((r) => r.id));
@@ -2737,15 +2754,15 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
         if (fresh.length) await skillsMpAppendCatalog(cache, fresh);
         if (rows.length < limit) break;
       }
-      if (i % 10 === 9) await cache.put(SKILLSMP_PREFIX_PROGRESS, { next: i + 1, len }).catch(() => {});
+      if (i % 10 === 9) await saveSkillsMpProgress(i + 1, len).catch(() => {});
     }
     const finished = i >= prefixes.length;
     // 0.5.304：一轮跑完自动升级前缀长度（2 字母 676 个 ≈ 67.6 万容量 → 3 字母 17,576 个 ≈ 千万级），
     // 否则目录永远停在 2 字母覆盖上，与「取全」目标南辕北辙。
     if (finished && len === 2) {
-      await cache.put(SKILLSMP_PREFIX_PROGRESS, { next: 0, len: 3 }).catch(() => {});
+      await saveSkillsMpProgress(0, 3).catch(() => {});
     } else {
-      await cache.put(SKILLSMP_PREFIX_PROGRESS, finished ? { next: prefixes.length, len } : { next: i, len }).catch(() => {});
+      await saveSkillsMpProgress(finished ? prefixes.length : i, len).catch(() => {});
     }
     return seen.size - before;
   })();

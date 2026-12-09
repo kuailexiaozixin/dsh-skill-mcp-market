@@ -136,7 +136,8 @@ console.log('');
 console.log('H10 前缀枚举泵（0.5.302：对官网 456 万的正面攻坚）');
 {
   check('H10a pumpSkillsMpPrefixes 导出', /export async function pumpSkillsMpPrefixes/.test(es), 'missing');
-  check('H10a2 前缀泵轮转 + 跑完自动升 3 字母（0.5.304）', /startSkillsMpPrefixPump/.test(es) && /next: 0, len: 3/.test(es), 'no rotation/advance');
+  check('H10a2 前缀泵轮转 + 跑完自动升 3 字母（0.5.304/0.5.315）',
+    /startSkillsMpPrefixPump/.test(es) && /saveSkillsMpProgress\(0, 3\)/.test(es), 'no rotation/advance');
   check('H10a3 前缀泵可停手（stopSkillsMpPrefixPump，测试/关停可用）', /export function stopSkillsMpPrefixPump/.test(es), 'no stop');
   check('H10b 断点续跑（进度键落盘）', /skillsmp_prefix_progress/.test(es), 'no progress key');
   check('H10c 每查询上限 1,000 / limit 50 的实测口径写进代码', /maxPages = 20/.test(es), 'missing cap');
