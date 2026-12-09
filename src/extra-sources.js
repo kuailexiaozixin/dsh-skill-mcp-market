@@ -3151,6 +3151,27 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
       // 取不到才落回下面的 blocked 收尾。本地已攒的行优先——bItems 非空时不打这条
       //（既有口径「已取回的目录照样服务」不变）。带显式排序时排序语义与 HTML 通路
       // 不合，跳过救援，走既有收尾。
+      // 0.5.312：纯浏览/纯分类且上游 403 时，直接读本地目录（sitemap + 前缀累积的真实取回量）
+      // 切片服务——不依赖 fetchHtml/fetchJson（聚合层可能都不传），目录够就交付，不够才回落
+      // 既有关门人话。
+      if (!sort) {
+        const dirRows = await skillsMpCatalogRows(cache).catch(() => []);
+        if (Array.isArray(dirRows) && dirRows.length > 100) {
+          const start = (p - 1) * size;
+          return {
+            source: "skillsmp",
+            items: dirRows.slice(start, start + size).map((raw) => skillsMpItemOf(raw, "")),
+            total: dirRows.length,
+            totalPages: Math.max(1, Math.ceil(dirRows.length / size)),
+            hasMore: start + size < dirRows.length,
+            serverFacet: false,
+            facetUsed: "",
+            windowed: true,
+            catalogProgressive: true,
+            hint: "skillsmp 本地目录共 " + dirRows.length.toLocaleString() + " 条（站点索引 + 前缀枚举累积中，翻页会继续往后取）",
+          };
+        }
+      }
       if (bItems.length === 0 && !sort && (typeof fetchHtml === "function" || fetchJson === getJsonEscalating)) {
         const rescued = await searchSkillsMpHtmlBrowse({ page: p, pageSize: size, category: facet, cache, fetchHtml: fetchHtml || null, sort }).catch(() => null);
         if (rescued && rescued.items && rescued.items.length > 0) return rescued;

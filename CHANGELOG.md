@@ -1,4 +1,13 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.312 — skillsmp 纯浏览目录救援不依赖 fetch（聚合层 403 也能读本地目录）（2026-12-10）
+
+0.5.309/0.5.311 的目录救援在 catch 块内（extend 抛 403 时触发），但 403 走的是
+cat.blocked=true（不抛），catch 不触发；cat.blocked 分支的 HTML 救援又依赖
+fetchHtml/fetchJson，聚合层可能都不传 ⇒ 目录永远读不到。
+现 cat.blocked 分支直接读 skillsMpCatalogRows（不依赖任何 fetch），目录>100 条就切片
+服务。
+
+测试：html-browse 32/0、blocked-upstream 26/0、dead-exports 69/0、fanout 211/0。
 ## 0.5.311 — MCP 前缀泵 429 退避（同 skillsmp 修复口径）（2026-12-10）
 
 旧实现 catch { break; }：CLI 遇 429/网络抖动直接把该前缀当「没数据」跳过并标记完成，
