@@ -143,6 +143,13 @@ console.log('H10 前缀枚举泵（0.5.302：对官网 456 万的正面攻坚）
   check('H10e sitemap 追加层（popular + discovered）', /skills-popular\.xml/.test(es) && /skills-discovered\.xml/.test(es), 'no sitemap layer');
 }
 console.log('');
+console.log('H11 纯浏览读本地目录（0.5.303：总数反映真实取回量，随前缀泵增长）');
+{
+  check('H11a 纯浏览目录分支存在（rows.length > 100 才接管）', /rows\.length > 100/.test(es), 'no browse catalog branch');
+  check('H11b 目录行数即 total（随泵增长，不再是上游 8,377 口径）', /total: rows\.length/.test(es), 'total not from catalog');
+  check('H11c 排序/查询/分类不走纯浏览分支（排序语义不篡改）', /!sort && cache\) \{\s*\n\s*const rows = await skillsMpCatalogRows/.test(es), 'guard missing');
+}
+console.log('');
 const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
 check('H7 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skillsmp-html-browse.mjs'), 'not registered');
 check('H8 判据数 >= 12', passed + failed + 1 >= 12, 'p=' + passed + ' f=' + failed);

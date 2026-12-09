@@ -243,9 +243,9 @@ export function startLobehubMcpPump(cache, run = runCli) {
 
 let __mcpPumpLazyStarted = false;
 function __ensureMcpPumpLazy(cache, run) {
-  if (!cache || __mcpPumpLazyStarted) return;
+  if (!cache || __mcpPumpLazyStarted || process.env.DSH_MARKET_NO_AUTO_PUMP === '1') return;
   __mcpPumpLazyStarted = true;
-  const t = setTimeout(() => { void pumpLobehubMcpCatalog(cache, run).catch(() => {}); }, 20000);
+  const t = setTimeout(() => { void pumpLobehubMcpCatalog(cache, run).catch(() => {}); }, 120000);
   if (t && t.unref) t.unref();
 }
 export async function searchLobeHubMarket({ query = "", pageSize = 24, category = "", sort = "", page = 1, cache, run = runCli } = {}) {

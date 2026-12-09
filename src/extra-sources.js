@@ -17,7 +17,7 @@ const isWinCli = process.platform === "win32";
 // 即刻跑真网络会占住事件循环导致进程不退出（真机：CI test-cache-root-parity 420s 超时）。
 let __lobehubPumpsLazyStarted = false;
 function __ensureLobehubPumpsLazy(cache) {
-  if (!cache || __lobehubPumpsLazyStarted) return;
+  if (!cache || __lobehubPumpsLazyStarted || process.env.DSH_MARKET_NO_AUTO_PUMP === '1') return;
   __lobehubPumpsLazyStarted = true;
   __deferPump(() => {
     void pumpLobehubSkillsCatalog(cache).catch(() => {});
@@ -26,7 +26,7 @@ function __ensureLobehubPumpsLazy(cache) {
 }
 let __skillsMpSeedLazyStarted = false;
 function __ensureSkillsMpSeedLazy(cache) {
-  if (!cache || __skillsMpSeedLazyStarted) return;
+  if (!cache || __skillsMpSeedLazyStarted || process.env.DSH_MARKET_NO_AUTO_PUMP === '1') return;
   __skillsMpSeedLazyStarted = true;
   __deferPump(() => {
     void Promise.resolve(seedSkillsMpIndex(cache)).catch(() => {});
@@ -35,7 +35,7 @@ function __ensureSkillsMpSeedLazy(cache) {
   });
 }
 function __deferPump(start) {
-  const t = setTimeout(start, 20000);
+  const t = setTimeout(start, 120000);
   if (t && t.unref) t.unref();
 }
 function cliRun(pkg, args, { timeoutMs = 120000, env = {} } = {}) {
@@ -2992,6 +2992,25 @@ export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cach
     }
   }
   if (q) return searchSkillsMpV1({ query: q, page: p, pageSize: size, sort, cache, fetchJson });
+  // 0.5.303：纯浏览（无查询、无分类、无显式排序）也读本地目录——总数反映真实取回量
+  //（站点索引 11,288 + 前缀枚举累积），并随后台泵持续增长，不再停在上游索引口径 8,377。
+  if (!sort && cache) {
+    const rows = await skillsMpCatalogRows(cache).catch(() => []);
+    if (Array.isArray(rows) && rows.length > 100) {
+      const start = (p - 1) * size;
+      return {
+        source: "skillsmp",
+        items: rows.slice(start, start + size),
+        total: rows.length,
+        totalPages: Math.max(1, Math.ceil(rows.length / size)),
+        hasMore: start + size < rows.length,
+        serverFacet: false,
+        facetUsed: "",
+        windowed: true,
+        hint: "skillsmp 本地目录共 " + rows.length.toLocaleString() + " 条（站点索引 + 前缀枚举累积中，翻页会继续往后取）",
+      };
+    }
+  }
   // 0.5.288：无关键词（纯浏览/纯分类）改走网页服务端分页通路（见
   // searchSkillsMpHtmlBrowse 注释）。排序参数在 HTML 通路上无对应物：
   // 只有默认浏览走这条；带显式排序的浏览仍走下面既有通路（其排序语义由

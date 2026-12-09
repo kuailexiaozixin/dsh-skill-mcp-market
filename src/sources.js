@@ -1906,6 +1906,17 @@ export async function searchSkills({ query, source = "all", page = 1, pageSize =
  * skillsmp is a paged upstream). Runs in the background so the first panel open is already populated.
  */
 export async function warmMarketCache(cache = fallbackCache) {
+  // 0.5.303：五泵 + skills.sh 枚举延迟 120s 启动（unref）。预热即刻返回；短生命进程
+  // （测试）在定时器触发前即退出，不再被后台取数占住事件循环（CI 超时根因）。
+  const __pumpT = setTimeout(() => {
+    try { startSkillsMpPump(cache); } catch {}
+    try { startClawHubPump(cache); } catch {}
+    try { startTailResumePump(cache); } catch {}
+    try { startModelScopePump(cache); } catch {}
+    try { startTrustToolsPump(cache); } catch {}
+    try { void Promise.resolve(skillsShFullEnumCatalog(cache)).catch(() => {}); } catch {}
+  }, 120000);
+  if (__pumpT && __pumpT.unref) __pumpT.unref();
   // 0.5.190：skillsmp 目录补链泵挂在这里——宿主起来就挂一次，之后每 SKILLSMP_PUMP_GAP_MS
   // 推进队列里的一面（队列由用户翻页 + 词表播种）。定时器 unref，不阻止进程退出；
   // 重复调用（test-nocache 无参也走到这里）由 startSkillsMpPump 内部幂等挡住。

@@ -67,11 +67,12 @@ const limit = poolLimit(process.env.DSH_GATE_PARALLEL, suites.length);
 // spawnSync 返回的是替身的 {status:0,stdout:''} —— 继承看起来生效、实际是自欺。
 // 显式加进 argv 让「注入了没有」在门日志里可见、可锁。
 const replayMode = process.env.DSH_REPLAY_MODE || process.env.DSH_REPLAY || '';
+const gateEnvBase = { ...process.env, DSH_MARKET_NO_AUTO_PUMP: process.env.DSH_MARKET_NO_AUTO_PUMP || '1' };
 const replayOn = replayMode === 'record' || replayMode === '1' || replayMode === 'replay';
 const replayArgs = replayOn ? ['--import=' + pathToFileURL(path.join(import.meta.dirname, 'replay', 'preload.mjs')).href] : [];
 const replayEnv = replayOn
-  ? { ...process.env, DSH_REPLAY_DIR: process.env.DSH_REPLAY_DIR || path.join(W, 'test', 'replay', 'store') }
-  : process.env;
+  ? { ...gateEnvBase, DSH_REPLAY_DIR: process.env.DSH_REPLAY_DIR || path.join(W, 'test', 'replay', 'store') }
+  : gateEnvBase;
 // 未命中账本放临时区：它是门运行时产物，不是档案的一部分 —— 混进 store 会被一起提交，
 // 也会污染「档案大小」这个度量。按 pid 隔离避免并发门互踩，门结束时整目录删除。
 // 父目录必须走 safeTempDir()（test-temp-hygiene 锁：裸 os.tmpdir() 与 mkdtempSync 都判红）。
