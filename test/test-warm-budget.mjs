@@ -81,7 +81,7 @@ console.log('\nTest 3: 预算与错误上限的文本锁（不联网，门内必
     ['循环条件里带着连续错误上限', /while\s*\([^)]*consecutiveErrors < 3[^)]*\)/],
     ['默认预算是有限字面量 1200', /const budget = Math\.max\(50, Number\(options\.budget\) \|\| 1200\);/],
     ['游标断掉时立刻收工（不空转补页）', /if \(!batch\.length \|\| !next \|\| next === cursor\) \{ done = true; break; \}/],
-    ['爬完把游标与 done 落缓存（复用而非重爬）', /cache\.put\(CLAWHUB_CATALOG_KEY, \{ rows, cursor, done \}\)/],
+    ['爬完把行落分片（复用而非重爬）', /clawhubAppendCatalog\(cache, rows\)/],
   ];
   for (const [name, re] of LOCKS) check(name, re.test(body), '体内未出现该形态');
   const MUTANTS = [
