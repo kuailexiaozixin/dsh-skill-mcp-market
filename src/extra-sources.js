@@ -13,6 +13,31 @@ import { putChunked, getChunked } from "./sources.js";
 import { execFile } from "node:child_process";
 import { safeTempDir, childEnv } from "./home.js";
 const isWinCli = process.platform === "win32";
+// 0.5.300：泵首跑延迟 + unref。预热路径（warmMarketCache）在测试/短生命进程里也会执行，
+// 即刻跑真网络会占住事件循环导致进程不退出（真机：CI test-cache-root-parity 420s 超时）。
+let __lobehubPumpsLazyStarted = false;
+function __ensureLobehubPumpsLazy(cache) {
+  if (!cache || __lobehubPumpsLazyStarted) return;
+  __lobehubPumpsLazyStarted = true;
+  __deferPump(() => {
+    void pumpLobehubSkillsCatalog(cache).catch(() => {});
+    void pumpLobehubSkillPrefixes(cache).catch(() => {});
+  });
+}
+let __skillsMpSeedLazyStarted = false;
+function __ensureSkillsMpSeedLazy(cache) {
+  if (!cache || __skillsMpSeedLazyStarted) return;
+  __skillsMpSeedLazyStarted = true;
+  __deferPump(() => {
+    void Promise.resolve(seedSkillsMpIndex(cache)).catch(() => {});
+    // 0.5.302：前缀枚举（百万级攻坚）也挂同一懒启动；单实例守卫，跑完即释放。
+    void Promise.resolve(pumpSkillsMpPrefixes(cache)).catch(() => {});
+  });
+}
+function __deferPump(start) {
+  const t = setTimeout(start, 20000);
+  if (t && t.unref) t.unref();
+}
 function cliRun(pkg, args, { timeoutMs = 120000, env = {} } = {}) {
   // 0.5.277：childEnv() 兜底 Windows 系统键，防 Electron 裁剪环境让 npx 孙进程
   // 拿不到 SystemDrive 等，把字面量 %SystemDrive% 目录建进 cwd、CLI 找不到
@@ -1617,10 +1642,13 @@ export async function pumpLobehubSkillsCatalog(cache) {
 
 export function startLobehubSkillsPump(cache) {
   if (!cache || __lobehubSkillsPumpFlight) return { armed: Boolean(__lobehubSkillsPumpFlight) };
-  void pumpLobehubSkillsCatalog(cache).catch(() => {});
-  // 0.5.300：分类窗口只有 500/类（分类和 33.4 万），前缀枚举是第二覆盖层——
-  // 搜索路径每查询可深翻 500 条，按 2 字母前缀 676 个扫一遍即可覆盖全库。
-  void pumpLobehubSkillPrefixes(cache).catch(() => {});
+  // 0.5.300：首跑延迟 + unref。预热时即刻跑会在测试/短生命进程里把事件循环占住不退出
+  // （test-cache-root-parity 的真机症状：CI 420s 超时杀死）。unref 的定时器不阻止进程退出。
+  const t = setTimeout(() => {
+    void pumpLobehubSkillsCatalog(cache).catch(() => {});
+    void pumpLobehubSkillPrefixes(cache).catch(() => {});
+  }, 30000);
+  if (t && t.unref) t.unref();
   return { armed: true };
 }
 
@@ -1766,6 +1794,7 @@ async function searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache }) {
 }
 
 export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "" }) {
+  __ensureLobehubPumpsLazy(cache);
   const p = Math.max(1, Number(page) || 1);
   const size = Math.max(1, Number(pageSize) || 24);
   const sortKey = String(sort || "").trim();
@@ -2595,12 +2624,117 @@ async function skillsMpAppendCatalog(cache, newItems) {
  * 浏览时逐页也会汇总，但那是「用户翻到哪页算哪页」；播种让检索/筛选一开始就覆盖全索引。
  * 单例守卫 + 逐页缓存，重复点火零请求（页命中同样汇总）。
  */
+/** 0.5.301：官方 sitemap 追加层——skills-popular(8,377) + skills-discovered(2,911) 全部并入。 */
+const SKILLSMP_SITEMAP_SKILLS = [
+  'https://skillsmp.com/sitemaps/skills-popular.xml',
+  'https://skillsmp.com/sitemaps/skills-discovered.xml',
+];
+
+async function skillsMpSitemapSeed(cache) {
+  const rows = [];
+  for (const url of SKILLSMP_SITEMAP_SKILLS) {
+    try {
+      const xml = await pythonText(url, { headers: { accept: 'text/xml,application/xml,*/*' }, timeoutMs: 60000 });
+      for (const m of String(xml || '').matchAll(/<loc>([^<]+)<\/loc>/g)) {
+        const u = m[1].trim();
+        if (/\/creators\/[^/]+\/[^/]+\/[^/]+$/.test(u)) rows.push(u);
+      }
+    } catch { /* 单个 sitemap 取不到不影响其它 */ }
+  }
+  if (!rows.length) return 0;
+  const cards = rows.map((u) => skillsMpCardFromLd({ url: u, name: decodeURIComponent(u.split('/').pop() || '') }, ''));
+  const prior = await skillsMpCatalogRows(cache);
+  const seen = new Set(prior.map((r) => r.id));
+  const fresh = [];
+  for (const c of cards) { if (!seen.has(c.id)) { seen.add(c.id); fresh.push(c); } }
+  if (fresh.length) await skillsMpAppendCatalog(cache, fresh);
+  return fresh.length;
+}
+
+/**
+ * 0.5.302：skillsmp 前缀枚举泵（对「官网 456 万」的正面攻坚）。
+ *
+ * 事实（2026-12-09 实测）：站点首页宣称的 4,565,605 = 已索引 SKILL.md 份数；可浏览索引
+ * 只有 sitemap 的 11,288 条；而 v1 搜索分页每查询最多翻到 1,000 条（page 21 到顶后
+ * 钳制），limit 上限 50。前缀枚举是唯一能在客户端把目录推到百万级的通路：
+ *   2 字母前缀 676 个 × 1,000 = 67.6 万容量；3 字母 17,576 个 ⇒ 千万级容量。
+ * 断点续跑（进度落盘）、单例守卫、懒启动（不在预热时跑，避免占住短生命进程）。
+ */
+const SKILLSMP_PREFIX_PROGRESS = "skillsmp_prefix_progress";
+let __skillsMpPrefixFlight = null;
+
+export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, maxPages = 20 } = {}) {
+  if (!cache) return 0;
+  if (__skillsMpPrefixFlight) return __skillsMpPrefixFlight;
+  __skillsMpPrefixFlight = (async () => {
+    const progress = (await cache.get(SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || { next: 0, len: 2 };
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const prefixes = [];
+    const len = Math.max(2, Number(progress.len) || 2);
+    if (len === 2) {
+      for (const a of letters) for (const b of letters) prefixes.push(a + b);
+    } else {
+      for (const a of letters) for (const b of letters) for (const c of letters) prefixes.push(a + b + c);
+    }
+    let i = Math.max(0, Number(progress.next) || 0);
+    const prior = await skillsMpCatalogRows(cache);
+    const seen = new Set(prior.map((r) => r.id));
+    const before = seen.size;
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 600000);
+    for (; i < prefixes.length; i += 1) {
+      if (Date.now() > deadline) break;
+      const q = prefixes[i];
+      for (let page = 1; page <= maxPages; page += 1) {
+        const payload = await getJsonEscalating(
+          `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
+          { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
+        ).catch(() => null);
+        const rows = payload && payload.data && Array.isArray(payload.data.skills) ? payload.data.skills : [];
+        if (!rows.length) break;
+        const fresh = [];
+        for (const raw of rows) {
+          const card = {
+            id: `skillsmp:${raw.id || raw.name}`,
+            slug: raw.name || String(raw.id || ''),
+            name: raw.name || String(raw.id || ''),
+            description: raw.description || '',
+            source: 'skillsmp',
+            sourceLabel: 'skillsmp',
+            owner: raw.author || '',
+            homepage: raw.skillUrl || (raw.githubUrl || ''),
+            upstreamUrl: raw.githubUrl || '',
+            stars: Number(raw.stars) || 0,
+            category: String(raw.category || ''),
+            installable: Boolean(raw.githubUrl),
+          };
+          if (seen.has(card.id)) continue;
+          seen.add(card.id);
+          fresh.push(card);
+        }
+        if (fresh.length) await skillsMpAppendCatalog(cache, fresh);
+        if (rows.length < limit) break;
+      }
+      if (i % 10 === 9) await cache.put(SKILLSMP_PREFIX_PROGRESS, { next: i + 1, len }).catch(() => {});
+    }
+    const finished = i >= prefixes.length;
+    await cache.put(SKILLSMP_PREFIX_PROGRESS, finished ? { next: prefixes.length, len } : { next: i, len }).catch(() => {});
+    return seen.size - before;
+  })();
+  try {
+    return await __skillsMpPrefixFlight;
+  } finally {
+    __skillsMpPrefixFlight = null;
+  }
+}
+
 let __skillsMpIndexSeedFlight = null;
 export async function seedSkillsMpIndex(cache) {
   if (!cache) return 0;
   if (__skillsMpIndexSeedFlight) return __skillsMpIndexSeedFlight;
   __skillsMpIndexSeedFlight = (async () => {
     let added = 0;
+    // 0.5.301：官方 sitemap 追加层先跑（popular + discovered，一次 XML 一片）
+    const smFresh = await skillsMpSitemapSeed(cache).catch(() => 0);
     for (let up = 1; up <= 200; up += 1) {
       const pg = await fetchSkillsMpHtmlPage("", up, cache).catch(() => null);
       if (!pg || !pg.items.length) break;
@@ -2825,6 +2959,7 @@ async function searchSkillsMpHtmlBrowse({ page = 1, pageSize = 24, category = ""
 }
 
 export async function searchSkillsMp({ query = "", page = 1, pageSize = 24, cache, sort = "", category = "", fetchJson = getJsonEscalating, fetchHtml = null }) {
+  __ensureSkillsMpSeedLazy(cache);
   const q = String(query || "").trim();
   const p = Math.max(1, Number(page) || 1);
   // limit 上限按端点分治（0.5.272）：关键词态走 v1（上限 50），纯浏览/分类态走旧端点链

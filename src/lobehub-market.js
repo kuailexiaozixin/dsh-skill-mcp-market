@@ -232,11 +232,24 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
 
 export function startLobehubMcpPump(cache, run = runCli) {
   if (!cache || __lobehubMcpPumpFlight) return { armed: Boolean(__lobehubMcpPumpFlight) };
-  void pumpLobehubMcpCatalog(cache, run).catch(() => {});
+  // 0.5.300：首跑延迟 + unref——预热时即刻跑真网络会把测试/短生命进程占住不退出
+  // （CI test-cache-root-parity 420s 超时的根因）。
+  const t = setTimeout(() => {
+    void pumpLobehubMcpCatalog(cache, run).catch(() => {});
+  }, 30000);
+  if (t && t.unref) t.unref();
   return { armed: true };
 }
 
+let __mcpPumpLazyStarted = false;
+function __ensureMcpPumpLazy(cache, run) {
+  if (!cache || __mcpPumpLazyStarted) return;
+  __mcpPumpLazyStarted = true;
+  const t = setTimeout(() => { void pumpLobehubMcpCatalog(cache, run).catch(() => {}); }, 20000);
+  if (t && t.unref) t.unref();
+}
 export async function searchLobeHubMarket({ query = "", pageSize = 24, category = "", sort = "", page = 1, cache, run = runCli } = {}) {
+  __ensureMcpPumpLazy(cache, run);
   // The API rejects `--page-size 60` with "Bad Request"; 40 answers reliably.
   const size = Math.max(1, Math.min(40, Number(pageSize) || 24));
   const pageNumber = Math.max(1, Number(page) || 1);

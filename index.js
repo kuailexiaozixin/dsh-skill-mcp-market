@@ -2047,8 +2047,7 @@ function needsConfirmFor(patch, current) {
 
   // Warm the two slow catalogues in the background so the first panel open is instant.
   // A failed warmup is harmless: the search path retries on demand.
-  // 0.5.296：MCP 目录拼装泵挂启动链（分类并集，默认浏览读拼装集；单例守卫）。
-  startLobehubMcpPump(marketCache);
+  // 0.5.300：MCP 泵改懒启动（searchLobeHubMarket 里 ensure，不再预热即起）。
   void warmMarketCache(marketCache).catch((error) => {
     log("debug", `dsh-market warmup skipped: ${String((error && error.message) || error).slice(0, 120)}`);
   });

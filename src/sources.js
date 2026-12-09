@@ -1909,33 +1909,30 @@ export async function warmMarketCache(cache = fallbackCache) {
   // 0.5.190：skillsmp 目录补链泵挂在这里——宿主起来就挂一次，之后每 SKILLSMP_PUMP_GAP_MS
   // 推进队列里的一面（队列由用户翻页 + 词表播种）。定时器 unref，不阻止进程退出；
   // 重复调用（test-nocache 无参也走到这里）由 startSkillsMpPump 内部幂等挡住。
-  startSkillsMpPump(cache);
+  // 0.5.300：泵改为首次使用时懒启动（调用点 ensure），预热不再起泵：
+  //   在后台真实取数会把测试/短生命进程的事件循环占住不退出（CI test-cache-root-parity
+  //   420s 超时的根因——套件 15 checks 全过、进程却不退）。
+  // 0.5.298/0.5.300：seedSkillsMpIndex / lobehub 泵见对应 ensure*)。
   // 0.5.191：clawhub 挂同一套泵（m41100「确保所有技能被完整取回」）——目录进度 TTL 已改 7 天，
   // 后台每 30s 推一面，不再依赖用户翻页，也不再一夜清零。同样由内部幂等挡重复。
-  startClawHubPump(cache);
   // 0.5.298：skillsmp 站点可浏览索引全量播种（84 页 × 100 = 8,377 条）——检索/筛选读它。
   // 内部单例守卫，重复点火零请求；失败静默（下次翻页/检索仍会逐页汇总）。
-  void Promise.resolve(seedSkillsMpIndex(cache)).catch(() => {});
+  // 0.5.300：预热不再起泵。
   // 0.5.196（m43649 实质合规令）：tail 续取泵挂同一族——凡是被本地护栏撞停、挤不出新行、
   // 或取数半途失败的「其他」分类，记号都已落盘（TAIL_RESUME_KEY），这里每 TAIL_PUMP_GAP_MS
   // 真接着往后翻，直到上游说到底；补回的行在下一次 tail 取数时并进交付。内部幂等挡重复。
-  startTailResumePump(cache);
   // 0.5.199（m43649 实质合规令）：ModelScope 分区续取泵挂同一族——上游硬窗口只让看到
   // 30,000 行而目录共 89,211 条，过去是「播报取不到然后停手」，正是要禁的那一类。现在由
   // 词表普查 + 逐词取尽（超窗自动分裂子词）在后台接着取，补回的行在下一次取数时并进交付。
   // 内部幂等挡重复，定时器 unref 不阻止进程退出。
-  startModelScopePump(cache);
   // 0.5.226（m43649 实质合规令）：trusttools 后台续取泵挂同一族——整轮重试全败的页
   // 不再只报一句提示就停手：页键落盘（trusttools:pump:v1），泵每 TT_PUMP_GAP_MS 真重打，
   // 取到就写进与前台同一份页缓存，下一屏零上游请求交付整屏。内部幂等挡重复，
   // 定时器 unref 不阻止进程退出。
-  startTrustToolsPump(cache);
-  // 0.5.295：LobeHub 技能目录拼装泵（逐分类取齐拼装本地目录，默认浏览读拼装集）。
-  // 内部单例守卫挡重复点火，定时器/在途请求不阻止进程退出。
-  startLobehubSkillsPump(cache);
+  // 0.5.300：LobeHub 泵改为首次使用懒启动（searchLobeHubSkills/searchLobeHubMarket 里 ensure）。
   // 0.5.255 单例守卫：只点起后台单例泵、不等它跑完（冷启动跑满 8034 owner
   // 以小时计，预热必须快速返回；目录随泵推进增量落盘，browse 读已落盘部分）。
-  Promise.resolve(skillsShFullEnumCatalog(cache)).catch(() => {});
+  // 0.5.300：同上，延迟 + unref。
   const results = await Promise.allSettled([
     searchBrowseSh({ query: "", page: 1, pageSize: 24, cache }),
     searchLobeHubSkills({ query: "", page: 1, pageSize: 24, cache }),

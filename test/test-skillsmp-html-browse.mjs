@@ -133,6 +133,16 @@ console.log('H9 parseSkillsMpDomEnrichment（DOM 卡片简介/星数对齐）');
 }
 
 console.log('');
+console.log('H10 前缀枚举泵（0.5.302：对官网 456 万的正面攻坚）');
+{
+  check('H10a pumpSkillsMpPrefixes 导出', /export async function pumpSkillsMpPrefixes/.test(es), 'missing');
+  check('H10b 断点续跑（进度键落盘）', /skillsmp_prefix_progress/.test(es), 'no progress key');
+  check('H10c 每查询上限 1,000 / limit 50 的实测口径写进代码', /maxPages = 20/.test(es), 'missing cap');
+  check('H10d 挂懒启动（预热不跑，测试进程可退出）',
+    /__ensureSkillsMpSeedLazy[\s\S]{0,600}?pumpSkillsMpPrefixes\(cache\)/.test(es), 'not wired');
+  check('H10e sitemap 追加层（popular + discovered）', /skills-popular\.xml/.test(es) && /skills-discovered\.xml/.test(es), 'no sitemap layer');
+}
+console.log('');
 const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
 check('H7 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skillsmp-html-browse.mjs'), 'not registered');
 check('H8 判据数 >= 12', passed + failed + 1 >= 12, 'p=' + passed + ' f=' + failed);
