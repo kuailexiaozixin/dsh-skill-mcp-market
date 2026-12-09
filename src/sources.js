@@ -166,21 +166,23 @@ export async function getChunked(cache, baseKey, ttlMs) {
   const addArr = (arr) => {
     if (Array.isArray(arr)) for (const r of arr) if (!pick.has(rowKey(r))) pick.set(rowKey(r), r);
   };
-  // 先 catalogs 专用目录（新写者），回落读 cache 根（0.5.307 前的旧分片数据仍在 cache 根，
-  // 不回落会把 skills.sh 等已取回的目录读丢——真机：total 从 21 万掉到 54）。
-  let chunkKeys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
-  if (!Array.isArray(chunkKeys) || !chunkKeys.length) {
-    chunkKeys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  // 0.5.314：两个根的 keys 都要取并集——不能 catalogs 命中就不读 cache 根。
+  // 真机：skillsmp 目录 5 片写在 catalogs、78 片写在 cache 根（旧写者仍在写），
+  // 旧回落条件命中 catalogs 就 return，把 78 片全丢了（13,650 → 11,288）。
+  const catKeys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  const oldKeys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  const seenKeys = new Set();
+  const chunkKeys = [];
+  for (const kk of [catKeys, oldKeys]) {
+    if (Array.isArray(kk)) for (const k of kk) if (!seenKeys.has(k)) { seenKeys.add(k); chunkKeys.push(k); }
   }
   const raw = await cache.get(baseKey, ttlMs).catch(() => undefined);
   addArr(raw);
-  if (Array.isArray(chunkKeys) && chunkKeys.length) {
-    for (const k of chunkKeys) {
-      // 分片可能在 catalogs（新）或 cache 根（旧），两边都查。
-      let part = await sink.get(k, ttlMs).catch(() => undefined);
-      if (!Array.isArray(part)) part = await cache.get(k, ttlMs).catch(() => undefined);
-      addArr(part);
-    }
+  for (const k of chunkKeys) {
+    // 分片可能在 catalogs（新）或 cache 根（旧），两边都查。
+    let part = await sink.get(k, ttlMs).catch(() => undefined);
+    if (!Array.isArray(part)) part = await cache.get(k, ttlMs).catch(() => undefined);
+    addArr(part);
   }
   return pick.size ? [...pick.values()] : null;
 }

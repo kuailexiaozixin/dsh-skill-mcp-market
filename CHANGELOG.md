@@ -1,4 +1,13 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.314 — getChunked 取两个根 keys 的并集（修 skillsmp 78 片被丢：11,288→13,310）（2026-12-10）
+
+0.5.313 的回落条件是「catalogs 没有 keys 才读 cache 根」——而 skillsmp 两个根都有
+分片（5 片在 catalogs、78 片在 cache 根，旧写者进程还在写 cache 根），命中 catalogs
+即 return，把 78 片全丢了（面板 13,650 → 直调 11,288）。
+现两边 keys 全部取并集，分片也两边查，行级去重。
+
+测试：chunked 9/0、paging 43/0、dead-exports 69/0、fanout 211/0、cache-root-parity 15/0；
+skillsmp union 读回 13,310 行、skills.sh 121,006 行。
 ## 0.5.313 — getChunked 回落读 cache 根（修复 skills.sh 目录被读丢：21 万→54）（2026-12-10）
 
 0.5.307 把大表分片改写到 catalogs 专用目录后，读路径只查 catalogs，
