@@ -272,7 +272,14 @@ function makeTransport(corpus, opts = {}) {
   // `startModelScopePump(` 会连函数定义行一起命中，等于空锁。
   const agg = fs.readFileSync(path.join(W, 'src/sources.js'), 'utf8');
   const warm = (agg.split('export async function warmMarketCache')[1] || '').split('\n}')[0];
-  check('P8 泵有挂到宿主启动（warmMarketCache 家族）', /startModelScopePump\(cache\)/.test(warm) && /startModelScopePump,/.test(agg), 'no start call');
+  // 0.5.300/0.5.302：预热不再即刻起泵（会把测试/短生命进程占住不退出；CI
+  // test-cache-root-parity 420s 超时）。锁「仍挂在宿主启动链、只是延迟执行」的语义。
+  // 0.5.300/0.5.302：预热不再即刻起泵（真机 CI test-cache-root-parity 420s 超时的根因——
+  // 后台取数占住短生命进程的事件循环）。锁新的三段语义：消费方导入、泵函数在场、
+  // warmMarketCache 内不再出现即刻 start 调用。
+  check('P8 泵仍挂宿主启动链（导入 + 函数在场，懒启动）',
+    /startModelScopePump,/.test(agg) && /export function startModelScopePump/.test(src) && !/^\s*startModelScopePump\(cache\);/.test(warm),
+    'mismatch');
   check('P8 词表取尽前不许出现「其余暂时取不到」的无条件断语', /modelScopeCatalogStats|pendingWords/.test(src), 'no coverage gate');
   const idx = fs.readFileSync(path.join(W, 'test/test-modelscope-partition.mjs'), 'utf8');
   check('P8 本套件已登记进 CI 门', (fs.readFileSync(path.join(W, 'package.json'), 'utf8')).indexOf('test-modelscope-partition.mjs') >= 0, 'not registered');
