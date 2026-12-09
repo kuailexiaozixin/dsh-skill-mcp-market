@@ -228,7 +228,10 @@ console.log('Test 11: 源码锁——泵复用同一条链实现，翻页挂点�
   const warmBody = bodyOf('export async function warmClawHubCatalog(');
   check('未破 warmClawHubCatalog 的既有形态（预算/错误上限/落盘）', !!warmBody && /rows\.length < budget/.test(warmBody) && /consecutiveErrors < 3/.test(warmBody) && /cache\.put\(CLAWHUB_CATALOG_KEY, \{ rows, cursor, done \}\)/.test(warmBody), '');
   const sources = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'sources.js'), 'utf8').replace(/\r\n/g, '\n');
-  check('warmMarketCache 同时挂两面泵', /startSkillsMpPump\(/.test(sources) && /startClawHubPump\(/.test(sources), '');
+  // 0.5.300/0.5.302：预热不再即刻起泵（会把测试进程占住不退出，CI test-cache-root-parity
+  // 420s 超时）——泵改为首次使用时懒启动。这里锁懒启动语义而非「预热挂两面泵」。
+  check('预热不再即刻起泵（懒启动语义）', /预热不再.*泵/.test(sources), '');
+check('技能/索引泵在首次使用时懒启动（ensure*）', /__ensureSkillsMpSeedLazy|__ensureLobehubPumpsLazy/.test(sources + fs.readFileSync('src/extra-sources.js', 'utf8')), '');
 }
 
 console.log('');
