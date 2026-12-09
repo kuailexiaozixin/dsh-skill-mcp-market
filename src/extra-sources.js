@@ -285,8 +285,12 @@ export const CLAWHUB_SEARCH_SORT_GETTERS = {
 
 const CLAWHUB_CATALOG_KEY = "clawhub_catalog_v1";
 async function clawhubCatalogRows(cache) {
-  const rows = await getChunked(cache, CLAWHUB_CATALOG_KEY, 7 * 24 * 3600 * 1000).catch(() => undefined);
-  return Array.isArray(rows) ? rows : [];
+  if (!cache) return [];
+  // 两种历史形态都要认：整表对象 {rows,cursor,done}（旧写者/测试预置）与分片数组（0.5.307）。
+  const raw = await cache.get(CLAWHUB_CATALOG_KEY, 7 * 24 * 3600 * 1000).catch(() => undefined);
+  if (raw && Array.isArray(raw.rows)) return raw.rows;
+  const chunked = await getChunked(cache, CLAWHUB_CATALOG_KEY, 7 * 24 * 3600 * 1000).catch(() => undefined);
+  return Array.isArray(chunked) ? chunked : [];
 }
 
 /** 只追加目录行（不重写），已存在的 key 跳过。 */
