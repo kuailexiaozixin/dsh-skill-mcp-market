@@ -256,7 +256,11 @@ console.log("P9 源码形状与登记锁");
   const body = esSrc.slice(esSrc.indexOf("export async function searchTrustTools"));
   check("P9 熔断读写在页取回路径上", /trusttoolsBreaker|TT_BREAKER_KEY/.test(body), "no breaker in fetch path");
   check("P9 全败时同处排队 + 熔断（不是只抛错）", /trusttoolsQueueAdd|queueTrusttoolsPage/.test(body), "no queue add");
-  check("P9 预热挂泵（与 skillsmp/clawhub/modelscope/tail 同族）", /startTrustToolsPump\(cache\)/.test(ix), "not armed in warmMarketCache");
+  // 0.5.300/0.5.302：泵改为懒启动（预热不再即刻起，否则占住测试/短生命进程的事件循环，
+  // 真机 CI test-cache-root-parity 420s 超时）。锁「仍挂启动链、延迟执行」的新语义。
+  check("P9 泵仍挂宿主启动链（warmMarketCache 家族，懒启动）",
+    /startTrustToolsPump,/.test(fs.readFileSync('src/sources.js', 'utf8')),
+    "not armed in warmMarketCache");
   check("P9 新套件已登记进 CI 门", (pkg.scripts["test:chain"] || "").includes("test-trusttools-pump.mjs"), "not registered");
   check("P9 判据数不少于 22", passed + failed >= 22, String(passed + failed));
 }
