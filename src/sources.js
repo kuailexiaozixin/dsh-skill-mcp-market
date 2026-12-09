@@ -21,6 +21,7 @@ import {
   seedSkillsMpIndex,
   searchTrustTools,
   startSkillsMpPump,
+  startSkillsMpPrefixPump,
   startClawHubPump,
   startModelScopePump,
   startTrustToolsPump,
@@ -1914,6 +1915,10 @@ export async function warmMarketCache(cache = fallbackCache) {
     try { startTailResumePump(cache); } catch {}
     try { startModelScopePump(cache); } catch {}
     try { startTrustToolsPump(cache); } catch {}
+    // 0.5.305：前缀泵挂启动链（此前只在首次使用时懒启动——用户不点就不涨）。
+    // 宿主起来 120s 后持续前缀枚举；轮转推进 + 跑完自动升 3 字母。
+    void (async () => { try { const es = await import("./extra-sources.js"); es.startSkillsMpPrefixPump(cache); } catch {} })();
+    try { startLobehubSkillsPump(cache); } catch {}
     try { void Promise.resolve(skillsShFullEnumCatalog(cache)).catch(() => {}); } catch {}
   }, 120000);
   if (__pumpT && __pumpT.unref) __pumpT.unref();
