@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getJson } from "./http.js";
+import { putChunked, getChunked } from "./sources.js";
 import { childEnv } from "./home.js";
 
 /** Marketplace origin; overridable for self-hosted or test instances. */
@@ -196,7 +197,7 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
     } catch { /* 词表取不到本轮跳过 */ }
     if (!slugs.length) return [];
     const byId = new Map();
-    const prior = await cache.get(LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
     const SIZE = 40;
     const MAX_PAGES = 5;
@@ -214,19 +215,69 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
         sinceSave += 1;
         if (sinceSave >= 16) {
           sinceSave = 0;
-          await cache.put(LOBEHUB_MCP_CATALOG_KEY, [...byId.values()]).catch(() => {});
+          await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, [...byId.values()], LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, worker));
     const all = [...byId.values()];
-    if (all.length) await cache.put(LOBEHUB_MCP_CATALOG_KEY, all).catch(() => {});
+    if (all.length) await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, all, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
     return all;
   })();
   try {
     return await __lobehubMcpPumpFlight;
   } finally {
     __lobehubMcpPumpFlight = null;
+  }
+}
+
+/**
+ * 0.5.304：MCP 侧前缀枚举泵。与技能侧同理——单分类只吃 5 页窗口（MCP 每页 40 = 200 条），
+ * 而 MCP 分类自报条数和 138,830。搜索路径每查询可深翻 500 条，2 字母前缀 676 个即
+ * 67.6 万容量，足够覆盖当前全库并留增长余量。断点续跑、轮转推进、懒启动。
+ */
+const LOBEHUB_MCP_PREFIX_PROGRESS = "lobehub_mcp_prefix_progress";
+let __lobehubMcpPrefixFlight = null;
+export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 240000, limit = 40, maxPages = 15 } = {}) {
+  if (!cache) return 0;
+  if (__lobehubMcpPrefixFlight) return __lobehubMcpPrefixFlight;
+  __lobehubMcpPrefixFlight = (async () => {
+    const progress = (await cache.get(LOBEHUB_MCP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || { next: 0 };
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const prefixes = [];
+    for (const a of letters) for (const b of letters) prefixes.push(a + b);
+    let i = Math.max(0, Number(progress.next) || 0);
+    const byId = new Map();
+    const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL);
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const before = byId.size;
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    for (; i < prefixes.length; i += 1) {
+      if (Date.now() > deadline) break;
+      for (let page = 1; page <= maxPages; page += 1) {
+        const args = ["mcp", "search", "--q", prefixes[i], "--page", String(page), "--page-size", String(limit), "--output", "json"];
+        let text = null;
+        try { text = await run(args, 120000); } catch { break; }
+        const parsed = parseJsonOutput(text);
+        const items = Array.isArray(parsed.items) ? parsed.items : [];
+        if (!items.length) break;
+        for (const raw of items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+        if (items.length < limit) break;
+      }
+      if (i % 10 === 9) {
+        await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, [...byId.values()], LOBEHUB_MCP_CATALOG_TTL);
+        await cache.put(LOBEHUB_MCP_PREFIX_PROGRESS, { next: i + 1 }).catch(() => {});
+      }
+    }
+    const all = [...byId.values()];
+    if (all.length) await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, all, LOBEHUB_MCP_CATALOG_TTL);
+    await cache.put(LOBEHUB_MCP_PREFIX_PROGRESS, { next: i >= prefixes.length ? prefixes.length : i }).catch(() => {});
+    return byId.size - before;
+  })();
+  try {
+    return await __lobehubMcpPrefixFlight;
+  } finally {
+    __lobehubMcpPrefixFlight = null;
   }
 }
 
@@ -258,7 +309,7 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   // 已取回目录上本地筛并按页切片，命中数不被上游 500/查询、5 页浏览封顶截断；显式排序
   // 与目录不足时回落上游路径。
   if (cache && !sort) {
-    const catalog = await cache.get(LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    const catalog = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(catalog) && catalog.length > 500) {
       const q = String(query || "").trim().toLowerCase();
       const catLower = String(category || "").trim().toLowerCase();
@@ -339,7 +390,7 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
   // 本地切片到面板页大小，窗口内真浏览序；搜索路径不受影响。
   // 0.5.296：默认浏览（无 --q）优先读分类拼装目录（攒够后覆盖面远大于单窗口）。
   if (!hasQuery && cache && !category && !sort) {
-    const catalog = await cache.get(LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    const catalog = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(catalog) && catalog.length > 500) {
       const start = (pageNumber - 1) * size;
       return {

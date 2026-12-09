@@ -2717,7 +2717,13 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
       if (i % 10 === 9) await cache.put(SKILLSMP_PREFIX_PROGRESS, { next: i + 1, len }).catch(() => {});
     }
     const finished = i >= prefixes.length;
-    await cache.put(SKILLSMP_PREFIX_PROGRESS, finished ? { next: prefixes.length, len } : { next: i, len }).catch(() => {});
+    // 0.5.304：一轮跑完自动升级前缀长度（2 字母 676 个 ≈ 67.6 万容量 → 3 字母 17,576 个 ≈ 千万级），
+    // 否则目录永远停在 2 字母覆盖上，与「取全」目标南辕北辙。
+    if (finished && len === 2) {
+      await cache.put(SKILLSMP_PREFIX_PROGRESS, { next: 0, len: 3 }).catch(() => {});
+    } else {
+      await cache.put(SKILLSMP_PREFIX_PROGRESS, finished ? { next: prefixes.length, len } : { next: i, len }).catch(() => {});
+    }
     return seen.size - before;
   })();
   try {
@@ -2725,6 +2731,37 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
   } finally {
     __skillsMpPrefixFlight = null;
   }
+}
+
+// 0.5.304：前缀枚举需要*持续*推进（单轮 10 分钟只能覆盖 ~300 个前缀）。改为轮转：
+// 每轮跑 ROUND_MS，跑完 60s 后再起下一轮，直到 3 字母前缀也跑完。unref 定时器不拖宿主退出。
+const SKILLSMP_PREFIX_ROUND_MS = 4 * 60 * 1000;
+const SKILLSMP_PREFIX_GAP_MS = 60 * 1000;
+let __skillsMpPrefixTimer = null;
+export function startSkillsMpPrefixPump(cache, options = {}) {
+  if (!cache) return { armed: false };
+  if (__skillsMpPrefixTimer) return { armed: true };
+  const roundMs = Number(options.roundMs) > 0 ? Number(options.roundMs) : SKILLSMP_PREFIX_ROUND_MS;
+  const gapMs = Number(options.gapMs) > 0 ? Number(options.gapMs) : SKILLSMP_PREFIX_GAP_MS;
+  const arm = (delay) => {
+    __skillsMpPrefixTimer = setTimeout(() => {
+      __skillsMpPrefixTimer = null;
+      void pumpSkillsMpPrefixes(cache, { maxMs: roundMs })
+        .catch(() => {})
+        .then(() => {
+          if (!__skillsMpPrefixTimer) arm(gapMs);
+        });
+    }, delay);
+    if (__skillsMpPrefixTimer && __skillsMpPrefixTimer.unref) __skillsMpPrefixTimer.unref();
+  };
+  arm(Number(options.firstDelayMs) > 0 ? Number(options.firstDelayMs) : 5000);
+  return { armed: true, roundMs, gapMs };
+}
+
+export function stopSkillsMpPrefixPump() {
+  if (__skillsMpPrefixTimer) clearTimeout(__skillsMpPrefixTimer);
+  __skillsMpPrefixTimer = null;
+  return { armed: false };
 }
 
 let __skillsMpIndexSeedFlight = null;

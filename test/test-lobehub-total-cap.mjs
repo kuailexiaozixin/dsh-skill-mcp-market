@@ -163,8 +163,8 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D6 MCP 拼装泵存在（pumpLobehubMcpCatalog + startLobehubMcpPump 导出）',
     /export async function pumpLobehubMcpCatalog/.test(mjs) && /export function startLobehubMcpPump/.test(mjs), 'missing mcp pump');
   // 0.5.300：分类窗口 500/类之上加前缀枚举覆盖层（676 个 2 字母前缀，每词深翻 500）。
-  check('D7 前缀枚举泵存在（pumpLobehubSkillPrefixes 导出）',
-    /export async function pumpLobehubSkillPrefixes/.test(es), 'missing prefix pump');
+  check('D7 前缀枚举泵存在（技能 + MCP 两侧导出）',
+    /export async function pumpLobehubSkillPrefixes/.test(es) && /export async function pumpLobehubMcpPrefixes/.test(mjs), 'missing prefix pumps');
   check('D7 前缀泵有断点续跑（开跑/停手都落盘），挂启动链都点火',
     (es.includes('lobehub_skill_prefix_progress') && es.includes('pumpLobehubSkillPrefixes(cache)')), 'no resume');
   // 0.5.300：目录体积超 2MB 单条目上限 ⇒ 必须走分片，否则整表 put 被静默丢弃。
