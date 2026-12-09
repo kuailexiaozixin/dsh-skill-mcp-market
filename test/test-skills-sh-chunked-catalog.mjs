@@ -16,8 +16,11 @@ const check = (name, cond, detail = '') => {
 };
 
 console.log('K1 分片助手存在（putChunked / getChunked，模块内）');
-check('K1a putChunked 定义存在且不导出（避免零引用导出）', /async function putChunked\(/.test(src) && !/export async function putChunked/.test(src), '');
-check('K1b getChunked 定义存在且不导出', /async function getChunked\(/.test(src) && !/export async function getChunked/.test(src), '');
+// 0.5.302：分片助手现在被 extra-sources.js 跨模块使用（skillsmp/lobehub 目录同样要分片），
+  // 因此是「已导出的有引用导出」；死导出红线的判据也随之从「不导出」改为「确有引用」。
+  const es = fs.readFileSync(path.join(REPO, 'src', 'extra-sources.js'), 'utf8');
+  check('K1a putChunked 定义存在且被跨模块引用', /async function putChunked\(/.test(src) && /putChunked\(/.test(es), '');
+  check('K1b getChunked 定义存在且被跨模块引用', /async function getChunked\(/.test(src) && /getChunked\(/.test(es), '');
 check('K1c 分片键带 :keys 清单', /`\$\{baseKey\}:keys`/.test(src), 'missing keys marker');
 
 console.log('K2 skills.sh 大表读写全部走分片');
