@@ -159,18 +159,27 @@ export async function appendChunked(cache, baseKey, rows, ttlMs, chunkRows = CHU
 export async function getChunked(cache, baseKey, ttlMs) {
   if (!cache) return null;
   const sink = chunkSink(cache);
-  const chunkKeys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
   const pick = new Map();
   const rowKey = (r) => (r && typeof r === "object"
     ? String(r.key || r.id || r.identifier || r.slug || JSON.stringify(r))
     : String(r));
-  // 先 raw 整表（旧写者/测试用 cache.put(baseKey) 直接写整表），再分片，按 rowKey 去重。
+  const addArr = (arr) => {
+    if (Array.isArray(arr)) for (const r of arr) if (!pick.has(rowKey(r))) pick.set(rowKey(r), r);
+  };
+  // 先 catalogs 专用目录（新写者），回落读 cache 根（0.5.307 前的旧分片数据仍在 cache 根，
+  // 不回落会把 skills.sh 等已取回的目录读丢——真机：total 从 21 万掉到 54）。
+  let chunkKeys = await sink.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  if (!Array.isArray(chunkKeys) || !chunkKeys.length) {
+    chunkKeys = await cache.get(`${baseKey}:keys`, ttlMs).catch(() => undefined);
+  }
   const raw = await cache.get(baseKey, ttlMs).catch(() => undefined);
-  if (Array.isArray(raw)) for (const r of raw) if (!pick.has(rowKey(r))) pick.set(rowKey(r), r);
+  addArr(raw);
   if (Array.isArray(chunkKeys) && chunkKeys.length) {
     for (const k of chunkKeys) {
-      const part = await sink.get(k, ttlMs).catch(() => undefined);
-      if (Array.isArray(part)) for (const r of part) if (!pick.has(rowKey(r))) pick.set(rowKey(r), r);
+      // 分片可能在 catalogs（新）或 cache 根（旧），两边都查。
+      let part = await sink.get(k, ttlMs).catch(() => undefined);
+      if (!Array.isArray(part)) part = await cache.get(k, ttlMs).catch(() => undefined);
+      addArr(part);
     }
   }
   return pick.size ? [...pick.values()] : null;

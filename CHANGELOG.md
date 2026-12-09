@@ -1,4 +1,13 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.313 — getChunked 回落读 cache 根（修复 skills.sh 目录被读丢：21 万→54）（2026-12-10）
+
+0.5.307 把大表分片改写到 catalogs 专用目录后，读路径只查 catalogs，
+0.5.307 前写在 cache 根的旧分片（skills.sh 等 21 万行）读不回来 ⇒ total 从
+121,006 掉到 54。现 getChunked 先读 catalogs，读不到回落读 cache 根，
+两边分片与 keys 都合并去重。
+
+测试：chunked-catalog 9/0、cache-root-parity 15/0、dead-exports 69/0；
+skills.sh 直调 skillsShFullCatalogLocal 读回 121,006 行。
 ## 0.5.312 — skillsmp 纯浏览目录救援不依赖 fetch（聚合层 403 也能读本地目录）（2026-12-10）
 
 0.5.309/0.5.311 的目录救援在 catch 块内（extend 抛 403 时触发），但 403 走的是
