@@ -379,7 +379,6 @@ const SKILLS_SH_OWNER_URL_RE = /^https?:\/\/(?:www\.)?skills\.sh\/([^/<]+)\/?$/i
 // 旧 skillsShFetchOwnerSkills 按「### source」Markdown 标题解析（真页面无此
 // 形态）+ 链接兜底，靠兜底偶尔命中——解析主路径是假的，本批换成真形态。
 function skillsShFlightText(html) {
-  const sink = chunkSink(cache);
   const chunks = [];
   for (const m of String(html || "").matchAll(/self\.__next_f\.push\(\[1,"((?:\\.|[^"\\])*)"\]\)/g)) {
     try { chunks.push(JSON.parse('"' + m[1] + '"')); } catch { /* 单块破损不拖全页 */ }
