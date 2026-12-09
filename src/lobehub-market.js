@@ -269,7 +269,13 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
       for (let page = 1; page <= maxPages; page += 1) {
         const args = ["mcp", "search", "--q", prefixes[i], "--page", String(page), "--page-size", String(limit), "--output", "json"];
         let text = null;
-        try { text = await run(args, 120000); } catch { break; }
+        try { text = await run(args, 120000); } catch { text = null; }
+        // 0.5.311：上游 429/网络抖动时退避重查，而不是把该前缀当「没数据」跳过并标记完成
+        // （旧 catch{break} 会把大量前缀误标完成、目录缺口永久存在——skillsmp 同型 bug）。
+        if (!text && Date.now() + 15000 < deadline + 15000) {
+          await new Promise((r) => setTimeout(r, 15000));
+          try { text = await run(args, 120000); } catch { text = null; }
+        }
         const parsed = parseJsonOutput(text);
         const items = Array.isArray(parsed.items) ? parsed.items : [];
         if (!items.length) break;
