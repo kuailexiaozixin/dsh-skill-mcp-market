@@ -139,6 +139,15 @@ console.log('H10 前缀枚举泵（0.5.302：对官网 456 万的正面攻坚）
   check('H10a2 前缀泵轮转 + 跑完自动升 3 字母（0.5.304/0.5.315）',
     /startSkillsMpPrefixPump/.test(es) && /saveSkillsMpProgress\(0, 3\)/.test(es), 'no rotation/advance');
   check('H10a3 前缀泵可停手（stopSkillsMpPrefixPump，测试/关停可用）', /export function stopSkillsMpPrefixPump/.test(es), 'no stop');
+  // 0.5.338：payload 存在不等于成功。上游 HTTP 429 回 {"success":false,"error":...}，
+  // 解析出来仍是 truthy ⇒ 旧判据把限流当成成功、进度照常前进（真机 delta=2 / 0 行）。
+  // 锁住：判据必须看 success !== false 且 data.skills 是数组。
+  check('H10a6 取数成功判据收紧（success!==false 且 data.skills 为数组）',
+    /const usable = payload && payload\.success !== false && payload\.data && Array\.isArray\(payload\.data\.skills\);/.test(es)
+      && /const rows = payload && payload\.success !== false && payload\.data && Array\.isArray\(payload\.data\.skills\)\s*\? payload\.data\.skills : \[\]/.test(es), 'loose payload criterion');
+  check('H10a7 退避重查后的判据同样收紧（不留第二处宽松口子）',
+    /if \(payload && payload\.success !== false && payload\.data && Array\.isArray\(payload\.data\.skills\)\) ok = true;/.test(es), 'retry site loose');
+
   // 0.5.320 回归锁：0.5.317 把进度读取改成 readCacheEntryDisk，但导入行含 appendChunked
   // 导致替换没命中 ⇒ 两个前缀泵一调就 ReferenceError、多轮 +0 的真因。导入必须在场。
   check('H10a4 readCacheEntryDisk 已导入（缺导入=泵一调即抛）',

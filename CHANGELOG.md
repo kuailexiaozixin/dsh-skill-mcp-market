@@ -1,4 +1,29 @@
+## 0.5.338 — skillsmp 假进度补丁：429 错误响应体不再被当成取数成功（0.5.337 补丁）（2026-12-10）
+
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+
+**0.5.337 遗漏的第二层**：同型修复只堵住了 `payload=null`（网络/解析全失败）的假进度，
+但 skillsmp 上游对 HTTP 429 限流返回的是 **JSON 信封错误体**
+`{"success":false,"error":{"code":"DAILY_QUOTA_EXCEEDED",...}}`——`getJsonEscalating`
+对 200/4xx 的合法 JSON 照样解析成功，payload 是 **truthy 的 429 响应体** ⇒
+旧判据 `if (payload) ok = true` 把限流当成「取数成功」、`rows` 取空、`i++` 照常落进度。
+真机表现：90 秒内 delta=2 前缀、0 行落盘，与 0.5.337 修复前的 90s/0行/前进 10 同型。
+
+**修复**（`src/extra-sources.js` `pumpSkillsMpPrefixes`）：
+- 成功判据收紧为 `usable = payload && payload.success !== false && payload.data &&
+  Array.isArray(payload.data.skills)`——与 `searchSkillsMpV1`（2691 行）既有的
+  `success===false` 抛错口径完全一致；
+- 内环两处 `if (payload) ok = true`（初查 / 429 退避重查）改为 `if (usable) ok = true`
+  与 `if (payload && success!==false && data.skills 是数组) ok = true`；
+- `rows` 改用 `usable ? payload.data.skills : []`，不再独立宽口径取值。
+
+效果：429/配额耗尽时该前缀 `ok=false` 立刻停手，未处理前缀与进度都留给下轮，
+与 0.5.335（lobehub 技能侧）/ 0.5.336（lobehub MCP 侧）/ 0.5.337（skillsmp null 侧）
+统一成「**拿不到可用数据体就停手，进度不前进**」。
+
+**测试**：skillsmp-html-browse 35/0（含新判据 H10a6 成功判据收紧 + H10a7 退避重查处同样收紧）、
+catalog-pump 41/0、dead-exports 69/0、fanout-latency 211/0、lobehub-total-cap 61/0、paging 14/0。
+
 ## 0.5.337 — skillsmp 同型假进度修复（三个泵统一的最后一处）（2026-12-10）
 
 **同型缺陷第三处**：0.5.335 修 lobehub 技能侧、0.5.336 修 lobehub MCP 侧，

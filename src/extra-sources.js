@@ -2855,7 +2855,12 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
           `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
           { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
         ).catch(() => null);
-        if (payload) ok = true;
+        // 0.5.338 修正（0.5.337 补丁）：payload 存在不等于成功——上游 HTTP 429 会回
+        // {"success":false,"error":{"code":"DAILY_QUOTA_EXCEEDED"}}，那是错误响应体，
+        // 解析出来仍是 truthy ⇒ 旧判据会把限流当成成功、进度照常前进（真机 delta=2 / 0 行）。
+        // 现在只有「没有 success:false 且带 data.skills 数组」才算真成功。
+        const usable = payload && payload.success !== false && payload.data && Array.isArray(payload.data.skills);
+        if (usable) ok = true;
         // 429 退避重查一次（payload 已拿到说明上游通了）
         if (!payload && Date.now() + 15000 < deadline + SKILLSMP_429_BACKOFF_MS) {
           await new Promise((r) => setTimeout(r, SKILLSMP_429_BACKOFF_MS));
@@ -2863,9 +2868,12 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
             `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
             { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
           ).catch(() => null);
-          if (payload) ok = true;
+          if (payload && payload.success !== false && payload.data && Array.isArray(payload.data.skills)) ok = true;
         }
-        const rows = payload && payload.data && Array.isArray(payload.data.skills) ? payload.data.skills : [];
+        // 0.5.338：rows 必须以最终 payload 为准，不能拿退避前算出的 usable 配新的 payload
+        // （429 错误体覆盖成功体时会取到 undefined.skills）。
+        const rows = payload && payload.success !== false && payload.data && Array.isArray(payload.data.skills)
+          ? payload.data.skills : [];
         if (!rows.length) break;
         const fresh = [];
         for (const raw of rows) {
