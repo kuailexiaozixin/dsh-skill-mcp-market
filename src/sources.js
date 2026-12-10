@@ -28,6 +28,7 @@ import {
   startLobehubSkillsPump,
 } from "./extra-sources.js";
 import { searchSmitherySkills, pumpSmitherySkillsCatalog } from "./smithery.js";
+import { enrichAuditScores } from "./audit.js";
 import { safeTempDir, childEnv } from "./home.js";
 import { fetchV1All, fetchV1LeaderboardPage, skillsShV1AuthHeader } from "./skills-sh-v1.js";
 
@@ -2000,6 +2001,9 @@ export async function searchSkills({ query, source = "all", page = 1, pageSize =
   // results 交给同一个函数。aggregateSort/enrichSkillsShFast 的既有源码锁读全文正则，搬进
   // 共用函数后照样命中（test-search-fanout-latency.mjs:177-178）。
   const folded = await foldFanResults({ entries: fan.results, wanted, degraded, query, p, size, category, cache, effectiveSort });
+  // 0.5.323：出屏前补第三方安全审计分（ath/socket/snyk），供安装前评估。
+  // 预算内拿不到就留空——审计分是加分项，绝不能拖住或清空列表。
+  try { await enrichAuditScores(folded.items, cache); } catch { /* 静默降级 */ }
   return {
     items: folded.items,
     categoryNote: folded.categoryNote,

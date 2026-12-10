@@ -1,4 +1,28 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.323 — 接入第三方安全审计分（安装前评估，ath/socket/snyk）（2026-12-10）
+
+**来源**：用户指向 HarnessKit 的市场生态，其卡片在安装前展示第三方安全审计评分。
+本插件此前没有任何安全评估维度。
+
+**端点实测（2026-12-10 真机）**：
+`GET https://add-skill.vercel.sh/audit?source=<owner/repo>&skills=<a,b,c>` 回
+`{ "<skill>": { ath:{risk,analyzedAt}, socket:{risk,alerts,score,analyzedAt}, snyk:{risk,analyzedAt} } }`；
+`skills=` 逗号批量生效（pdf,docx 一次回两条）⇒ 一屏 24 条按仓库分组通常只打 1–3 次请求。
+
+**实现**（`src/audit.js` + `src/sources.js`）：
+- `enrichAuditScores(items, cache)`：按 owner/repo 分组、批量问、24h 缓存；
+  出卡片字段 auditRisk / auditScore / auditAlerts / auditBy / auditAt。
+- 风险口径取三家**最坏值**（high > medium > low > safe）；三家都没查到 ⇒ unknown，
+  **绝不把「没查到」说成「安全」**；上游未收录的技能不贴任何假标。
+- 预算 3s、单请求 2.5s 超时、失败静默：审计分是加分项，绝不能拖住或清空列表。
+
+**实测**：搜 pdf（skills.sh）三条分别回 risk=low/score=90/by=[ath,socket,snyk]、
+low/90、medium/90——同名技能在不同仓库风险不同，说明最坏值口径真在起作用。
+
+**测试**：新建 `test/test-audit-scores.mjs` 16 条（端点与批量 4 + 风险口径 5 + 不许拖住列表 4 +
+反证 3，反证两头都验：原文件必须满足不变量、抹掉后必须不满足），已登记测试链；
+dead-exports 69/0、fanout-latency 211/0、suite-inventory 12/0。
+
 ## 0.5.322 — 新增 Smithery 技能源（第九个技能市场，官方 25,590 条，二部收敛绕过 5 页封顶）（2026-12-10）
 
 **上游实测（2026-12-10 真机，全部现采）**：
