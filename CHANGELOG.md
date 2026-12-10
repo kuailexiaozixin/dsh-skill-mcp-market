@@ -1,4 +1,23 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.336 — MCP 侧同型假进度修复（0.5.335 只修了技能侧）（2026-12-10）
+
+**同型缺陷**：0.5.335 修了 `pumpLobehubSkillPrefixes` 的「取数失败当成完成」，
+本轮发现 MCP 侧 `pumpLobehubMcpPrefixes` 有**完全同型**的问题
+（`src/lobehub-market.js`）：`try { text = await run(...) } catch { text = null; }` 之后
+照常 `i++` 并落进度 ⇒ CLI 挂掉时进度猛涨、目录零落盘。
+
+**真机佐证**：全新重装后 `lobehub_mcp_prefix_progress.json` 显示前缀推进过、
+但 `lobehub_mcp_catalog` = 0 行（技能侧修好后有 39.5k 行，MCP 侧仍 0）。
+
+**修复**：
+- MCP 内循环改带 `ok`/`failed` 标志：退避重查一次仍失败 ⇒ `ok=false`，
+  内层 `break` + 外层 `if (!ok) break;` 立刻停手；
+- 未处理前缀与**进度都不前进**，全部留给下轮重试；
+- 「上游确实没有数据」（items 为空）仍是正常完成——两者严格区分。
+
+**测试**：lobehub-total-cap 61/0、mcp-panel-p0 22/0、mcp-full-edit 47/0、
+catalog-pump 41/0、dead-exports 69/0、fanout 211/0。
+
 ## 0.5.335 — 修「假进度」：取数失败不再被当成取数完成（全新安装实测发现）（2026-12-10）
 
 **真机缺陷（清空重装 + 全流程模拟时发现）**：

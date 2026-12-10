@@ -278,22 +278,29 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
     const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
     for (; i < prefixes.length; i += 1) {
       if (Date.now() > deadline) break;
+      // 0.5.336：与技能侧 0.5.335 同型修复——取数失败不得当成「该前缀没有数据」。
+      // 旧形 try/catch 后 text=null ⇒ items=[] ⇒ break，而外层照常 i++ 并落进度，
+      // CLI 挂掉时进度猛涨、目录零落盘（真机实测）。现在失败即 ok=false 停手，
+      // 未处理前缀与进度全部留给下轮。
+      let ok = true;
       for (let page = 1; page <= maxPages; page += 1) {
         const args = ["mcp", "search", "--q", prefixes[i], "--page", String(page), "--page-size", String(limit), "--output", "json"];
         let text = null;
-        try { text = await run(args, 120000); } catch { text = null; }
-        // 0.5.311：上游 429/网络抖动时退避重查，而不是把该前缀当「没数据」跳过并标记完成
-        // （旧 catch{break} 会把大量前缀误标完成、目录缺口永久存在——skillsmp 同型 bug）。
-        if (!text && Date.now() + 15000 < deadline + 15000) {
+        let failed = false;
+        try { text = await run(args, 120000); } catch { failed = true; }
+        // 429/网络抖动退避重查一次（失败不等于没有数据）
+        if (failed && Date.now() + 15000 < deadline + 15000) {
           await new Promise((r) => setTimeout(r, 15000));
-          try { text = await run(args, 120000); } catch { text = null; }
+          try { text = await run(args, 120000); failed = false; } catch { failed = true; }
         }
+        if (failed) { ok = false; break; }
         const parsed = parseJsonOutput(text);
         const items = Array.isArray(parsed.items) ? parsed.items : [];
         if (!items.length) break;
         for (const raw of items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
         if (items.length < limit) break;
       }
+      if (!ok) break; // 取数失败：停手，未处理前缀与进度都留给下轮
       if (i % 10 === 9) {
         await flushMcpDelta(byId, flushedMcp, cache);
         await cache.put(LOBEHUB_MCP_PREFIX_PROGRESS, { next: i + 1 }).catch(() => {});
