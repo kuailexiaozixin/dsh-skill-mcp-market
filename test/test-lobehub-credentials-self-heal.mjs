@@ -90,7 +90,9 @@ console.log('');
 console.log('M4 extra-sources.js "no credentials found" 不重试（短路）');
 {
   const segStart = esCode.indexOf('export async function searchLobeHubSkills');
-  const seg = esCode.slice(segStart, segStart + 4000);
+  // 0.5.318：函数内新增官方总数（分类条数和）逻辑，代码变长；窗口与 M2/M3 对齐到 6000，
+  // 否则判定被推出窗口＝假红（判定本身没动）。
+  const seg = esCode.slice(segStart, segStart + 6000);
   check('M4a 源码含 no-credentials 判定', /no credentials found/i.test(seg), '');
   check('M4b 判定命中即 break（不空等退避）', /if\s*\(\s*\/no credentials found\/i\.test\(text\)\s*\)\s*break/.test(seg) || /no credentials found[^\n]*\)\s*break/.test(seg), '');
 }
