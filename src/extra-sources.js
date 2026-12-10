@@ -2845,19 +2845,25 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
     for (; i < prefixes.length; i += 1) {
       if (Date.now() > deadline) break;
       const q = prefixes[i];
+      // 0.5.337：与 lobehub 技能侧（0.5.335）/ MCP 侧（0.5.336）同型修复——
+      // 取数失败不得推进进度。旧形 payload=null 时 rows=[] break，外层照样 i++ 并落
+      // 进度（真机：90 秒 0 行却前进 10）。现在拿到任何一页 payload 才推进；
+      // 前缀全部取数失败则 ok=false 停手，未处理前缀与进度都留给下轮。
+      let ok = false;
       for (let page = 1; page <= maxPages; page += 1) {
         let payload = await getJsonEscalating(
           `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
           { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
         ).catch(() => null);
-        // 0.5.310：上游 429 限流时退避重查，而不是把该前缀当「没数据」跳过（旧实现会把大量
-        // 前缀误标完成、目录缺口永久存在）。退避一次仍失败则跳过本页、继续下一个前缀。
+        if (payload) ok = true;
+        // 429 退避重查一次（payload 已拿到说明上游通了）
         if (!payload && Date.now() + 15000 < deadline + SKILLSMP_429_BACKOFF_MS) {
           await new Promise((r) => setTimeout(r, SKILLSMP_429_BACKOFF_MS));
           payload = await getJsonEscalating(
             `https://skillsmp.com/api/v1/skills/search?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`,
             { headers: { ...UA, accept: 'application/json' }, timeoutMs: 25000 },
           ).catch(() => null);
+          if (payload) ok = true;
         }
         const rows = payload && payload.data && Array.isArray(payload.data.skills) ? payload.data.skills : [];
         if (!rows.length) break;
@@ -2884,6 +2890,7 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
         if (fresh.length) await skillsMpAppendCatalog(cache, fresh);
         if (rows.length < limit) break;
       }
+      if (!ok) break; // 该前缀取数全部失败：停手，进度不前进（下轮重试）
       if (i % 10 === 9) await saveSkillsMpProgress(i + 1, len).catch(() => {});
     }
     const finished = i >= prefixes.length;

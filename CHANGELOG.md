@@ -1,4 +1,29 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.337 — skillsmp 同型假进度修复（三个泵统一的最后一处）（2026-12-10）
+
+**同型缺陷第三处**：0.5.335 修 lobehub 技能侧、0.5.336 修 lobehub MCP 侧，
+本轮实测发现 `pumpSkillsMpPrefixes` 还有同一个毛病：
+`payload=null`（取数失败）时 `rows=[]` break，外层照样 `i++` 并落进度。
+
+**真机实测证据**：
+```
+skillsmp pump result = 0          （一行没取回）
+progress before: next=10784 | after: next=10794   （凭空前进 10）
+catalog rows   = 0
+```
+90 秒、0 行、进度 +10 —— 这就是「假进度」在第三个泵上的复现。
+
+**修复**：
+- 内循环加 `ok` 标志：只要拿到**任意一页 payload**（哪怕是空结果）即 `ok=true`；
+  429 退避重查一次仍拿不到 ⇒ `ok=false`；
+- `if (!ok) break;` 立刻停手，未处理前缀与**进度都不前进**，留给下轮；
+- 「上游确实没有命中」与「取数失败」严格区分（前者照常完成）。
+
+**测试**：skillsmp-html-browse 34/0、catalog-pump 41/0、dead-exports 69/0、
+fanout-latency 211/0、lobehub-total-cap 61/0、paging 43/0。
+
+**三个泵现已统一**：技能侧 / MCP 侧 / skillsmp 侧，全部「取数失败就停手，进度不前进」。
+
 ## 0.5.336 — MCP 侧同型假进度修复（0.5.335 只修了技能侧）（2026-12-10）
 
 **同型缺陷**：0.5.335 修了 `pumpLobehubSkillPrefixes` 的「取数失败当成完成」，
