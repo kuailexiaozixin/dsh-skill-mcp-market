@@ -33,6 +33,8 @@ const check = (name, cond, detail = '') => {
 const mkRows = (n) => Array.from({ length: n }, (_, i) => ({ identifier: 's-' + i, name: 'skill-' + i, description: 'd' + i }));
 const capped = (n) => async () => JSON.stringify({ items: mkRows(n), totalCount: 500, totalPages: 100, currentPage: 1, pageSize: 5 });
 
+
+  // 0.5.335：取数失败不得说成完成。
 console.log('');
 console.log('C1/C2 命中钳位值 500 → 退回未知 + 明确标记钳位');
 {
@@ -181,11 +183,13 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
 
   // 0.5.325：撞 500 上限的 2 字母前缀必须细分到 3 字母，否则目录停在官方的 29%。
   const deepStart = es.indexOf('export async function pumpLobehubSkillPrefixes');
-  const deepSeg = deepStart >= 0 ? es.slice(deepStart, deepStart + 5200) : '';
+  const deepSeg = deepStart >= 0 ? es.slice(deepStart, deepStart + 8200) : '';
   check('D9a 每查询上限按 5 页×100 计（CAP 常量在场）', /const CAP = 5 \* 100;/.test(deepSeg), 'no CAP');
+  // 0.5.335：runOne 改返回 {got, ok}，判据随之从 got 变 r.got。
   check('D9b 取满 CAP 的前缀排队 26 个 3 字母子前缀',
-    /if \(got >= CAP\) for \(const c of letters\) deepQueue\.add\(prefixes\[i\] \+ c\)/.test(deepSeg), 'no subdivision');
-  check('D9c 细分轮真跑（deepList 逐个子前缀取尽）', /for \(let d = 0; d < deepList\.length/.test(deepSeg), 'no deep round');
+    /if \(r\.got >= CAP\) for \(const c of letters\) deepQueue\.add\(prefixes\[i\] \+ c\)/.test(deepSeg), 'no subdivision');
+  check('D9c 细分轮真跑（deepList 逐个子前缀取尽）',
+    /for \(let d = 0; d < deepList\.length/.test(deepSeg) && /const r = await runOne\(deepList\[d\]\);/.test(deepSeg), 'no deep round');
   check('D9d 落盘改只追加增量（不再全表重写）',
     /flushDelta/.test(deepSeg) && !/putChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, all/.test(deepSeg), 'still rewrite-all');
   check('D9e 进度只准前进（并发泵不得回写深度）', /if \(next >= cNext \|\| deep\.length > cDeep\)/.test(deepSeg), 'no monotonic save');
@@ -200,7 +204,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   // 0.5.327：细分轮必须把处理完的子前缀从队列删掉，否则落盘的 deep 永远是全量，
   // 进程重启后整批重挖、成倍白烧上游配额。
   check('D9i 细分轮处理完即从 deepQueue 删除（队列真在排空）',
-    /deepQueue\.delete\(deepList\[d\]\)/.test(deepSeg), 'queue never drains');
+    /deepQueue\.delete\(deepList\[d\]\)/.test(deepSeg) && /doneDeep\.add\(deepList\[d\]\)/.test(deepSeg), 'queue never drains');
   // 0.5.328：并发泵各持一份 deep 队列互相覆盖，磁盘队列数会倒退（真机 3,166 → 3,666）。
   // 必须持久化 doneDeep（只增），pending = 候选 − doneDeep。
   check('D9j 持久化 doneDeep 且落盘前与磁盘现值取并集（并发不倒退）',
@@ -221,6 +225,16 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D9o 独立键与主键的 doneDeep 取并集（迁移期两边都认）',
     /\.\.\.\(Array\.isArray\(curDoneKey\.list\) \? curDoneKey\.list : \[\]\)/.test(deepSeg)
       && /\.\.\.\(Array\.isArray\(cur\.doneDeep\) \? cur\.doneDeep : \[\]\)/.test(deepSeg), 'no union');
+
+  // 0.5.335：取数失败不得说成完成。
+  check('D9r runOne 区分取数失败与无命中（返回 ok 标志，不再 .catch(()=>null)）',
+    /return \{ got, ok \};/.test(deepSeg) && /ok = false;/.test(deepSeg), 'no ok flag');
+  check('D9s 2 字母轮取数失败即停手（不把失败当完成）',
+    /const r = await runOne\(prefixes\[i\]\);/.test(deepSeg) && /if \(!r\.ok\) break;/.test(deepSeg), 'no failure stop');
+  check('D9t 细分轮取数失败即停手（未处理前缀留在队列下轮重试）',
+    /const r = await runOne\(deepList\[d\]\);/.test(deepSeg) && (deepSeg.match(/if \(!r\.ok\) break;/g) || []).length >= 2, 'no deep failure stop');
+  check('D9u 凭据缺失时先自愈再重试（不当成无命中）',
+    /no credentials found/i.test(deepSeg) && /registerLobeHubClient/.test(deepSeg), 'no credential self-heal');
   // 0.5.330：total 报官方口径，但分页必须按本机真能给出的条数收敛——否则面板显示
   // 13,939 页可翻，用户翻过已取回部分就撞「0 条 + hasMore:true」的死页（真机第 5,171 页起）。
   // 0.5.331：progressive 源声明 totalPages 时聚合层不得用官方 total 反推虚高页深；

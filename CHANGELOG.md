@@ -1,4 +1,35 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.335 — 修「假进度」：取数失败不再被当成取数完成（全新安装实测发现）（2026-12-10）
+
+**真机缺陷（清空重装 + 全流程模拟时发现）**：
+清空重装后跑约 1.5 小时，`lobehub_skill_prefix_progress.json` 显示 doneDeep 已涨到
+**2,625**、deep 队列从 3,666 降到 1,041——**进度说挖了大半**，但 `lobehub_skills_catalog`
+读回 **0 行**，`~/.dsh/market/catalogs/` 目录**根本不存在**。
+
+**根因（两层）**：
+1. **本机 npm `_npx` 缓存损坏**：`06aaad52133b3ed7` 里的 `jose` 缺 `dist/webapi/util/`、
+   `which` 缺 `isexe` ⇒ `npx @lobehub/market-cli` 每次都抛 ERR_MODULE_NOT_FOUND。
+   这是**环境问题**（我发现后已把该条目改名停用，CLI 恢复）。
+2. **插件缺陷（真正要修的）**：`pumpLobehubSkillPrefixes` 的 `runOne` 把
+   取数异常和「上游没有命中」一视同仁——`.catch(() => null)` 之后 `got=0`，
+   调用方照样 `doneDeep.add()`、`saveProgress()` 前进。于是 CLI 挂掉时泵不停地
+   标完成、进度不停地涨，而数据一行没落盘。这就是「假进度」。
+
+**修复**（`src/extra-sources.js`）：
+- `runOne` 改返回 `{ got, ok }`：取数抛错 ⇒ `ok=false`；
+  「上游确实没有命中」（items 为空）仍是 `ok=true`、`got=0`——两者严格区分。
+- 两个循环（2 字母轮 + 3 字母细分轮）都在 `if (!r.ok) break;` ——取数失败立刻停手，
+  该前缀与所有未处理项**留在队列里下轮重试**，绝不当成完成。
+- 凭据缺失（`no credentials found`）先自愈再重试一次，仍失败才算 `ok=false`。
+
+**配套修复**：本机损坏的 `npm-cache/_npx/06aaad52133b3ed7` 已改名停用（`.CORRUPT`），
+CLI 实测恢复（exit 0）。这是本机环境问题，不是插件缺陷。
+
+**测试**：`test-lobehub-total-cap` 57→**61** 条（D9r 返回 ok 标志 / D9s 2 字母轮失败即停 /
+D9t 细分轮失败即停 / D9u 凭据自愈再重试；deepSeg 窗口 5200→8200）；
+credentials-self-heal 20/0、catalog-pump 41/0、dead-exports 69/0、fanout 211/0、
+paging 43/0、smithery 32/0、chunked-catalog 12/0。
+
 ## 0.5.334 — 目录写入失败不再静默吞掉（真机缺陷：泵推进但目录 0 行）（2026-12-10）
 
 **真机缺陷（全新安装实测发现）**：清空重装后跑约 1 小时，`lobehub_skill_prefix_progress.json`

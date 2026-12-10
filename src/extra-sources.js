@@ -1802,20 +1802,38 @@ export async function pumpLobehubSkillPrefixes(cache) {
     };
 
     const runOne = async (q) => {
+      // 0.5.335：必须区分「上游确实没有命中」与「取数本身失败」。
+      // 旧实现 .catch(() => null) 把两者一视同仁 ⇒ CLI 不可用（本机 npm _npx 缓存损坏）时
+      // 每个前缀都拿到 0 行，调用方却照样标完成、进度照常前进——真机 doneDeep 涨到
+      // 2,625 而目录 0 行，这就是「假进度」。现在抛错如实返回 ok=false，
+      // 调用方不得把该前缀计为已完成，立即停手下轮重试。
       let got = 0;
+      let ok = true;
       for (let page = 1; page <= 5; page += 1) {
-        const pg = await lobehubSkillSearchPage(q, page, 100, cache).catch(() => null);
+        let pg = null;
+        try {
+          pg = await lobehubSkillSearchPage(q, page, 100, cache);
+        } catch (e) {
+          if (/no credentials found/i.test(String((e && e.message) || e))) {
+            try { const m = await import("./lobehub-market.js"); await m.registerLobeHubClient(); } catch {}
+            try { pg = await lobehubSkillSearchPage(q, page, 100, cache); } catch { ok = false; break; }
+          } else {
+            ok = false;
+            break;
+          }
+        }
         if (!pg || !pg.items.length) break;
         got += pg.items.length;
         for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
         if (pg.items.length < 100) break;
       }
-      return got;
+      return { got, ok };
     };
 
     for (; i < prefixes.length; i += 1) {
-      const got = await runOne(prefixes[i]);
-      if (got >= CAP) for (const c of letters) deepQueue.add(prefixes[i] + c);
+      const r = await runOne(prefixes[i]);
+      if (!r.ok) break; // 取数失败：不把失败说成完成，停手下轮重试
+      if (r.got >= CAP) for (const c of letters) deepQueue.add(prefixes[i] + c);
       if (i % 25 === 24) {
         await flushDelta();
         await saveProgress(i + 1, deepQueue);
@@ -1827,7 +1845,8 @@ export async function pumpLobehubSkillPrefixes(cache) {
     // 3 字母细分轮（撞顶前缀的子前缀；再撞顶则记下来留给下一轮 4 字母，本轮先取尽）
     const deepList = [...deepQueue];
     for (let d = 0; d < deepList.length; d += 1) {
-      await runOne(deepList[d]);
+      const r = await runOne(deepList[d]);
+      if (!r.ok) break; // 取数失败：该前缀与其余未处理的都留队列，下轮重试
       // 0.5.327：处理完必须从队列删掉。旧实现从不删除 ⇒ 落盘的 deep 永远是全量 3,666，
       // 进程重启后把已挖过的子前缀整批重挖（每个 1–5 次 npx，等于成倍白烧上游配额）。
       deepQueue.delete(deepList[d]);
