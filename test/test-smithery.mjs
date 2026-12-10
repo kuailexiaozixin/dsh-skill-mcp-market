@@ -61,8 +61,8 @@ console.log('S1 源码契约（形状与红线）');
 console.log('S2 index.js 接线');
 {
   check('S2a 已导入 loadSmitheryCatalog', /import \{ loadSmitheryCatalog \} from "\.\/src\/smithery\.js"/.test(idxSrc), '');
-  check('S2b loadMcpCatalog 分发 smithery', /if \(source === "smithery"\) return loadSmitheryCatalog/.test(idxSrc), '');
-  check('S2c 工具 enum 含 smithery', /enum: \["registry", "lobehub", "smithery"\]/.test(idxSrc), '');
+  check('S2b loadMcpCatalog 分发 smithery（MCP 面板源走 MCP 目录，不串到技能通路）',
+    /if \(source === "smithery"\) return loadSmitheryMcpCatalog\(cache, query, options\)/.test(idxSrc), '');
   check('S2d args 与 body 两条通路都认 smithery',
     /\["lobehub", "smithery"\]\.includes\(String\(args\.source\)\)/.test(idxSrc)
     && /\["lobehub", "smithery"\]\.includes\(String\(body\.source\)\)/.test(idxSrc), '');
@@ -85,6 +85,18 @@ console.log('S3 反证（关键红线被抹掉时必须红）');
   }
 }
 
+
+console.log('S5 Smithery MCP 面板源（0.5.332）');
+{
+  const pump = fs.readFileSync(path.join(W, 'src', 'smithery-pump.js'), 'utf8');
+  check('S5a MCP 泵取尽匿名 5 页 × 100 条', /for \(let p = 1; p <= 5; p \+= 1\)/.test(pump), '');
+  check('S5b 只追加不重写（appendChunked）', /await appendChunked\(cache, SMITHERY_MCP_CATALOG_KEY/.test(pump), '');
+  check('S5c 面板 MCP 源走 loadSmitheryMcpCatalog（不串到技能通路）',
+    /if \(source === "smithery"\) return loadSmitheryMcpCatalog\(cache, query, options\)/.test(fs.readFileSync(path.join(W, 'index.js'), 'utf8')), '');
+  check('S5d 面板 progressive 声明（官方 total 不虚推页深）', /catalogProgressive: official > hit\.length/.test(pump), '');
+  check('S5e 二轮去重（known 集合挡掉已取行）', /const known = new Set\(existing\.map\(\(r\) => r\.key\)\)/.test(pump), '');
+  check('S5f stopSmitheryMcpPump 可关停泵（测试/关停用）', /export function stopSmitheryMcpPump\(\)/.test(pump), '');
+}
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;

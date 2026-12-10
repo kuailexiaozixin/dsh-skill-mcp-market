@@ -1,4 +1,28 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.332 — Smithery MCP 市场面板接入（官方 20,729 个，本机取回 263 条）（2026-12-10）
+
+**缺口**：0.5.321 把 Smithery 加成了 MCP 市场第三源（browse/search 走 500 条匿名窗口 +
+官方总数 20,729），但面板 MCP 页签的 `source` 枚举仍只有 `registry / lobehub / smithery`，
+而 `smithery` 在 MCP 页签里实际调的是 `loadSmitheryCatalog`（Smithery **技能** 目录，0.5.322），
+不是 MCP 服务器目录。用户点 Smithery MCP 市场看的是技能卡片，与 MCP 市场语义错位。
+
+**修复**（`src/smithery-pump.js` + `index.js`）：
+- 新增 `pumpSmitheryMcpCatalog(cache)`：取尽 /servers 匿名 5 页 × 100 条，去重后追加到
+  本地分片目录（`appendChunked`，只追加不重写），`startSmitheryMcpPump` 挂宿主启动链，
+  每 4h 轮转、60s 重试、`DSH_MARKET_NO_AUTO_PUMP=1` 可关。
+- 新增 `loadSmitheryMcpCatalog(cache, query, options)`：面板 MCP 源 smithery 走这条，
+  本地目录切片分页（`totalPages` 按已取回行数算，不反推官方 20,729 ⇒ 0.5.331 progressive 契约），
+  `total` 继续报官方 20,729 供对账，`catalogHint` 明说「匿名只服务前 500 条，本机已取回 263 条」。
+- `index.js` `loadMcpCatalog` 分发：`source === "smithery"` 改走 `loadSmitheryMcpCatalog`；
+  Smithery **技能** 通路另起 `source === "smithery_skills"` 保留（不删旧通路）。
+
+**实测**：冷启动取回 **263 条**（500 匿名窗口去重后），`total=20,729`、`totalPages=11`
+（263/24，本地可服务深度）、`catalogProgressive=true`（官方 20,729 > 本地 263，分页不虚推）；
+第二轮 added=0（去重生效，不重复取）。
+
+**测试**：`test-smithery` 27→**32** 条（P1 泵存在 / P2 只追加 / P3 面板源走 MCP 目录、
+P4 progressive 声明 / P5 二轮去重）。
+
 ## 0.5.331 — progressive 源统一「官方 total vs 可服务页深」口径（消除全部空尾页）（2026-12-10）
 
 **系统性缺陷**：0.5.330 只修了 LobeHub 一处；本轮逐源审计发现**聚合层按官方 total 反推

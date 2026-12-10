@@ -35,6 +35,8 @@ import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhub
 import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
 import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
 import { loadSmitheryCatalog } from "./src/smithery.js";
+import { startSmitheryMcpPump, loadSmitheryMcpCatalog } from "./src/smithery.js";
+    // 0.5.332：Smithery MCP 500 条目录泵（匿名可达上限，与 LobeHub MCP 互补）。
 import { fetchSkillDoc } from "./src/skill-doc.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
@@ -212,7 +214,8 @@ async function registerInstalledSkillToCatalog(installed, log) {
 
 async function loadMcpCatalog(cache, query = "", source = "registry", options = {}) {
   if (source === "lobehub") return loadLobeHubCatalog(cache, query, options);
-  if (source === "smithery") return loadSmitheryCatalog(cache, query, options);
+  if (source === "smithery") return loadSmitheryMcpCatalog(cache, query, options);
+  if (source === "smithery_skills") return loadSmitheryCatalog(cache, query, options);
   const page = Math.max(1, Number(options.page) || 1);
   const category = String(options.category || "").trim();
   const problems = [];

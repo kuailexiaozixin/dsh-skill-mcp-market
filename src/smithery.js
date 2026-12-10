@@ -295,3 +295,12 @@ export async function searchSmitherySkills({ query = '', page = 1, pageSize = 24
       : 'Smithery 本地目录 ' + hit.length.toLocaleString() + ' 条命中',
   };
 }
+
+// Smithery MCP 泵：每 4h 取尽匿名 500 条目录（/servers 封 5 页×100），
+// 追加到本地分片供面板秒开。与 LobeHub MCP 泵并行但独立键（smithery_mcp_catalog）。
+import { startSmitheryMcpPump as _startSmitheryMcpPump, pumpSmitheryMcpCatalog as _pumpSmitheryMcpCatalog } from './smithery-pump.js';
+export const startSmitheryMcpPump = _startSmitheryMcpPump;
+export const pumpSmitheryMcpCatalog = _pumpSmitheryMcpCatalog;
+
+import { loadSmitheryMcpCatalog as _loadSmitheryMcpCatalog } from "./smithery-pump.js";
+export const loadSmitheryMcpCatalog = _loadSmitheryMcpCatalog;
