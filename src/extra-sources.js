@@ -1721,7 +1721,7 @@ export async function pumpLobehubSkillPrefixes(cache) {
   if (!cache) return 0;
   if (__lobehubPrefixFlight) return __lobehubPrefixFlight;
   __lobehubPrefixFlight = (async () => {
-    const progress = (await cache.get(LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
+    const progress = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
     const byId = new Map();
     const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
@@ -2681,7 +2681,7 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
   if (!cache) return 0;
   if (__skillsMpPrefixFlight) return __skillsMpPrefixFlight;
   __skillsMpPrefixFlight = (async () => {
-    const progress = (await cache.get(SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || { next: 0, len: 2 };
+    const progress = (await readCacheEntryDisk(cache, SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || { next: 0, len: 2 };
     const letters = "abcdefghijklmnopqrstuvwxyz";
     const prefixes = [];
     const len = Math.max(2, Number(progress.len) || 2);
@@ -2695,13 +2695,13 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
     // 后启动实例读到旧值会把进度往回写（真机 5,920 → 3,660），已处理前缀被重复
     // 处理、白烧上游配额。起始点抬到当前磁盘值之上。
     {
-      const diskNow = (await cache.get(SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
+      const diskNow = (await readCacheEntryDisk(cache, SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
       const dNext = Number(diskNow.next) || 0;
       const dLen = Number(diskNow.len) || 2;
       if (dLen > len || (dLen === len && dNext > i)) i = dNext;
     }
     const saveSkillsMpProgress = async (next, ln) => {
-      const cur = (await cache.get(SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
+      const cur = (await readCacheEntryDisk(cache, SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
       const cNext = Number(cur.next) || 0;
       const cLen = Number(cur.len) || 2;
       if (ln > cLen || (ln === cLen && next > cNext)) {

@@ -156,6 +156,29 @@ export async function appendChunked(cache, baseKey, rows, ttlMs, chunkRows = CHU
   return written;
 }
 
+/**
+ * 0.5.317：绕过内存缓存直读盘上的缓存条目。
+ * 泵的进度文件是**跨进程单调量**：宿主泵与 ad-hoc 泵并发写同一文件时，
+ * makeCache 的 memory Map 会让长命进程读到自己缓存的旧值（磁盘已被别的进程更新），
+ * 单调 guard 拿旧值比较 → 误判「前进」→ 把旧进度写回磁盘（真机 9,070 → 4,130）。
+ * 进度读写必须全部直读盘。
+ */
+export async function readCacheEntryDisk(cache, key, ttlMs) {
+  if (!cache) return undefined;
+  const dir = typeof cache.__dir === "string" ? cache.__dir : null;
+  if (!dir) return cache.get(key, ttlMs);
+  try {
+    const file = join(dir, `${String(key).replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
+    if (!existsSync(file)) return undefined;
+    const text = await readFile(file, "utf8");
+    const stored = JSON.parse(text);
+    if (typeof ttlMs === "number" && Date.now() - Number(stored.at || 0) > ttlMs) return undefined;
+    return stored.value;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function getChunked(cache, baseKey, ttlMs) {
   if (!cache) return null;
   const sink = chunkSink(cache);

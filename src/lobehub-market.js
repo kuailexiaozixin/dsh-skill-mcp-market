@@ -253,7 +253,7 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
   if (!cache) return 0;
   if (__lobehubMcpPrefixFlight) return __lobehubMcpPrefixFlight;
   __lobehubMcpPrefixFlight = (async () => {
-    const progress = (await cache.get(LOBEHUB_MCP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || { next: 0 };
+    const progress = (await readCacheEntryDisk(cache, LOBEHUB_MCP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || { next: 0 };
     const letters = "abcdefghijklmnopqrstuvwxyz";
     const prefixes = [];
     for (const a of letters) for (const b of letters) prefixes.push(a + b);
