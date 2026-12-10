@@ -149,7 +149,13 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
   check('D1 浏览大页常量存在（FETCH_SIZE=100 / MAX_PAGES=5）',
     /LOBEHUB_BROWSE_FETCH_SIZE = 100/.test(es) && /LOBEHUB_BROWSE_MAX_PAGES = 5/.test(es), 'missing constants');
-  check('D2 无关键词时委托大页切片通路', /if \(!String\(query \|\| ""\)\.trim\(\)\) \{[\s\S]{0,900}return searchLobeHubSkillsBrowse/.test(es), 'no browse dispatch');
+  // 0.5.318：无词浏览分支内先读官方分类条数和当总数，代码变长；窗口放宽到 1600。
+  // 0.5.318：无词浏览分支内先读官方分类条数和当总数，代码变长；窗口放宽到 1600。
+  check('D2 无关键词时委托大页切片通路', /if \(!String\(query \|\| ""\)\.trim\(\)\) \{[\s\S]{0,1600}return searchLobeHubSkillsBrowse/.test(es), 'no browse dispatch');
+  check('D2b 浏览/分类总数取官方口径（lobehubSkillsOfficialTotal + CategoryTotal）',
+    /lobehubSkillsOfficialTotal\(cache\)/.test(es) && /lobehubSkillsCategoryTotal\(cache, catLower\)/.test(es), 'no official totals');
+  check('D2c 官方总数优先于本地已取回数（Math.max 三路）',
+    /Math\.max\(scoped\.length, catOfficial \|\| 0, officialAll \|\| 0\)/.test(es), 'no max');
   check('D3 大页缓存键带 sortArg（防跨排序污染，test-full-sort 同口径）',
     /lobehub_browse_up:\$\{cat \|\| "all"\}:\$\{sortArg \|\| "default"\}/.test(es), 'key missing sort segment');
   // 0.5.292：窗口必须声明 windowed，否则聚合层 Math.max(ceil(total/size)) 覆盖可达页深。

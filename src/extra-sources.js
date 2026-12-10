@@ -999,6 +999,25 @@ export function parseLobeHubSkillCategories(payload) {
 }
 
 /** 抓取 + 7 天 TTL。命中回同一引用；抓取失败或解析为空一律 null 且绝不落空快照。 */
+/** 0.5.318：官方口径总数 = 分类条数和（站点「全部 334.6k」即此）。失败回 0。 */
+async function lobehubSkillsOfficialTotal(cache) {
+  try {
+    const v = await lobeHubSkillCategoryVocabulary({ cache });
+    if (!v || !Array.isArray(v.categories)) return 0;
+    return v.categories.reduce((a, c) => a + (Number(c.count) || 0), 0);
+  } catch { return 0; }
+}
+
+/** 官方该分类条数（词表里按 slug 查；大小写不敏感）。 */
+async function lobehubSkillsCategoryTotal(cache, slug) {
+  try {
+    const v = await lobeHubSkillCategoryVocabulary({ cache });
+    if (!v || !Array.isArray(v.categories)) return 0;
+    const hit = v.categories.find((c) => String(c.slug || '').toLowerCase() === String(slug || '').toLowerCase());
+    return hit ? (Number(hit.count) || 0) : 0;
+  } catch { return 0; }
+}
+
 export async function lobeHubSkillCategoryVocabulary({ cache, getJson = getJsonLobeHubMarket, now = Date.now } = {}) {
   if (!cache) return null;
   const at = Number(typeof now === "function" ? now() : now) || Date.now();
@@ -1862,14 +1881,23 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
         return hay.includes(needle);
       });
       const start = (Math.max(1, Number(page) || 1) - 1) * size;
+      // 0.5.318：总数取上游官方口径——带分类用该分类官方条数，纯浏览用分类条数和（站点「全部 334.6k」），
+      // 都取不到才回本地命中数；条目仍由本地目录渐进供给（面板计数与官网一致为准）。
+      const catOfficial = catLower ? await lobehubSkillsCategoryTotal(cache, catLower) : 0;
+      const officialAll = !catLower && !needle ? await lobehubSkillsOfficialTotal(cache) : 0;
+      const shownTotal = Math.max(scoped.length, catOfficial || 0, officialAll || 0);
       return {
         source: "lobehub",
         items: scoped.slice(start, start + size).map(mapLobehubSkillCard),
-        total: scoped.length,
-        totalPages: Math.max(1, Math.ceil(scoped.length / size)),
-        hasMore: start + size < scoped.length,
+        total: shownTotal,
+        totalPages: Math.max(1, Math.ceil(shownTotal / size)),
+        hasMore: start + size < shownTotal,
         serverFacet: catLower !== "",
-        hint: "LobeHub 目录正在后台累积（本视图 " + scoped.length.toLocaleString() + " 条命中，目录共 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+        hint: shownTotal > scoped.length
+          ? (catLower
+            ? "LobeHub 该分类官方共 " + catOfficial.toLocaleString() + " 条，本机已取回 " + scoped.length.toLocaleString() + " 条命中（后台持续取全，接着翻页会继续往后取）"
+            : "LobeHub 官方目录共 " + shownTotal.toLocaleString() + " 条，本机已取回 " + scoped.length.toLocaleString() + " 条（后台持续取全，翻页会继续往后取）")
+          : "LobeHub 目录正在后台累积（本视图 " + scoped.length.toLocaleString() + " 条命中，目录共 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
       };
     }
   }
@@ -1880,14 +1908,19 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
       const catalog = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
       if (Array.isArray(catalog) && catalog.length > 500) {
         const start = (p - 1) * size;
+        const official = await lobehubSkillsOfficialTotal(cache);
+        const total = Math.max(catalog.length, official || 0);
+        // 0.5.318：总数用上游官方口径（分类条数和 = 站点「全部 334.6k」），条目仍由本地目录渐进供给。
         return {
           source: "lobehub",
           items: catalog.slice(start, start + size).map(mapLobehubSkillCard),
-          total: catalog.length,
-          totalPages: Math.max(1, Math.ceil(catalog.length / size)),
-          hasMore: start + size < catalog.length,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / size)),
+          hasMore: start + size < total,
           serverFacet: false,
-          hint: "LobeHub 目录正在后台累积（已取回 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+          hint: official && official > catalog.length
+            ? "LobeHub 官方目录共 " + official.toLocaleString() + " 条，本机已取回 " + catalog.length.toLocaleString() + " 条（后台持续取全，翻页会继续往后取）"
+            : "LobeHub 目录共 " + total.toLocaleString() + " 条（本机已取回 " + catalog.length.toLocaleString() + " 条）",
         };
       }
     }
