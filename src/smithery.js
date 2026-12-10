@@ -147,13 +147,20 @@ async function fetchSmitherySkills(axis, value, page) {
 
 /** 沿某条轴取尽可达页（空页/短页即停）。 */
 async function drainSmitheryAxis(axis, value, absorb) {
+  // 0.5.343：返回 {n, got}——got 表示是否真从上游取到过任意一页。调用方据此决定
+  // 能否把该轴值标记为完成（先取数、成功后才标，失败不标）。
+  let n = 0;
+  let got = false;
   for (let p = 1; p <= SMITHERY_SKILLS_MAX_PAGES; p += 1) {
     let page;
-    try { page = await fetchSmitherySkills(axis, value, p); } catch { return; }
-    if (!page.rows.length) return;
+    try { page = await fetchSmitherySkills(axis, value, p); } catch { break; }
+    if (!page.rows.length) break;
+    got = true;
     absorb(page.rows, page.totalCount);
-    if (page.rows.length < SMITHERY_SKILLS_PAGE_SIZE) return;
+    n += page.rows.length;
+    if (page.rows.length < SMITHERY_SKILLS_PAGE_SIZE) break;
   }
+  return { n, got };
 }
 
 let __smitherySkillsFlight = null;
@@ -219,8 +226,11 @@ export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) 
       }, SMITHERY_SKILLS_TTL).catch(() => {});
     };
 
-    // 首次无进度时先 bootstrap 5 页（拿种子轴值）
-    if (!Array.isArray(prior) || !prior.length) {
+    // 0.5.343 修正：bootstrap 触发条件必须是「两条队列都空」，不是「目录为空」。
+    // 旧形在目录已有 365 行时直接跳过 bootstrap，而进度被清空后两条队列又都是空的，
+    // while 条件为假 ⇒ 整个枚举什么都不做、added=0，泵永远收敛在目录当前规模（真机形态）。
+    // 现在：只要两条队列空就先 bootstrap 拿种子轴值，与目录已有多少行无关。
+    if (!nsQueue.size && !catQueue.size) {
       await drainSmitheryAxis(null, '', absorb);
       await flush();
       await saveProgress();
@@ -231,15 +241,19 @@ export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) 
       const cats = [...catQueue]; catQueue.clear();
       for (const c of cats) {
         if (Date.now() > deadline) { catQueue.add(c); break; }
-        doneCat.add(c);
-        await drainSmitheryAxis('category', c, absorb);
+      // 0.5.343：先取数、成功后才标完成。旧形 doneCat.add(c) 在取数前，
+      // 取数失败或被 deadline 打断时该分类已被标完成却一行没取 ⇒ 假进度
+      // （真机：12 分类 + 396 namespace 全 done 而目录只有 365 行）。
+      const rc = await drainSmitheryAxis("category", c, absorb);
+      if (rc && rc.got) doneCat.add(c); else { catQueue.add(c); break; }
         if (batch.length >= 4000) await flush();
       }
       const nss = [...nsQueue]; nsQueue.clear();
       for (const n of nss) {
         if (Date.now() > deadline) { nsQueue.add(n); break; }
-        doneNs.add(n);
-        await drainSmitheryAxis('namespace', n, absorb);
+      // 0.5.343：同上——成功才标完成，失败留下轮重试。
+      const rn = await drainSmitheryAxis("namespace", n, absorb);
+      if (rn && rn.got) doneNs.add(n); else { nsQueue.add(n); break; }
         if (batch.length >= 4000) await flush();
       }
       await flush();

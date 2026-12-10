@@ -1,4 +1,37 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.343 — Smithery 二部泵两处致命缺陷（假进度 + 自锁），365 → 4,215 行（2026-12-11）
+
+**真机症状**：目录只有 365 行（官方 25,590 的 1.4%），进度文件却显示
+**12 个分类 + 396 个 namespace 全部 done**，队列全空 ⇒ `pumpSmitherySkillsCatalog`
+连跑三轮 `added=0`，目录纹丝不动。
+
+**根因一：完成标记发生在取数之前（假进度）**
+`doneCat.add(c)` / `doneNs.add(n)` 写在 `drainSmitheryAxis` **之前**。
+取数失败、被 deadline 打断、或上游回错体时，该轴值已被标完成却一行没取。
+于是「进度说全干完了」而目录只有 365 行。
+
+**修复**：`drainSmitheryAxis` 改返回 `{n, got}`（got = 是否真从上游取到过任意一页）；
+两个循环都改成「先取数、成功后才标完成」，失败/空页则把该轴值**放回队列**并 break。
+这是同一类缺陷的**第八处**（前七处：lobehub 技能 0.5.335 / MCP 0.5.336 / skillsmp 0.5.337-338 /
+lobehub 分类 0.5.340 / 技能第 4 轴 0.5.341 / MCP 第 4 轴 0.5.342）。
+
+**根因二：bootstrap 触发条件写错（自锁）**
+旧形 `if (!Array.isArray(prior) || !prior.length)`—— catalog 已有行就跳过 bootstrap。
+当我清理被污染的进度文件后，两条队列都是空，而 bootstrap 又因「目录非空」不跑 ⇒
+`while (nsQueue.size || catQueue.size)` 条件为假 ⇒ **整个枚举什么都不做，added=0，永远自锁**。
+
+**修复**：触发条件改为 `if (!nsQueue.size && !catQueue.size)`——两条队列空就先 bootstrap
+拿种子轴值，与目录已有多少行无关。
+
+**修后实测**：
+```
+before = 365 → after = 4,215（单轮 +3,850）
+续跑三轮 added=0 ⇒ 二部枚举真收敛（两轴确实取尽）
+coverage = 16.5%
+```
+
+**测试**：smithery 32/0、dead-exports 69/0、catalog-pump 41/0、fanout-latency 211/0。
+
 ## 0.5.342 — MCP 侧同型两处：页深 15→13（别白打 npx）+ 自适应长前缀轴（2026-12-11）
 
 **CLI 实测（2026-12-11）**：
