@@ -8,7 +8,39 @@ const check = (n, cond, d) => { if (cond) { passed++; console.log('  OK ' + n); 
 
 // 相对说明符按本文件位置解析（Windows 下 pathname 的 /D:/... 陷阱不复发）
 const mod = await import('../src/extra-sources.js');
-const { warmSkillsMpCatalog, skillsMpPumpLoop, createSkillsMpDemand, noteSkillsMpDemand, searchSkillsMp } = mod;
+const { warmSkillsMpCatalog, skillsMpPumpLoop, createSkillsMpDemand, noteSkillsMpDemand, searchSkillsMp, pumpSkillsMpPrefixes } = mod;
+
+// ── 0.5.339：2→3 字母轮转后不重复烧配额的守卫 ─────────────────────
+// 2 字母轮跑完（磁盘进度 {next:676, len:2}）后轮转把 len 抬到 3，
+// 3 字母轮的每个前缀 'abc' 的搜索词与已枚举的 'ab' 命中集合严格包含
+// （搜索词越短命中越全）⇒ 重复取数全被 seen 去重、一行不落盘、白烧配额。
+// 判据：pumpSkillsMpPrefixes 在磁盘 2 字母已跑完时直接把 3 字母轮续到末尾。
+console.log('Test 30: 0.5.339 2→3 字母轮转不重复烧配额');
+{
+  // 静态锁：守卫在场
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const esSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'extra-sources.js'), 'utf8');
+  check('轮转直接写 3 字母末尾（next=prefixes.length, len=3），下一轮立即 finished',
+    /saveSkillsMpProgress\(prefixes\.length, 3\)/.test(esSrc), 'rotation guard missing');
+
+  // 行为锁：2 字母跑完的进度落盘后，3 字母轮 0 请求、0 新增行、进度写回 3 字母末尾
+  const store = {
+    map: new Map([
+      ['skillsmp_prefix_progress', { next: 676, len: 2 }],
+      ['skillsmp_catalog', []],
+    ]),
+    async get(key, ttlMs) { return this.map.get(key); },
+    async put(key, value) { this.map.set(key, value); return value; },
+  };
+  // 拦截 readCacheEntryDisk 走不到——直接跑真实泵但把 maxMs 设 0 让循环立即收尾
+  const r = await pumpSkillsMpPrefixes(store, { maxMs: 1, limit: 50, maxPages: 1 });
+  check('2 字母跑完时 3 字母轮新增行 = 0（不重复取数）', r === 0, r);
+  const prog = store.map.get('skillsmp_prefix_progress');
+  check('进度写回 3 字母末尾（next=17576, len=3），下一轮立即 finished、不再重复烧',
+    prog && prog.len === 3 && prog.next === 17576, JSON.stringify(prog));
+}
+
 
 // ── 夹具 ──────────────────────────────────────────────────────────────
 function rawRow(i) {

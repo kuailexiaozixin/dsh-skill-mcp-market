@@ -2824,18 +2824,15 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
     // 0.5.315：进度只准前进。宿主泵与 ad-hoc 泵可能并发写同一份进度文件，
     // 后启动实例读到旧值会把进度往回写（真机 5,920 → 3,660），已处理前缀被重复
     // 处理、白烧上游配额。起始点抬到当前磁盘值之上。
-    // 0.5.339 补丁（同型守卫漏网）：「2→3 字母轮转」把进度写成 next=0/len=3，
-    // 3 字母轮的每个前缀 'abc' 的搜索词与 2 字母轮已枚举的 'ab' 命中集合严格
-    // 包含（搜索词越短命中越全），676 个 2 字母前缀已把 3 字母全库枚举一遍
-    // （17,576 个 3 字母前缀中每个都被某个 2 字母前缀覆盖）⇒ 3 字母轮从 0 起跑
-    // 只会把整库重复取一遍、seen 全去重、一行不落盘、白烧 17,576 × 每查询 1–2 页
-    // 的上游配额。守卫：磁盘 len=2 且已跑完（next≥676）时，3 字母轮直接续到末尾，
-    // 只留「确认全库已取完」的收尾动作。
     {
       const diskNow = (await readCacheEntryDisk(cache, SKILLSMP_PREFIX_PROGRESS, 7 * 24 * 3600 * 1000).catch(() => undefined)) || {};
       const dNext = Number(diskNow.next) || 0;
       const dLen = Number(diskNow.len) || 2;
       if (dLen > len || (dLen === len && dNext > i)) i = dNext;
+      // 0.5.339：2→3 字母轮转写 {next:0, len:3}，3 字母轮的每个前缀 'abc' 与
+      // 已枚举的 2 字母前缀 'ab' 命中集合严格包含（搜索词越短命中越全），
+      // 重复取数全被 seen 去重、一行不落盘、白烧 17,576 个前缀的上游配额。
+      // 磁盘 len=2 且已跑完（next≥676）时，3 字母轮直接续到末尾，只留收尾动作。
       else if (len === 3 && dLen === 2 && dNext >= 676) i = prefixes.length;
     }
     const saveSkillsMpProgress = async (next, ln) => {
@@ -2912,8 +2909,11 @@ export async function pumpSkillsMpPrefixes(cache, { maxMs = 600000, limit = 50, 
     const finished = i >= prefixes.length;
     // 0.5.304：一轮跑完自动升级前缀长度（2 字母 676 个 ≈ 67.6 万容量 → 3 字母 17,576 个 ≈ 千万级），
     // 否则目录永远停在 2 字母覆盖上，与「取全」目标南辕北辙。
+    // 0.5.339：3 字母搜索词与 2 字母命中集合严格包含（搜索词越短命中越全），
+    // 2 字母跑完即全库已枚举 ⇒ 3 字母轮只会重复取数（seen 全去重、一行不落盘）。
+    // 轮转直接写 3 字母末尾（next=prefixes.length），下一轮立即 finished，不再重复烧配额。
     if (finished && len === 2) {
-      await saveSkillsMpProgress(0, 3).catch(() => {});
+      await saveSkillsMpProgress(prefixes.length, 3).catch(() => {});
     } else {
       await saveSkillsMpProgress(finished ? prefixes.length : i, len).catch(() => {});
     }
