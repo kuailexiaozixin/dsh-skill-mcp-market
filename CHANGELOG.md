@@ -1,4 +1,31 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.321 — 新增 Smithery MCP 市场（第三个 MCP 源，官方总数 20,729）（2026-12-10）
+
+**来源**：用户指向 HarnessKit（github.com/RealZST/HarnessKit）的市场生态实现，其 MCP 市场走
+Smithery 注册表。本插件此前只有 `registry`（官方 MCP 注册表）+ `lobehub` 两个 MCP 源，
+Smithery 是完全缺失的第三个独立市场。
+
+**上游实测（2026-12-10 真机，全部现采）**：
+- `GET api.smithery.ai/servers?pageSize=&page=` 公开可用，`pagination.totalCount = 20,729`
+- `pageSize` 上限 100（500/1000 直接 400 too_big）
+- 分页深度封 5 页：page 1–5 各 100 条，page 6 起回空数组 ⇒ 匿名清单只服务前 500 条（去重后 263）
+- `sortBy` / `sortOrder` 被忽略（五种取值首条恒为 brave）⇒ 换序扩面这条路不通
+- `q=` 直接 500 ⇒ 搜索只能本地筛已取回部分
+- 连接路由未证实：`/servers/{name}/mcp`、`/sse`、`www.smithery.ai/api/mcp/{name}` 全部 404
+
+**实现**（`src/smithery.js` + `index.js` + `client.js`）：
+- 取尽匿名可得的 5 页、按 qualifiedName 去重；清单与官方总数分两键缓存（TTL 7 天），
+  冷 6.1s / 热 1ms。
+- `total` 报上游 `totalCount`（20,729），不是本地条数；话术明说「匿名清单只服务前 500 条、
+  换序与 q 不被支持」，并指向 lobehub / 官方注册表补足——不谎称取全，也不把本地数说成总数。
+- 本地切片分页（page/pageSize 生效，实测 11 页零重叠），面板「下一页」真能翻。
+- 卡片 `installable: false`：连接路由没证实就绝不臆造安装命令（宁可不给一键安装，
+  也不能给一个装不上的假按钮），homepage 指到 smithery.ai 服务器页。
+- 面板 MCP 页签与 `mcp_market_search` 的 `source` 枚举都加上 `smithery`。
+
+**测试**：新建 `test/test-smithery.mjs` 20 条（11 形状锁 + 4 接线锁 + 3 反证 + 2 缓存键锁），
+已登记进测试链；dead-exports 69/0、suite-inventory 12/0。
+
 ## 0.5.320 — 补 readCacheEntryDisk 导入：修 0.5.317 起两个前缀泵一调即抛（严重）（2026-12-10）
 
 0.5.317 把泵进度读取改为 readCacheEntryDisk，但导入替换按『putChunked, getChunked』匹配，

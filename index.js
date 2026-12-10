@@ -34,6 +34,7 @@ import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhub
   trusttoolsCategoryVocabulary, readLobeHubSkillCategoryVocabulary, lobeHubSkillCategoryVocabulary, modelscopeCategoryVocabulary } from "./src/extra-sources.js";
 import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
 import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
+import { loadSmitheryCatalog } from "./src/smithery.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
 import { inspectSessionLog, repairSessionLog } from "./src/session-repair.js";
@@ -210,6 +211,7 @@ async function registerInstalledSkillToCatalog(installed, log) {
 
 async function loadMcpCatalog(cache, query = "", source = "registry", options = {}) {
   if (source === "lobehub") return loadLobeHubCatalog(cache, query, options);
+  if (source === "smithery") return loadSmitheryCatalog(cache, query, options);
   const page = Math.max(1, Number(options.page) || 1);
   const category = String(options.category || "").trim();
   const problems = [];
@@ -930,7 +932,7 @@ export async function apply(ctx, config = {}) {
         includeInstalled: { type: "boolean", description: "Include installed connectors. Defaults to true." },
         source: {
           type: "string",
-          enum: ["registry", "lobehub"],
+          enum: ["registry", "lobehub", "smithery"],
           description:
             "Which MCP market to search: `registry` (official Model Context Protocol registry, default) or `lobehub` (LobeHub marketplace, richer cards with author/install counts).",
         },
@@ -944,7 +946,7 @@ export async function apply(ctx, config = {}) {
     },
     handler: async (args) => {
       const query = String(args.query || "").trim();
-      const wanted = String(args.source || "registry") === "lobehub" ? "lobehub" : "registry";
+      const wanted = ["lobehub", "smithery"].includes(String(args.source)) ? String(args.source) : "registry";
       const catalog = await loadMcpCatalog(marketCache, query, wanted, {
         category: args.category,
         sort: args.sort,
@@ -1719,7 +1721,7 @@ function needsConfirmFor(patch, current) {
       }
       case "mcp.search": {
         const query = String(body.query || "").trim();
-        const wanted = String(body.source || "registry") === "lobehub" ? "lobehub" : "registry";
+        const wanted = ["lobehub", "smithery"].includes(String(body.source)) ? String(body.source) : "registry";
         const catalog = await loadMcpCatalog(marketCache, query, wanted, {
           category: body.category,
           sort: body.sort,

@@ -2916,7 +2916,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                             searchSkills(query, { source: key, size, category: 'all', sort: nextSort });
                           },
                         }, key))
-                    : ['registry', 'lobehub'].map((key) =>
+                    : ['registry', 'lobehub', 'smithery'].map((key) =>
                         h('button', {
                           key,
                           style: S.chip(mcpSource === key),
