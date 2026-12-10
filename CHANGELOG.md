@@ -1,4 +1,36 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.348 — 修 4 字母自适应前缀轴的位置游标假性收敛（MCP 侧实测已取到 19.4%）（2026-12-11）
+
+**真机症状**：LobeHub 技能 4 字母轴 `added=0`、`lobehub_skill_prefix4_progress.next=520`、
+`lobehub_skill_prefix4_done.list=201`、剩余候选 7,121 个 —— 轴看起来没在推进，实际是**位置游标**
+与「每轮重算的候选 sorted 列表」错位：候选从 201 涨到 ~400 时，下一轮列表前 520 位里全是**新出现**的
+（旧候选往后排了），却从 next=520 起扫 ⇒ 跳过了前 520 个新候选，轴卡死。
+
+**根因**：`pumpLobehubSkillPrefixes4`（技能侧）与 `pumpLobehubMcpPrefixes4`（MCP 侧）都写成
+`let i = Math.max(0, Number(progress.next) || 0)` + `saveProgress(next)`，把「处理到第几个」写进
+磁盘。但候选集是「当前目录名称派生 − done 已做」，**目录在长 ⇒ 候选在重排**，位置游标语义失效。
+
+**修复**：两个泵删掉位置游标，**done 集合就是全部进度**；每轮全量重取未 done 的候选、按 sorted
+顺序跑、预算用完停手、下轮接着做。`saveProgress(next)` → `saveProgress()`，只写 done。
+
+**不动排序轮换泵的位置游标**：`pumpLobehubSkillSortRotation` / `pumpLobehubMcpSortRotation` 的
+14 项 combo 列表**固定不变**、位置游标语义正确，保留原状（判据 D11h 用「export 定义之间」切片
+精确锁定两个 4 字母泵，不误伤排序泵的位置游标）。
+
+**修后实测**（MCP 侧 3 轮 × 5 分钟）
+```
+round 1: added= 995 | rows=25,182 | net=+1,939（含并发任务）
+round 2: added= 416 | rows=26,363 | net=+1,181
+round 3: added= 719 | rows=27,173 | net=  810
+coverage of 140,395 = 19.4%
+```
+技能侧同型缺陷一并修掉，下轮起会跟着目录增长继续推进。
+
+**测试**：test-lobehub-total-cap 75→**76**（D11h 新增：两个 4 字母泵不写位置游标、done 唯一进度；
+切片按 `export async function` 边界，避免窗口跨到排序泵误报）；
+mcp-panel-p0 22/0、mcp-full-edit 47/0、catalog-pump 41/0、dead-exports 69/0、fanout 211/0、
+total-pages 51/0、paging 43/0、ux-honesty 59/0、category-vocab 126/0。
+
 ## 0.5.347 — 新枚举轴：排序轮换（MCP 侧单轮 +988；技能侧验证被前缀轴吸收）（2026-12-11）
 
 **重要发现（此前误判过，本轮纠正）**：

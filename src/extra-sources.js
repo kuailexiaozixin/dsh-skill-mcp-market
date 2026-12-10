@@ -1738,8 +1738,14 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
       if (p4.length === 4 && /^[a-z0-9-]+$/.test(p4) && !done.has(p4)) cand.add(p4);
     }
     const list = [...cand].sort();
-    const progress = (await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
-    let i = Math.max(0, Number(progress.next) || 0);
+    // 0.5.348：去掉位置游标。旧代码每轮从 lobehub_skill_prefix4_progress 读 next、写 i+1 当进度；
+    // 但候选集是「当前目录名称派生 − done 已做」，目录每轮增长会重排、加项，位置游标
+    // 指向的是**上一轮**的排序位置，下一轮直接跳过位置 0..next 的**新出现**候选，
+    // 而它们恰好就是下一层 4 字母前缀（新收进的长尾技能的名称前 4 位）。结果：done 卡死
+    // 在 201、next 已到 520、候选 7,121 个永远轮不到，轴假性收敛、续跑净增 0。
+    // 现在：**done 是唯一进度**，每轮全量重取「未 done」的候选、按 sorted 顺序跑、预算用完
+    // 停手（下轮接着跑），绝不写位置游标。
+    let i = 0;
     const flushed = new Set([...byId.keys()]);
     const flushDelta = async () => {
       const delta = [];
@@ -1750,9 +1756,9 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
       }
       if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
     };
-    const saveProgress = async (next) => {
-      const cur = (await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
-      if (next >= (Number(cur.next) || 0)) await cache.put(KEY, { next }, LOBEHUB_PREFIX_TTL).catch(() => {});
+    const saveProgress = async () => {
+      // 0.5.348：不再写位置游标（KEY）。done 集合就是全部进度；
+      // 每轮全量重算候选 = 当前目录名称前 4 位 − done，自然包含新增长尾。
       const curDone = (await readCacheEntryDisk(cache, DONE, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
       const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
       await cache.put(DONE, { list: [...merged].slice(0, 20000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
@@ -1777,11 +1783,11 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
       }
       // 只把「确实取过」的前缀记完成：失败的下轮重试，不制造假进度
       if (ok) done.add(q);
-      if (i % 10 === 9) { await flushDelta(); await saveProgress(i + 1); }
+      if (i % 10 === 9) { await flushDelta(); await saveProgress(); }
       if (!ok) break;
     }
     await flushDelta();
-    await saveProgress(i >= list.length ? list.length : i);
+    await saveProgress();
     return byId.size - before;
   })();
   try { return await __lobehubPrefix4Flight; } finally { __lobehubPrefix4Flight = null; }

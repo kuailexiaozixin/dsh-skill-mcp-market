@@ -279,6 +279,30 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
       && /pumpLobehubMcpSortRotation[\s\S]{0,3000}appendChunked\(cache, LOBEHUB_MCP_CATALOG_KEY, delta/.test(mcpSrc)
       && (es.match(/if \(ok\) done\.add\(combo\);/g) || []).length >= 1
       && (mcpSrc.match(/if \(ok\) done\.add\(combo\);/g) || []).length >= 1, 'no delta/no failure guard');
+  // 0.5.348：两个 4 字母自适应前缀泵必须用 done 集合做唯一进度——
+  // 候选集每轮从目录名称重新派生（目录在长），位置游标 next 会跳到新 sorted 列表的
+  // 错位位置、把新出现的候选直接跳过（真机：skills 侧 done=201 / next=520 / 剩余候选 7,121，
+  // 轴假性收敛、added=0）。排序轮换泵列表固定 14 项、永不重算，位置游标仍合法。
+  // 0.5.348：两个 4 字母自适应前缀泵必须用 done 集合做唯一进度——
+  // 候选集每轮从目录名称重新派生（目录在长），位置游标 next 会跳到新 sorted 列表的
+  // 错位位置、把新出现的候选直接跳过（真机：skills 侧 done=201 / next=520 / 剩余候选 7,121，
+  // 轴假性收敛、added=0）。排序轮换泵列表固定 14 项、永不重算，位置游标仍合法。
+  // 判据：4 字母泵自己的 saveProgress 无参调用（只写 done，不写位置游标）。
+  const p4Skills = es.slice(es.indexOf('pumpLobehubSkillPrefixes4'), es.indexOf('pumpLobehubSkillSortRotation'));
+  const p4Mcp = mcpSrc.slice(mcpSrc.indexOf('pumpLobehubMcpPrefixes4'), mcpSrc.indexOf('pumpLobehubMcpSortRotation'));
+  // 0.5.348：两个 4 字母自适应前缀泵必须用 done 集合做唯一进度——
+  // 候选集每轮从目录名称重新派生（目录在长），位置游标 next 会跳到新 sorted 列表的
+  // 错位位置、把新出现的候选直接跳过（真机：skills 侧 done=201 / next=520 / 剩余候选 7,121，
+  // 轴假性收敛、added=0）。排序轮换泵列表固定 14 项、永不重算，位置游标仍合法。
+  // 判据：从 4 字母泵的 export 定义切到其后的下一个 export，看这段是否已无位置游标、
+  // 且 saveProgress 无参（只写 done）。
+  const p4S = (() => { const a = es.indexOf('export async function pumpLobehubSkillPrefixes4'); const b = es.indexOf('export async function pumpLobehubSkillSortRotation'); return es.slice(a, b); })();
+  const p4M = (() => { const a = mcpSrc.indexOf('export async function pumpLobehubMcpPrefixes4'); const b = mcpSrc.indexOf('export async function pumpLobehubMcpSortRotation'); return mcpSrc.slice(a, b); })();
+  check('D11h 两个 4 字母泵不写位置游标（done 集合是唯一进度）',
+    p4S.length > 500 && p4M.length > 500
+      && !/Number\(progress\.next\)/.test(p4S) && !/Number\(progress\.next\)/.test(p4M)
+      && /await saveProgress\(\);/.test(p4S) && /await saveProgress\(\);/.test(p4M),
+    'still positional cursor');
   // 0.5.330：total 报官方口径，但分页必须按本机真能给出的条数收敛——否则面板显示
   // 13,939 页可翻，用户翻过已取回部分就撞「0 条 + hasMore:true」的死页（真机第 5,171 页起）。
   // 0.5.331：progressive 源声明 totalPages 时聚合层不得用官方 total 反推虚高页深；

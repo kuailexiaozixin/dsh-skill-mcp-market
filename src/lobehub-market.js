@@ -389,8 +389,10 @@ export async function pumpLobehubMcpPrefixes4(cache, run = runCli, { maxMs = 240
       if (p4.length === 4 && /^[a-z0-9-]+$/.test(p4) && !done.has(p4)) cand.add(p4);
     }
     const list = [...cand].sort();
-    const progress = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || { next: 0 };
-    let i = Math.max(0, Number(progress.next) || 0);
+    // 0.5.348：去掉位置游标（同技能侧 0.5.348 的缺陷）—— 候选集每轮重算，位置游标会
+    // 跳到新排序的错位位置、把新出现的候选直接跳过。done 就是全部进度，每轮全量重取未
+    // done 的候选、sorted 顺序跑、预算用完停手下轮接着做。
+    let i = 0;
     const flushed = new Set([...byId.keys()]);
     const flushDelta = async () => {
       const delta = [];
@@ -401,9 +403,8 @@ export async function pumpLobehubMcpPrefixes4(cache, run = runCli, { maxMs = 240
       }
       if (delta.length) await appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
     };
-    const saveProgress = async (next) => {
-      const cur = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || {};
-      if (next >= (Number(cur.next) || 0)) await cache.put(KEY, { next }, TTL).catch(() => {});
+    const saveProgress = async () => {
+      // 0.5.348：不写位置游标（KEY）—— done 就是全部进度。
       const curDone = (await readCacheEntryDisk(cache, DONE, TTL).catch(() => undefined)) || {};
       const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
       await cache.put(DONE, { list: [...merged].slice(0, 20000) }, TTL).catch(() => {});
@@ -430,11 +431,11 @@ export async function pumpLobehubMcpPrefixes4(cache, run = runCli, { maxMs = 240
         if (items.length < 40) break;
       }
       if (ok) done.add(q); // 失败不进 done：下轮重试，不制造假进度
-      if (i % 10 === 9) { await flushDelta(); await saveProgress(i + 1); }
+      if (i % 10 === 9) { await flushDelta(); await saveProgress(); }
       if (!ok) break;
     }
     await flushDelta();
-    await saveProgress(i >= list.length ? list.length : i);
+    await saveProgress();
     return byId.size - before;
   })();
   try { return await __mcpPrefix4Flight; } finally { __mcpPrefix4Flight = null; }
@@ -478,9 +479,8 @@ export async function pumpLobehubMcpSortRotation(cache, run = runCli, { maxMs = 
       }
       if (delta.length) await appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
     };
-    const saveProgress = async (next) => {
-      const cur = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || {};
-      if (next >= (Number(cur.next) || 0)) await cache.put(KEY, { next }, TTL).catch(() => {});
+    const saveProgress = async () => {
+      // 0.5.348：不写位置游标（KEY）—— done 就是全部进度。
       const curDone = (await readCacheEntryDisk(cache, DONE, TTL).catch(() => undefined)) || {};
       const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
       await cache.put(DONE, { list: [...merged].slice(0, 20000) }, TTL).catch(() => {});
