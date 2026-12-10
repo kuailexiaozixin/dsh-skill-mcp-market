@@ -10,35 +10,34 @@ const check = (n, cond, d) => { if (cond) { passed++; console.log('  OK ' + n); 
 const mod = await import('../src/extra-sources.js');
 const { warmSkillsMpCatalog, skillsMpPumpLoop, createSkillsMpDemand, noteSkillsMpDemand, searchSkillsMp, pumpSkillsMpPrefixes } = mod;
 
-// ── 0.5.339：2→3 字母轮转后不重复烧配额的守卫 ─────────────────────
-// 2 字母轮跑完（磁盘进度 {next:676, len:2}）后轮转把 len 抬到 3，
-// 3 字母轮的每个前缀 'abc' 的搜索词与已枚举的 'ab' 命中集合严格包含
-// （搜索词越短命中越全）⇒ 重复取数全被 seen 去重、一行不落盘、白烧配额。
-// 判据：pumpSkillsMpPrefixes 在磁盘 2 字母已跑完时直接把 3 字母轮续到末尾。
-console.log('Test 30: 0.5.339 2→3 字母轮转不重复烧配额');
+// ── 0.5.339：2→3 字母轮转后 3 字母轮是纯冗余（2 字母命中集合是 3 字母的严格超集） ──
+console.log('Test 30: 0.5.339 2 字母跑完后 3 字母轮不重复烧配额');
 {
-  // 静态锁：守卫在场
+  // 静态锁：守卫在场 + 轮转写 3 字母末尾
   const fs = await import('node:fs');
   const path = await import('node:path');
   const esSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'extra-sources.js'), 'utf8');
-  check('轮转直接写 3 字母末尾（next=prefixes.length, len=3），下一轮立即 finished',
-    /saveSkillsMpProgress\(prefixes\.length, 3\)/.test(esSrc), 'rotation guard missing');
+  check('轮转直接写 3 字母末尾（next=17576, len=3），下一轮 i 立即到末尾',
+    /next: 17576, len: 3/.test(esSrc), 'rotation end-write missing');
+  check('3 字母轮在磁盘 2 字母已跑完（next≥676）时续到末尾（守卫在场）',
+    /len === 3 && dLen === 2 && dNext >= 676\) i = prefixes\.length/.test(esSrc), 'guard missing');
 
-  // 行为锁：2 字母跑完的进度落盘后，3 字母轮 0 请求、0 新增行、进度写回 3 字母末尾
+  // 行为锁：完整轮转序列——2 字母跑完 → 轮转写 3 字母末尾 → 3 字母轮 0 取数
   const store = {
     map: new Map([
       ['skillsmp_prefix_progress', { next: 676, len: 2 }],
       ['skillsmp_catalog', []],
     ]),
     async get(key, ttlMs) { return this.map.get(key); },
-    async put(key, value) { this.map.set(key, value); return value; },
+    async put(key, value) { this.map.set(key, JSON.parse(JSON.stringify(value))); return value; },
   };
-  // 拦截 readCacheEntryDisk 走不到——直接跑真实泵但把 maxMs 设 0 让循环立即收尾
-  const r = await pumpSkillsMpPrefixes(store, { maxMs: 1, limit: 50, maxPages: 1 });
-  check('2 字母跑完时 3 字母轮新增行 = 0（不重复取数）', r === 0, r);
-  const prog = store.map.get('skillsmp_prefix_progress');
-  check('进度写回 3 字母末尾（next=17576, len=3），下一轮立即 finished、不再重复烧',
-    prog && prog.len === 3 && prog.next === 17576, JSON.stringify(prog));
+  const r1 = await pumpSkillsMpPrefixes(store, { maxMs: 1, limit: 50, maxPages: 1 });
+  check('2 字母跑完触发轮转，新增行 = 0', r1 === 0, r1);
+  const afterRotation = store.map.get('skillsmp_prefix_progress');
+  check('轮转把进度写成 3 字母末尾（next=17576, len=3）',
+    afterRotation && afterRotation.len === 3 && afterRotation.next === 17576, JSON.stringify(afterRotation));
+  const r2 = await pumpSkillsMpPrefixes(store, { maxMs: 1, limit: 50, maxPages: 1 });
+  check('轮转后 3 字母轮新增行 = 0（不重复烧配额）', r2 === 0, r2);
 }
 
 

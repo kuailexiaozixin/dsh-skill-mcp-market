@@ -136,8 +136,8 @@ console.log('');
 console.log('H10 前缀枚举泵（0.5.302：对官网 456 万的正面攻坚）');
 {
   check('H10a pumpSkillsMpPrefixes 导出', /export async function pumpSkillsMpPrefixes/.test(es), 'missing');
-  check('H10a2 前缀泵轮转 + 跑完自动升 3 字母（0.5.304/0.5.315）',
-    /startSkillsMpPrefixPump/.test(es) && /saveSkillsMpProgress\(0, 3\)/.test(es), 'no rotation/advance');
+  check('H10a2 前缀泵轮转 + 跑完自动升 3 字母（0.5.304/0.5.315；0.5.339 起直写 3 字母末尾）',
+    /startSkillsMpPrefixPump/.test(es) && /next: 17576, len: 3/.test(es), 'no rotation/advance');
   check('H10a3 前缀泵可停手（stopSkillsMpPrefixPump，测试/关停可用）', /export function stopSkillsMpPrefixPump/.test(es), 'no stop');
   // 0.5.338：payload 存在不等于成功。上游 HTTP 429 回 {"success":false,"error":...}，
   // 解析出来仍是 truthy ⇒ 旧判据把限流当成成功、进度照常前进（真机 delta=2 / 0 行）。
