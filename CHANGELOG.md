@@ -1,4 +1,32 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.345 — LobeHub MCP 浏览/搜索改用官方口径（2,109 → 140,395）（2026-12-11）
+
+**问题（按你的判据就是未达成）**：LobeHub MCP 面板浏览/搜索的 `total` 报的是
+**本机已枚举行数**（真机 2,109），而官网口径是 **140,338**（浏览态 totalCount）/
+**139,825**（分类条数和）⇒ 插件数量与网站数量不一致。
+
+**修复**：
+- 新增 `mcpOfficialTotal(cache)`：从官方分类端点
+  （`market.lobehub.com/api/v1/plugins/categories`）逐分类条数求和，缓存 24h；
+  实测总和 **140,395**（端点实时值，此前实测 139,825，属正常漂移）。
+- `searchLobeHubMarket` 的两处目录分支（浏览态 + 检索/分类态）**total 一律报官方口径**，
+  `totalPages`/`hasMore` 仍按本机已取回行数收敛（沿用 0.5.331 的 progressive 契约，
+  不再用官方数反推出两万空页）。
+- hint 明说「官网目录共 140,395 个，本机已枚举取回 2,109 条」——对账与诚实同时成立。
+
+**第一版为何没生效（自行纠正）**：最初打算由浏览路径回填官方数，但拼装目录分支
+会在调用上游浏览**之前**就返回 ⇒ 永远走不到回填点，`lobehub_mcp_official_total` 恒为
+undefined。改为从分类端点主动求和后才真正生效。
+
+**修后实测**：
+```
+浏览 total = 140,395 | totalPages = 1,055（本地可服务）
+搜索 git  total = 140,395 | 本视图命中 94 条
+```
+
+**测试**：lobehub-total-cap 71/0、mcp-panel-p0 22/0、mcp-full-edit 47/0、
+catalog-pump 41/0、dead-exports 69/0、fanout 211/0、total-pages 51/0、paging 43/0。
+
 ## 0.5.344 — skills.sh 目录读取从「二选一」改为「并集」：19,434 → 148,462 行（7.6 倍）（2026-12-11）
 
 **真机实测发现（本轮对 skills.sh 覆盖率的审计）**：

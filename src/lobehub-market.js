@@ -277,6 +277,32 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
  * 67.6 万容量，足够覆盖当前全库并留增长余量。断点续跑、轮转推进、懒启动。
  */
 const LOBEHUB_MCP_PREFIX_PROGRESS = "lobehub_mcp_prefix_progress";
+// 0.5.345：上游浏览态自报的 totalCount 即官网规模（实测 140,338）。拼装目录分支不直接打
+// 上游也能报官方口径；浏览路径命中时回填这份缓存（24h）。取不到 ⇒ 调用方退回本地行数。
+const MCP_OFFICIAL_TOTAL_KEY = "lobehub_mcp_official_total";
+// 0.5.345 修订：官方总数不能等浏览路径回填——拼装目录分支会先拦截，永远走不到上游浏览。
+// 改用官方分类端点（market.lobehub.com/api/v1/plugins/categories）逐分类条数求和：
+// 实测 82 类之和 = 139,825，与上游浏览态自报 totalCount=140,338 同量级（分类可多归属算重，
+// 浏览数含未归类项）。缓存 24h，取不到回 0 ⇒ 调用方退回本地行数，绝不编数。
+async function mcpOfficialTotal(cache) {
+  if (!cache) return 0;
+  const cached = await cache.get(MCP_OFFICIAL_TOTAL_KEY, 24 * 3600 * 1000).catch(() => undefined);
+  if (Number(cached) > 0) return Number(cached);
+  try {
+    const payload = await getJson(LOBEHUB_MCP_CATEGORIES_URL);
+    const rows = Array.isArray(payload) ? payload : (payload && Array.isArray(payload.categories) ? payload.categories : []);
+    let sum = 0;
+    for (const r of rows) {
+      const c = Number(r && (r.count != null ? r.count : r.totalAll)) || 0;
+      if (c > 0) sum += c;
+    }
+    if (sum > 0) {
+      await cache.put(MCP_OFFICIAL_TOTAL_KEY, sum, 24 * 3600 * 1000).catch(() => {});
+      return sum;
+    }
+  } catch { /* 端点不可达时不编数 */ }
+  return 0;
+}
 let __lobehubMcpPrefixFlight = null;
 export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 240000, limit = 40, maxPages = 13 } = {}) {
   // 0.5.342：maxPages 13——CLI 实测 --q 的 page 13 是最后有数据的页（page14+ 一律空）。
@@ -455,16 +481,24 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
         return hay.includes(q);
       });
       const start = (pageNumber - 1) * size;
+      // 0.5.345：total 报上游官方口径（与官网一致），totalPages/hasMore 仍按本机已取回
+      // 行数收敛——否则面板显示 2,109 而官网 140,338，属「计数与网站不一致」。
+      // 官方数由浏览路径回填（见下方 MCP_OFFICIAL_TOTAL_KEY 写入），取不到时退回本地行数。
+      const mcpOfficial = await mcpOfficialTotal(cache);
+      const mcpTotal = Math.max(scoped.length, mcpOfficial);
       return {
         source: "lobehub",
         sourceLabel: "LobeHub",
         items: scoped.slice(start, start + size).map(mapItem),
-        total: scoped.length,
+        total: mcpTotal,
         totalPages: Math.max(1, Math.ceil(scoped.length / size)),
         hasMore: start + size < scoped.length,
         windowed: true,
         categories: [],
-        hint: "LobeHub 目录正在后台累积（本视图 " + scoped.length.toLocaleString() + " 条命中，目录共 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+        catalogProgressive: mcpOfficial > scoped.length,
+        hint: mcpOfficial > scoped.length
+          ? "LobeHub 官网目录共 " + mcpOfficial.toLocaleString() + " 个 MCP 服务器，本机已枚举取回 " + catalog.length.toLocaleString() + " 条（本视图命中 " + scoped.length.toLocaleString() + " 条，翻页会继续往后取）"
+          : "LobeHub 目录正在后台累积（本视图 " + scoped.length.toLocaleString() + " 条命中，目录共 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
       };
     }
   }
@@ -528,16 +562,21 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
     const catalog = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(catalog) && catalog.length > 500) {
       const start = (pageNumber - 1) * size;
+      // 0.5.345：total 报官方口径，页深按本地已取回行数收敛。
+      const mcpOfficial = await mcpOfficialTotal(cache);
       return {
         source: "lobehub",
         sourceLabel: "LobeHub",
         items: catalog.slice(start, start + size).map(mapItem),
-        total: catalog.length,
+        total: Math.max(catalog.length, mcpOfficial),
         totalPages: Math.max(1, Math.ceil(catalog.length / size)),
         hasMore: start + size < catalog.length,
         windowed: true,
         categories: [],
-        hint: "LobeHub 目录正在后台累积（已取回 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
+        catalogProgressive: mcpOfficial > catalog.length,
+        hint: mcpOfficial > catalog.length
+          ? "LobeHub 官网目录共 " + mcpOfficial.toLocaleString() + " 个 MCP 服务器，本机已枚举取回 " + catalog.length.toLocaleString() + " 条（后台持续取全，翻页会继续往后取）"
+          : "LobeHub 目录正在后台累积（已取回 " + catalog.length.toLocaleString() + " 条，接着翻页会继续往后取）",
       };
     }
   }
@@ -569,6 +608,8 @@ export async function searchLobeHubMarket({ query = "", pageSize = 24, category 
     for (let up = firstUp; up <= lastUp; up += 1) {
       const page = await fetchUp(up);
       browseTotal = page.totalCount || browseTotal;
+      // 0.5.345：上游浏览态自报的 totalCount 就是官网规模，落一份供拼装目录分支使用。
+      if (browseTotal > 0 && cache) await cache.put(MCP_OFFICIAL_TOTAL_KEY, browseTotal, 24 * 3600 * 1000).catch(() => {});
       if (page.categories.length) browseCategories = page.categories;
       windowRaw.push(...page.items);
     }
