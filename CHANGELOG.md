@@ -1,4 +1,28 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.325 — 分片跨根遮蔽修复（找回 4,000 行）+ LobeHub 前缀撞顶细分（2026-12-10）
+
+**缺陷一：分片键跨根撞车，整片被遮蔽（数据丢失级）**
+- 0.5.307 把大表搬到 `~/.dsh/market/catalogs`，但 0.5.307 前的分片仍在 `~/.dsh/market/cache`。
+- `appendChunked` 按「本根 keys.length」分配新索引 ⇒ 两根各自都有 `:c1`，内容却不同；
+  而 `getChunked` 对每个键「先读 catalogs，读到就跳过 cache 根」⇒ 旧根同名分片整片被遮蔽。
+- 真机后果：LobeHub 技能目录 96,471 行只读回 **92,474**（少 3,997 行）。
+- 修复：新增 `nextChunkIndex(cache, baseKey, sink)` 取**两根最大 cN + 1** 分配；
+  读路径对每个键**两边都读并合并**（行级去重）。修后读回 **96,474**、skillsmp 13,729→14,219。
+
+**缺陷二：LobeHub 前缀枚举撞上限不细分（覆盖停在官方的 29%）**
+- 搜索每查询只服务 5 页 × 100 = 500 条；2 字母前缀里凡取满 500 的，其命中必然被截断，
+  而旧实现跑完 676 个前缀就停 ⇒ 目录长期停在 96,471 / 官方 334,513。
+- 修复：撞顶（`got >= CAP`）的前缀排队其 26 个 3 字母子前缀，本轮继续挖；
+  进度新增 `deep` 队列可断点续跑；旧进度没记过哪些前缀撞顶 ⇒ 检测到该形状时重跑 2 字母轮
+  并这次记录（页缓存命中即近乎免费）。
+- 顺带修同型缺陷：该泵此前每 25 个前缀 `putChunked(全表)` **重写**一次，任一次读丢就把目录
+  写小（0.5.306 的同型事故）⇒ 改为只追加增量 `flushDelta`；进度写前校验，只准前进。
+
+**测试**：`test-skills-sh-chunked-catalog` 9→12 条（K2e 索引跨根唯一 / K2f 两根都读合并 /
+K2g 反证遮蔽写法已消失）；`test-lobehub-total-cap` 39→45 条（D9a–D9f：CAP 常量、撞顶细分、
+细分轮真跑、只追加、进度单调、deep 续跑）。lobehub-total-cap 45/0、chunked 12/0、
+paging 43/0、dead-exports 69/0、fanout 211/0、cache-root-parity 15/0、catalog-pump 41/0。
+
 ## 0.5.324 — 技能文档预览：未安装也能看 SKILL.md（补齐 HarnessKit 的 preview the documentation）（2026-12-10）
 
 **缺口**：本插件的 `skills.detail` 只读已安装技能（`readSkillBody(settings.skillDirs, slug)`），

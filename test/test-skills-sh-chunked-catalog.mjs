@@ -29,6 +29,18 @@ check('K2b catalog 读走 getChunked', /await getChunked\(cache, SKILLS_SH_CATAL
 check('K2c skills_sh_full 写走分片', /await putChunked\(cache, "skills_sh_full"/.test(src), 'no chunked merge write');
 check('K2d 不再有裸 put（整表超限即被丢弃）', !/await cache\.put\(SKILLS_SH_CATALOG_KEY/.test(src), 'bare put remains');
 
+  // 0.5.326：两根同名分片键内容不同 ⇒ 必须两边都读并合并；索引分配也必须跨根唯一。
+  // 真机：catalogs 根 c1 遮蔽 cache 根 c1，96,471 行只读回 92,474。
+  check('K2e 分片索引跨根唯一分配（nextChunkIndex 取两根最大 cN）',
+    /async function nextChunkIndex\(cache, baseKey, sink\)/.test(src)
+      && /let idx = await nextChunkIndex\(cache, baseKey, sink\);/.test(src), '');
+  check('K2f 同一分片键两根都读并合并（不遮蔽旧根）',
+    /const partA = await sink\.get\(k, ttlMs\)/.test(src) && /const partB = await cache\.get\(k, ttlMs\)/.test(src)
+      && /if \(Array\.isArray\(partA\)\) addArr\(partA\)/.test(src)
+      && /if \(Array\.isArray\(partB\)\) addArr\(partB\)/.test(src), '');
+  check('K2g 反证：「命中即跳过」的遮蔽写法必须已消失',
+    !/if \(!Array\.isArray\(part\)\) part = await cache\.get\(k, ttlMs\)/.test(src), '');
+
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
 check('K3 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-skills-sh-chunked-catalog.mjs'), 'not registered');
 check('K4 判据数 >= 6', passed + failed + 1 >= 6, 'p=' + passed + ' f=' + failed);

@@ -139,13 +139,34 @@ export async function putChunked(cache, baseKey, rows, ttlMs) {
  * 任一环读丢（TTL/文件缺失/并发覆盖）目录就整体缩水（真机：13,311 行两轮后掉到 ~6.7k）。
  * 追加协议：新分片从现有 keys 的下一个索引开始写，keys 只增不减，读时按序拼回。
  */
+/**
+ * 0.5.326：分片索引必须跨根唯一。catalogs 专用根与旧 cache 根各自有 keys 清单，
+ * 若新片只按「本根 keys.length」分配，就会出现两根同名 c1 内容不同——读时先命中
+ * catalogs 就跳过 cache 那份，整片被遮蔽（真机 96,471 行读回 92,474）。
+ */
+async function nextChunkIndex(cache, baseKey, sink) {
+  const lists = [];
+  const a = await sink.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined);
+  if (Array.isArray(a)) lists.push(a);
+  const b = await cache.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined);
+  if (Array.isArray(b)) lists.push(b);
+  let max = -1;
+  for (const keys of lists) {
+    for (const k of keys) {
+      const m = /:c(\d+)$/.exec(String(k));
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  }
+  return max + 1;
+}
+
 export async function appendChunked(cache, baseKey, rows, ttlMs, chunkRows = CHUNK_ROWS) {
   if (!cache || !Array.isArray(rows) || !rows.length) return 0;
   const sink = chunkSink(cache);
   let keys = (await sink.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined));
   if (!Array.isArray(keys)) keys = [];
   const ttl = typeof ttlMs === 'number' ? ttlMs : undefined;
-  let idx = keys.length;
+  let idx = await nextChunkIndex(cache, baseKey, sink);
   let written = 0;
   for (let i = 0; i < rows.length; i += chunkRows) {
     const k = baseKey + ':c' + idx;
@@ -205,9 +226,12 @@ export async function getChunked(cache, baseKey, ttlMs) {
   addArr(raw);
   for (const k of chunkKeys) {
     // 分片可能在 catalogs（新）或 cache 根（旧），两边都查。
-    let part = await sink.get(k, ttlMs).catch(() => undefined);
-    if (!Array.isArray(part)) part = await cache.get(k, ttlMs).catch(() => undefined);
-    addArr(part);
+      // 0.5.326：同一分片键在两根都可能存在且内容不同 ⇒ 两边都读并合并，
+      // 不能「先命中 catalogs 就跳过 cache 根」——那会把旧根整片遮蔽（96,471 读回 92,474）。
+      const partA = await sink.get(k, ttlMs).catch(() => undefined);
+      if (Array.isArray(partA)) addArr(partA);
+      const partB = await cache.get(k, ttlMs).catch(() => undefined);
+      if (Array.isArray(partB)) addArr(partB);
   }
   return pick.size ? [...pick.values()] : null;
 }

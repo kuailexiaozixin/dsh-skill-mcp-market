@@ -1740,32 +1740,77 @@ export async function pumpLobehubSkillPrefixes(cache) {
   if (!cache) return 0;
   if (__lobehubPrefixFlight) return __lobehubPrefixFlight;
   __lobehubPrefixFlight = (async () => {
-    const progress = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
+    const progress = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0, deep: [] };
     const byId = new Map();
     const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    // 0.5.325：① 撞上限的前缀要细分——搜索每查询只服务 5 页×100=500 条，
+    //   2 字母前缀里凡是取满 500 的，其命中必然被截断；把这些前缀的 26 个 3 字母子前缀
+    //   排队继续挖，否则目录永远停在 96,473（官方 334,513 的 29%）。
+    // ② 落盘改「只追加增量」：旧实现每 25 个前缀 putChunked(全表) 重写一次，
+    //   任一次读丢就把目录写小（0.5.306 的同型事故）。
     const letters = "abcdefghijklmnopqrstuvwxyz";
     const prefixes = [];
     for (const a of letters) for (const b of letters) prefixes.push(a + b);
     let i = Math.max(0, Number(progress.next) || 0);
+    const deepQueue = new Set(Array.isArray(progress.deep) ? progress.deep : []);
+    // 0.5.325 追加：旧进度只有 {next:676}、没记过哪些前缀撞过上限 ⇒ 那批信息已丢。
+    // 撞到「2 字母跑完但 deep 为空」这一形状时，把 2 字母轮重跑一次并这次把撞顶的记下来。
+    // 代价与首趟相同（页缓存命中即近乎免费），不做就永远停在官方的 29%。
+    if (i >= prefixes.length && deepQueue.size === 0 && !Array.isArray(progress.deep)) {
+      i = 0;
+    }
     const before = byId.size;
-    for (; i < prefixes.length; i += 1) {
-      const q = prefixes[i];
+    const CAP = 5 * 100;
+    const flushed = new Set([...byId.keys()]);
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+    };
+    const saveProgress = async (next, deep) => {
+      const cur = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+      const cNext = Number(cur.next) || 0;
+      const cDeep = Array.isArray(cur.deep) ? cur.deep.length : 0;
+      // 进度只准前进（并发泵不得把已挖到的深度写回去）
+      if (next >= cNext || deep.length > cDeep) {
+        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: [...deep].slice(0, 4000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
+      }
+    };
+
+    const runOne = async (q) => {
+      let got = 0;
       for (let page = 1; page <= 5; page += 1) {
         const pg = await lobehubSkillSearchPage(q, page, 100, cache).catch(() => null);
         if (!pg || !pg.items.length) break;
+        got += pg.items.length;
         for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
         if (pg.items.length < 100) break;
       }
+      return got;
+    };
+
+    for (; i < prefixes.length; i += 1) {
+      const got = await runOne(prefixes[i]);
+      if (got >= CAP) for (const c of letters) deepQueue.add(prefixes[i] + c);
       if (i % 25 === 24) {
-        await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, [...byId.values()], LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
-        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next: i + 1 }).catch(() => {});
+        await flushDelta();
+        await saveProgress(i + 1, deepQueue);
       }
     }
-    const all = [...byId.values()];
-    if (all.length) await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, all, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
-    await cache.put(LOBEHUB_PREFIX_PROGRESS, { next: prefixes.length }).catch(() => {});
-    return all.length - before;
+    // 3 字母细分轮（撞顶前缀的子前缀；再撞顶则记下来留给下一轮 4 字母，本轮先取尽）
+    const deepList = [...deepQueue];
+    for (let d = 0; d < deepList.length; d += 1) {
+      await runOne(deepList[d]);
+      if (d % 25 === 24) { await flushDelta(); await saveProgress(prefixes.length, deepQueue); }
+    }
+    await flushDelta();
+    await saveProgress(prefixes.length, []);
+    return byId.size - before;
   })();
   try {
     return await __lobehubPrefixFlight;

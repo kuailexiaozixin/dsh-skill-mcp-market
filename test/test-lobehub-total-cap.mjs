@@ -178,6 +178,18 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /putChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY/.test(es) && /getChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY/.test(es), 'no chunked store');
   check('D5 默认浏览读拼装目录（catalog.length > 500 才接管）',
     /catalog\.length > 500/.test(es), 'no catalog serving branch');
+
+  // 0.5.325：撞 500 上限的 2 字母前缀必须细分到 3 字母，否则目录停在官方的 29%。
+  const deepStart = es.indexOf('export async function pumpLobehubSkillPrefixes');
+  const deepSeg = deepStart >= 0 ? es.slice(deepStart, deepStart + 5200) : '';
+  check('D9a 每查询上限按 5 页×100 计（CAP 常量在场）', /const CAP = 5 \* 100;/.test(deepSeg), 'no CAP');
+  check('D9b 取满 CAP 的前缀排队 26 个 3 字母子前缀',
+    /if \(got >= CAP\) for \(const c of letters\) deepQueue\.add\(prefixes\[i\] \+ c\)/.test(deepSeg), 'no subdivision');
+  check('D9c 细分轮真跑（deepList 逐个子前缀取尽）', /for \(let d = 0; d < deepList\.length/.test(deepSeg), 'no deep round');
+  check('D9d 落盘改只追加增量（不再全表重写）',
+    /flushDelta/.test(deepSeg) && !/putChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, all/.test(deepSeg), 'still rewrite-all');
+  check('D9e 进度只准前进（并发泵不得回写深度）', /if \(next >= cNext \|\| deep\.length > cDeep\)/.test(deepSeg), 'no monotonic save');
+  check('D9f 断点续跑带 deep 队列', /Array\.isArray\(progress\.deep\) \? progress\.deep : \[\]/.test(deepSeg), 'no deep resume');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);
