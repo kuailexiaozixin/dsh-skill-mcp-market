@@ -1961,8 +1961,11 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
         source: "lobehub",
         items: scoped.slice(start, start + size).map(mapLobehubSkillCard),
         total: shownTotal,
-        totalPages: Math.max(1, Math.ceil(shownTotal / size)),
-        hasMore: start + size < shownTotal,
+        // 0.5.330：total 报官方口径（与官网对账），但分页只能按本机真能给出的
+        // 条数收敛——否则面板显示 13,939 页，用户翻过已取回的那部分就撞
+        // 「0 条 + hasMore:true」的死页（真机：第 5,171 页起）。
+        totalPages: Math.max(1, Math.ceil(scoped.length / size)),
+        hasMore: start + size < scoped.length,
         serverFacet: catLower !== "",
         hint: shownTotal > scoped.length
           ? (catLower
@@ -1986,8 +1989,9 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
           source: "lobehub",
           items: catalog.slice(start, start + size).map(mapLobehubSkillCard),
           total,
-          totalPages: Math.max(1, Math.ceil(total / size)),
-          hasMore: start + size < total,
+          // 0.5.330：同上——分页按 catalog.length 收敛，total 仍是官方口径。
+          totalPages: Math.max(1, Math.ceil(catalog.length / size)),
+          hasMore: start + size < catalog.length,
           serverFacet: false,
           hint: official && official > catalog.length
             ? "LobeHub 官方目录共 " + official.toLocaleString() + " 条，本机已取回 " + catalog.length.toLocaleString() + " 条（后台持续取全，翻页会继续往后取）"
