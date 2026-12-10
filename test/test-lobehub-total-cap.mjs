@@ -203,13 +203,24 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /deepQueue\.delete\(deepList\[d\]\)/.test(deepSeg), 'queue never drains');
   // 0.5.328：并发泵各持一份 deep 队列互相覆盖，磁盘队列数会倒退（真机 3,166 → 3,666）。
   // 必须持久化 doneDeep（只增），pending = 候选 − doneDeep。
-  check('D9j 持久化 doneDeep 且落盘前与磁盘现值并集（并发不倒退）',
-    /const mergedDone = new Set\(\[\.\.\.\(Array\.isArray\(curDone\.doneDeep\) \? curDone\.doneDeep : \[\]\), \.\.\.doneDeep\]\)/.test(deepSeg)
+  check('D9j 持久化 doneDeep 且落盘前与磁盘现值取并集（并发不倒退）',
+    /const mergedDone = new Set\(\[/.test(deepSeg)
+      && /\.\.\.doneDeep,/.test(deepSeg)
       && /const pending = \[\.\.\.deep\]\.filter\(\(x\) => !mergedDone\.has\(x\)\)/.test(deepSeg), 'no merged doneDeep');
   check('D9k 读回的 deep 队列先扣掉已完成项（不把已挖的重新入队）',
     /\.filter\(\(x\) => !doneDeep\.has\(x\)\)/.test(deepSeg), 're-queues done items');
   check('D9l scanned 跨进程取或（一个泵标过就都算扫过）',
-    /scanned: scanned === true \|\| curDone\.scanned === true/.test(deepSeg), 'scanned not merged');
+    /scanned: scanned === true \|\| cur\.scanned === true/.test(deepSeg), 'scanned not merged');
+  // 0.5.329：doneDeep 必须落在独立键——旧版本进程只写主进度键且不带 doneDeep，
+  // 它一保存就把并集抹成空、队列重新变全量（真机观测到 doneDeep 从 725 掉回 0）。
+  check('D9m doneDeep 有独立键常量',
+    /const LOBEHUB_PREFIX_DONE_KEY = "lobehub_skill_prefix_done"/.test(es), 'no separate key');
+  check('D9n doneDeep 读写都走独立键（旧代码覆盖不掉）',
+    /readCacheEntryDisk\(cache, LOBEHUB_PREFIX_DONE_KEY/.test(deepSeg)
+      && /cache\.put\(LOBEHUB_PREFIX_DONE_KEY, \{ list: \[\.\.\.mergedDone\] \}/.test(deepSeg), 'not on own key');
+  check('D9o 独立键与主键的 doneDeep 取并集（迁移期两边都认）',
+    /\.\.\.\(Array\.isArray\(curDoneKey\.list\) \? curDoneKey\.list : \[\]\)/.test(deepSeg)
+      && /\.\.\.\(Array\.isArray\(cur\.doneDeep\) \? cur\.doneDeep : \[\]\)/.test(deepSeg), 'no union');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);

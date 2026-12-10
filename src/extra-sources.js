@@ -1703,6 +1703,7 @@ export function startLobehubSkillsPump(cache) {
 
 const LOBEHUB_PREFIX_TTL = 7 * 24 * 3600 * 1000;
 const LOBEHUB_PREFIX_PROGRESS = "lobehub_skill_prefix_progress";
+const LOBEHUB_PREFIX_DONE_KEY = "lobehub_skill_prefix_done";
 let __lobehubPrefixFlight = null;
 
 /** 上游技能搜索取一页（泵专用：绕开本地目录分支，直调 CLI）。 */
@@ -1753,7 +1754,12 @@ export async function pumpLobehubSkillPrefixes(cache) {
     const prefixes = [];
     for (const a of letters) for (const b of letters) prefixes.push(a + b);
     let i = Math.max(0, Number(progress.next) || 0);
-    const doneDeep = new Set(Array.isArray(progress.doneDeep) ? progress.doneDeep : []);
+    // 0.5.329：doneDeep 存独立键。旧版本进程（模块图未刷新）只写主进度键、
+    // 且不带 doneDeep 字段——一旦它保存就会把并集成果抹成空，队列重新变成全量。
+    // 拆成独立键后，旧代码碰不到这个键，已完成记录不会被覆盖丢失。
+    const doneRaw = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_DONE_KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined))
+      || (Array.isArray(progress.doneDeep) ? { list: progress.doneDeep } : undefined);
+    const doneDeep = new Set(Array.isArray(doneRaw && doneRaw.list) ? doneRaw.list : []);
     // 0.5.328：并发泵各持一份 deep 队列、各自覆盖磁盘 ⇒ 队列数会倒退（真机 3,166 → 3,666）。
     // 改成持久化 doneDeep（只增不减），pending = 全量候选 − doneDeep，天然单调。
     const deepQueue = new Set((Array.isArray(progress.deep) ? progress.deep : []).filter((x) => !doneDeep.has(x)));
@@ -1781,10 +1787,17 @@ export async function pumpLobehubSkillPrefixes(cache) {
       const cDeep = Array.isArray(cur.deep) ? cur.deep.length : 0;
       // 进度只准前进（并发泵不得把已挖到的深度写回去）
       if (next >= cNext || deep.length > cDeep) {
-        const curDone = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
-      const mergedDone = new Set([...(Array.isArray(curDone.doneDeep) ? curDone.doneDeep : []), ...doneDeep]);
-      const pending = [...deep].filter((x) => !mergedDone.has(x));
-      await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: pending.slice(0, 4000), doneDeep: [...mergedDone].slice(0, 60000), scanned: scanned === true || curDone.scanned === true }, LOBEHUB_PREFIX_TTL).catch(() => {});
+        // 0.5.329：doneDeep 落在独立键。旧版本进程只写主进度键且不带 doneDeep，
+        // 它一保存就把并集抹成空、队列重新变全量；独立键它碰不到，已完成记录不再丢。
+        const curDoneKey = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_DONE_KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+        const mergedDone = new Set([
+          ...(Array.isArray(curDoneKey.list) ? curDoneKey.list : []),
+          ...(Array.isArray(cur.doneDeep) ? cur.doneDeep : []),
+          ...doneDeep,
+        ]);
+        await cache.put(LOBEHUB_PREFIX_DONE_KEY, { list: [...mergedDone] }, LOBEHUB_PREFIX_TTL).catch(() => {});
+        const pending = [...deep].filter((x) => !mergedDone.has(x));
+        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: pending.slice(0, 4000), doneDeep: [...mergedDone].slice(0, 60000), scanned: scanned === true || cur.scanned === true }, LOBEHUB_PREFIX_TTL).catch(() => {});
       }
     };
 
