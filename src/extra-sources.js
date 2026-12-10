@@ -2017,16 +2017,25 @@ async function searchLobeHubSkillsBrowse({ p, size, cat, sortArg, cache }) {
   const sortMode = lobehubSkillLocalSortApplies(sortArg);
   if (sortMode) sortRawRows(pageItems, sortArg, LOBEHUB_SKILL_SORT_GETTERS);
   const items = pageItems.map(mapLobehubSkillCard);
+  // 0.5.346：total 一律报官方口径（分类条数和 = 站点宣称「全部 334.6k」），
+  // 不报上游浏览态自报的 362,087 —— 它与官网页面口径不一致，属「计数与网站不一致」。
+  // 官方数取不到（词表未抓）时退回上游浏览数并如实标注，绝不编数。
+  const officialSkills = await lobehubSkillsOfficialTotal(cache);
+  const shownTotal = officialSkills > 0 ? Math.max(officialSkills, reachable) : total;
   return {
     source: "lobehub",
     items,
-    total: total > 0 ? total : undefined,
+    total: shownTotal > 0 ? shownTotal : undefined,
     serverFacet: cat !== "",
     totalPages: reachable > 0 ? Math.max(1, Math.ceil(reachable / size)) : undefined,
     hasMore,
     // 窗口硬封顶（与 skillsmp 旧窗口同语义）：聚合层据此把页深钳到可达窗口，
     // 否则 ceil(total/size) 会把 362036 条冒成一万五千页（sources.js foldFanResults）。
     windowed: true,
+    catalogProgressive: officialSkills > reachable,
+    hint: officialSkills > reachable
+      ? "LobeHub 官网目录共 " + officialSkills.toLocaleString() + " 条技能，本机已取回部分（目录重建中，后台持续取全，翻页会继续往后取）"
+      : "",
   };
 }
 
