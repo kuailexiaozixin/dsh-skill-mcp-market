@@ -1757,7 +1757,7 @@ export async function pumpLobehubSkillPrefixes(cache) {
     // 0.5.325 追加：旧进度只有 {next:676}、没记过哪些前缀撞过上限 ⇒ 那批信息已丢。
     // 撞到「2 字母跑完但 deep 为空」这一形状时，把 2 字母轮重跑一次并这次把撞顶的记下来。
     // 代价与首趟相同（页缓存命中即近乎免费），不做就永远停在官方的 29%。
-    if (i >= prefixes.length && deepQueue.size === 0 && !Array.isArray(progress.deep)) {
+    if (i >= prefixes.length && deepQueue.size === 0 && !progress.scanned) {
       i = 0;
     }
     const before = byId.size;
@@ -1772,13 +1772,13 @@ export async function pumpLobehubSkillPrefixes(cache) {
       }
       if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
     };
-    const saveProgress = async (next, deep) => {
+    const saveProgress = async (next, deep, scanned) => {
       const cur = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
       const cNext = Number(cur.next) || 0;
       const cDeep = Array.isArray(cur.deep) ? cur.deep.length : 0;
       // 进度只准前进（并发泵不得把已挖到的深度写回去）
       if (next >= cNext || deep.length > cDeep) {
-        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: [...deep].slice(0, 4000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
+        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: [...deep].slice(0, 4000), scanned: scanned === true }, LOBEHUB_PREFIX_TTL).catch(() => {});
       }
     };
 
@@ -1802,6 +1802,9 @@ export async function pumpLobehubSkillPrefixes(cache) {
         await saveProgress(i + 1, deepQueue);
       }
     }
+    // 2 字母轮跑完就立刻标 scanned：否则细分轮中途被打断，下次又要整轮重扫。
+    await flushDelta();
+    await saveProgress(prefixes.length, deepQueue, true);
     // 3 字母细分轮（撞顶前缀的子前缀；再撞顶则记下来留给下一轮 4 字母，本轮先取尽）
     const deepList = [...deepQueue];
     for (let d = 0; d < deepList.length; d += 1) {
@@ -1809,7 +1812,7 @@ export async function pumpLobehubSkillPrefixes(cache) {
       if (d % 25 === 24) { await flushDelta(); await saveProgress(prefixes.length, deepQueue); }
     }
     await flushDelta();
-    await saveProgress(prefixes.length, []);
+    await saveProgress(prefixes.length, [], true);
     return byId.size - before;
   })();
   try {

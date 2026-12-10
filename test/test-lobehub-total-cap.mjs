@@ -190,6 +190,13 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /flushDelta/.test(deepSeg) && !/putChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, all/.test(deepSeg), 'still rewrite-all');
   check('D9e 进度只准前进（并发泵不得回写深度）', /if \(next >= cNext \|\| deep\.length > cDeep\)/.test(deepSeg), 'no monotonic save');
   check('D9f 断点续跑带 deep 队列', /Array\.isArray\(progress\.deep\) \? progress\.deep : \[\]/.test(deepSeg), 'no deep resume');
+  // 0.5.326：重扫条件曾用 `!Array.isArray(progress.deep)`——第一次保存（deep:[]）后永远为假，
+  // 细分轮从此再也不启动。必须用显式 scanned 标志，且 2 字母轮跑完就标上。
+  check('D9g 重扫条件用显式 scanned 标志（不用 deep 是否为数组成）',
+    /if \(i >= prefixes\.length && deepQueue\.size === 0 && !progress\.scanned\)/.test(deepSeg)
+      && !/&& !Array\.isArray\(progress\.deep\)\) \{/.test(deepSeg), 'bad rescan gate');
+  check('D9h 2 字母轮跑完立刻标 scanned（细分轮被打断也不整轮重扫）',
+    /saveProgress\(prefixes\.length, deepQueue, true\)/.test(deepSeg), 'not marked after pass');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);
