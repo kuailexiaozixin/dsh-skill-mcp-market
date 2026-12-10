@@ -1,4 +1,15 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.320 — 补 readCacheEntryDisk 导入：修 0.5.317 起两个前缀泵一调即抛（严重）（2026-12-10）
+
+0.5.317 把泵进度读取改为 readCacheEntryDisk，但导入替换按『putChunked, getChunked』匹配，
+实际导入行已是『putChunked, getChunked, appendChunked』⇒ 替换没命中、符号没导入。
+后果：pumpSkillsMpPrefixes / pumpLobehubMcpPrefixes 每次调用立刻 ReferenceError，
+被 catch 吞成 +0 —— 这就是 0.5.317 之后多轮 skillsmp +0 的真因（不是 429）。
+
+修复：两个文件的 sources.js 导入补 readCacheEntryDisk；新增 H10a4/H10a5 两条导入回归锁。
+
+实测：skillsmp 轮次跑通（added 0 为 429 限流）、MCP 25 秒 +355 恢复增长；html-browse 34/0。
+
 ## 0.5.319 — 官方总数改只读词表缓存（浏览路径绝不为总数等网络）（2026-12-10）
 
 0.5.318 的 lobehubSkillsOfficialTotal / CategoryTotal 走 lobeHubSkillCategoryVocabulary，

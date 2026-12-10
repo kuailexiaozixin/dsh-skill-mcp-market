@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getJson } from "./http.js";
-import { putChunked, getChunked, appendChunked } from "./sources.js";
+import { putChunked, getChunked, appendChunked, readCacheEntryDisk } from "./sources.js";
 import { childEnv } from "./home.js";
 
 /** Marketplace origin; overridable for self-hosted or test instances. */

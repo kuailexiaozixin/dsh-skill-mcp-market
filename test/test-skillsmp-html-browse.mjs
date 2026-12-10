@@ -139,6 +139,13 @@ console.log('H10 前缀枚举泵（0.5.302：对官网 456 万的正面攻坚）
   check('H10a2 前缀泵轮转 + 跑完自动升 3 字母（0.5.304/0.5.315）',
     /startSkillsMpPrefixPump/.test(es) && /saveSkillsMpProgress\(0, 3\)/.test(es), 'no rotation/advance');
   check('H10a3 前缀泵可停手（stopSkillsMpPrefixPump，测试/关停可用）', /export function stopSkillsMpPrefixPump/.test(es), 'no stop');
+  // 0.5.320 回归锁：0.5.317 把进度读取改成 readCacheEntryDisk，但导入行含 appendChunked
+  // 导致替换没命中 ⇒ 两个前缀泵一调就 ReferenceError、多轮 +0 的真因。导入必须在场。
+  check('H10a4 readCacheEntryDisk 已导入（缺导入=泵一调即抛）',
+    /import \{[^}]*readCacheEntryDisk[^}]*\} from "\.\/sources\.js"/.test(es), 'not imported');
+  const lhSrc = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
+  check('H10a5 lobehub-market 同样导入了 readCacheEntryDisk',
+    /import \{[^}]*readCacheEntryDisk[^}]*\} from "\.\/sources\.js"/.test(lhSrc), 'not imported');
   check('H10b 断点续跑（进度键落盘）', /skillsmp_prefix_progress/.test(es), 'no progress key');
   check('H10c 每查询上限 1,000 / limit 50 的实测口径写进代码', /maxPages = 20/.test(es), 'missing cap');
   check('H10d 挂懒启动（预热不跑，测试进程可退出）',

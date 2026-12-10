@@ -9,7 +9,7 @@
 // Every source here answers a real `page`: either the upstream pages, or a whole catalogue
 // is fetched once and sliced locally. That is what makes「加载更多」actually extend the list.
 import { getJsonEscalating, postJsonEscalating, pythonText } from "./http.js";
-import { putChunked, getChunked, appendChunked } from "./sources.js";
+import { putChunked, getChunked, appendChunked, readCacheEntryDisk } from "./sources.js";
 import { execFile } from "node:child_process";
 import { safeTempDir, childEnv } from "./home.js";
 const isWinCli = process.platform === "win32";
