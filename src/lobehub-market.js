@@ -278,7 +278,9 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
  */
 const LOBEHUB_MCP_PREFIX_PROGRESS = "lobehub_mcp_prefix_progress";
 let __lobehubMcpPrefixFlight = null;
-export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 240000, limit = 40, maxPages = 15 } = {}) {
+export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 240000, limit = 40, maxPages = 13 } = {}) {
+  // 0.5.342：maxPages 13——CLI 实测 --q 的 page 13 是最后有数据的页（page14+ 一律空）。
+  // 旧值 15 让每个前缀白打 2 次 npx（约 5-10s/次），676 + 3,666 个前缀累计浪费可观。
   if (!cache) return 0;
   if (__lobehubMcpPrefixFlight) return __lobehubMcpPrefixFlight;
   __lobehubMcpPrefixFlight = (async () => {
@@ -335,12 +337,91 @@ export async function pumpLobehubMcpPrefixes(cache, run = runCli, { maxMs = 2400
   }
 }
 
+/**
+ * 0.5.342：MCP 侧自适应长前缀轴（与技能侧 0.5.341 同型）。
+ *
+ * CLI 实测（2026-12-11）：`mcp search --q <词>` 的 totalCount 钳位 500、page 13 是最后
+ * 有数据的页；`mcp search` 无词浏览报真实 totalCount=140,338 但同样只服务前 13 页。
+ * 排序轮换无效 ⇒ 唯一通路是更长前缀（枚举面=名称前缀，越长命中越窄）。
+ * 候选从**已取回目录自己的名称**派生（每行取前 4 位），必然指向未取尽的长尾。
+ */
+export async function pumpLobehubMcpPrefixes4(cache, run = runCli, { maxMs = 240000 } = {}) {
+  if (!cache) return 0;
+  if (__mcpPrefix4Flight) return __mcpPrefix4Flight;
+  __mcpPrefix4Flight = (async () => {
+    const KEY = "lobehub_skill_prefix4_progress";
+    const DONE = "lobehub_mcp_prefix4_done";
+    const TTL = 7 * 24 * 3600 * 1000;
+    const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    const byId = new Map();
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const done = new Set(((await readCacheEntryDisk(cache, DONE, TTL).catch(() => undefined)) || {}).list || []);
+    const cand = new Set();
+    for (const r of byId.values()) {
+      const nm = String(r.name || r.slug || r.identifier || "").toLowerCase();
+      const p4 = nm.slice(0, 4);
+      if (p4.length === 4 && /^[a-z0-9-]+$/.test(p4) && !done.has(p4)) cand.add(p4);
+    }
+    const list = [...cand].sort();
+    const progress = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || { next: 0 };
+    let i = Math.max(0, Number(progress.next) || 0);
+    const flushed = new Set([...byId.keys()]);
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
+    };
+    const saveProgress = async (next) => {
+      const cur = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || {};
+      if (next >= (Number(cur.next) || 0)) await cache.put(KEY, { next }, TTL).catch(() => {});
+      const curDone = (await readCacheEntryDisk(cache, DONE, TTL).catch(() => undefined)) || {};
+      const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
+      await cache.put(DONE, { list: [...merged].slice(0, 20000) }, TTL).catch(() => {});
+    };
+    const before = byId.size;
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    for (; i < list.length && Date.now() < deadline; i += 1) {
+      const q = list[i];
+      let ok = true;
+      for (let page = 1; page <= 13; page += 1) {
+        const args = ["mcp", "search", "--q", q, "--page", String(page), "--page-size", "40", "--output", "json"];
+        let text = null;
+        let failed = false;
+        try { text = await run(args, 120000); } catch { failed = true; }
+        if (failed && Date.now() + 15000 < deadline + 15000) {
+          await new Promise((r) => setTimeout(r, 15000));
+          try { text = await run(args, 120000); failed = false; } catch { failed = true; }
+        }
+        if (failed) { ok = false; break; }
+        const parsed = parseJsonOutput(text);
+        const items = Array.isArray(parsed.items) ? parsed.items : [];
+        if (!items.length) break;
+        for (const raw of items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+        if (items.length < 40) break;
+      }
+      if (ok) done.add(q); // 失败不进 done：下轮重试，不制造假进度
+      if (i % 10 === 9) { await flushDelta(); await saveProgress(i + 1); }
+      if (!ok) break;
+    }
+    await flushDelta();
+    await saveProgress(i >= list.length ? list.length : i);
+    return byId.size - before;
+  })();
+  try { return await __mcpPrefix4Flight; } finally { __mcpPrefix4Flight = null; }
+}
+let __mcpPrefix4Flight = null;
+
 export function startLobehubMcpPump(cache, run = runCli) {
   if (!cache || __lobehubMcpPumpFlight) return { armed: Boolean(__lobehubMcpPumpFlight) };
   // 0.5.300：首跑延迟 + unref——预热时即刻跑真网络会把测试/短生命进程占住不退出
   // （CI test-cache-root-parity 420s 超时的根因）。
   const t = setTimeout(() => {
     void pumpLobehubMcpCatalog(cache, run).catch(() => {});
+    void pumpLobehubMcpPrefixes4(cache, run).catch(() => {});
   }, 30000);
   if (t && t.unref) t.unref();
   return { armed: true };

@@ -114,6 +114,7 @@ console.log('C7/C8 源码形状锁（跨平台照跑）');
   check('C7 lobehub-market.js 有 UPSTREAM_TOTAL_CAP=500', /UPSTREAM_TOTAL_CAP\s*=\s*500/.test(lm));
   check('C7 lobehub-market.js 有 cappedByUpstream 判定', /cappedByUpstream/.test(lm));
   const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
+  const mcpSrc = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
   check('C8 extra-sources.js 有 UPSTREAM_TOTAL_CAP=500', /UPSTREAM_TOTAL_CAP\s*=\s*500/.test(es));
   check('C8 extra-sources.js 有 cappedByUpstream 判定', /cappedByUpstream/.test(es));
 }
@@ -151,6 +152,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
 // 0.5.291：技能浏览改大页（100）取数 + 本地切片，可达窗口 5×100=500 条（原 5×24=120）。
 {
   const es = fs.readFileSync(path.join(W, 'src', 'extra-sources.js'), 'utf8');
+  const mcpSrc = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
   check('D1 浏览大页常量存在（FETCH_SIZE=100 / MAX_PAGES=5）',
     /LOBEHUB_BROWSE_FETCH_SIZE = 100/.test(es) && /LOBEHUB_BROWSE_MAX_PAGES = 5/.test(es), 'missing constants');
   // 0.5.318：无词浏览分支内先读官方分类条数和当总数，代码变长；窗口放宽到 1600。
@@ -246,6 +248,18 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D11b 4 字母轮只追加不重写、失败不进 done',
     /await appendChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL\)/.test(es)
       && /if \(ok\) done\.add\(q\);/.test(es), 'no delta/no failure guard');
+
+  // 0.5.342：MCP 侧同型第 4 轴。CLI 实测 mcp search --q 的 totalCount 钳位 500、
+  // page 13 是最后有数据的页；无词浏览报真实 140,338 但同样只服务前 13 页。
+  check('D12 MCP 侧第 4 枚举轴导出且从 MCP 目录名称派生候选',
+    /export async function pumpLobehubMcpPrefixes4/.test(mcpSrc)
+      && /const p4 = nm\.slice\(0, 4\);/.test(mcpSrc), 'no mcp 4-prefix axis');
+  check('D12b MCP 4 字母轮失败不进 done（不制造假进度）',
+    /if \(ok\) done\.add\(q\);/.test(mcpSrc) && /await appendChunked\(cache, LOBEHUB_MCP_CATALOG_KEY, delta/.test(mcpSrc), 'no guard/no delta');
+  check('D12c MCP 前缀泵页深收到 13（page14+ 一律空，别白打 npx）',
+    /maxPages = 13/.test(mcpSrc), 'maxPages not tightened');
+  check('D12d MCP 4 字母轮挂启动链',
+    /void pumpLobehubMcpPrefixes4\(cache, run\)/.test(mcpSrc), 'not armed');
   check('D11c 4 字母轮挂宿主启动链',
     /void pumpLobehubSkillPrefixes4\(cache\)/.test(es), 'not armed');
   check('D9u 凭据缺失时先自愈再重试（不当成无命中）',
