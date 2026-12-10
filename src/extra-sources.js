@@ -1740,7 +1740,7 @@ export async function pumpLobehubSkillPrefixes(cache) {
   if (!cache) return 0;
   if (__lobehubPrefixFlight) return __lobehubPrefixFlight;
   __lobehubPrefixFlight = (async () => {
-    const progress = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0, deep: [] };
+    const progress = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0, deep: [], doneDeep: [] };
     const byId = new Map();
     const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
@@ -1753,7 +1753,10 @@ export async function pumpLobehubSkillPrefixes(cache) {
     const prefixes = [];
     for (const a of letters) for (const b of letters) prefixes.push(a + b);
     let i = Math.max(0, Number(progress.next) || 0);
-    const deepQueue = new Set(Array.isArray(progress.deep) ? progress.deep : []);
+    const doneDeep = new Set(Array.isArray(progress.doneDeep) ? progress.doneDeep : []);
+    // 0.5.328：并发泵各持一份 deep 队列、各自覆盖磁盘 ⇒ 队列数会倒退（真机 3,166 → 3,666）。
+    // 改成持久化 doneDeep（只增不减），pending = 全量候选 − doneDeep，天然单调。
+    const deepQueue = new Set((Array.isArray(progress.deep) ? progress.deep : []).filter((x) => !doneDeep.has(x)));
     // 0.5.325 追加：旧进度只有 {next:676}、没记过哪些前缀撞过上限 ⇒ 那批信息已丢。
     // 撞到「2 字母跑完但 deep 为空」这一形状时，把 2 字母轮重跑一次并这次把撞顶的记下来。
     // 代价与首趟相同（页缓存命中即近乎免费），不做就永远停在官方的 29%。
@@ -1778,7 +1781,10 @@ export async function pumpLobehubSkillPrefixes(cache) {
       const cDeep = Array.isArray(cur.deep) ? cur.deep.length : 0;
       // 进度只准前进（并发泵不得把已挖到的深度写回去）
       if (next >= cNext || deep.length > cDeep) {
-        await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: [...deep].slice(0, 4000), scanned: scanned === true }, LOBEHUB_PREFIX_TTL).catch(() => {});
+        const curDone = (await readCacheEntryDisk(cache, LOBEHUB_PREFIX_PROGRESS, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+      const mergedDone = new Set([...(Array.isArray(curDone.doneDeep) ? curDone.doneDeep : []), ...doneDeep]);
+      const pending = [...deep].filter((x) => !mergedDone.has(x));
+      await cache.put(LOBEHUB_PREFIX_PROGRESS, { next, deep: pending.slice(0, 4000), doneDeep: [...mergedDone].slice(0, 60000), scanned: scanned === true || curDone.scanned === true }, LOBEHUB_PREFIX_TTL).catch(() => {});
       }
     };
 
@@ -1812,6 +1818,7 @@ export async function pumpLobehubSkillPrefixes(cache) {
       // 0.5.327：处理完必须从队列删掉。旧实现从不删除 ⇒ 落盘的 deep 永远是全量 3,666，
       // 进程重启后把已挖过的子前缀整批重挖（每个 1–5 次 npx，等于成倍白烧上游配额）。
       deepQueue.delete(deepList[d]);
+      doneDeep.add(deepList[d]);
       if (d % 25 === 24) { await flushDelta(); await saveProgress(prefixes.length, deepQueue); }
     }
     await flushDelta();
