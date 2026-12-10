@@ -104,7 +104,15 @@ function catalogStore(cache) {
       try {
         await fs.promises.mkdir(dir, { recursive: true });
         await fs.promises.writeFile(file(k), JSON.stringify({ at: Date.now(), value: v }), "utf8");
-      } catch { /* best-effort */ }
+      } catch (e) {
+        // 0.5.334：绝不再静默。写 catalogs 失败（权限/路径/并发）时回落 cache 根，
+        // 保证「取全成果」至少落盘可读；同时记一份只读诊断文件，供排查。
+        try { await cache.put(k, v); } catch { /* cache 侧也失败则无解 */ }
+        try {
+          await fs.promises.mkdir(dir, { recursive: true });
+          await fs.promises.appendFile(join(dir, "write-fail.log"), `${new Date().toISOString()} ${String(k).slice(0, 80)} ${String((e && e.message) || e).slice(0, 120)}\n`, "utf8");
+        } catch { /* 诊断写不进去也不影响主流程 */ }
+      }
     },
   };
   __catalogStores.set(root, st);
@@ -114,9 +122,32 @@ function catalogStore(cache) {
 /** 分片读写的落点：有专用目录就走专用目录，否则退回传入的 cache 对象。 */
 function chunkSink(cache) {
   const st = catalogStore(cache);
+  const root = cache && typeof cache.__dir === "string" ? cache.__dir : null;
+  // 0.5.334：catalogs 不可用时，回落必须是「fs 直写 cache 根」而不是 cache.put——
+  // cache.put 对单条目 >2MB 会被 retain 拒绝（内存不驻留），磁盘仍写但走的是与
+  // makeCache 相同的保留策略；目录大表动辄 2.9MB/片，回落用 fs 更稳且不受该限制。
+  const fallback = root
+    ? {
+        dir: root,
+        async get(k, ttlMs) { return cache.get(k, ttlMs); },
+        async put(k, v) {
+          try {
+            const file = join(root, `${String(k).replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
+            await mkdir(dirname(file), { recursive: true });
+            await writeFile(file, JSON.stringify({ at: Date.now(), value: v }), "utf8");
+          } catch (e) {
+            try { await cache.put(k, v); } catch { /* 双重失败则无解 */ }
+            try {
+              await mkdir(root, { recursive: true });
+              await fs.promises.appendFile(join(root, "chunk-write-fail.log"), `${new Date().toISOString()} ${String(k).slice(0, 80)} ${String((e && e.message) || e).slice(0, 120)}\n`, "utf8");
+            } catch { /* 诊断失败不影响主流程 */ }
+          }
+        },
+      }
+    : null;
   return {
-    async get(k, ttlMs) { return st ? st.get(k, ttlMs) : cache.get(k, ttlMs); },
-    async put(k, v) { return st ? st.put(k, v) : cache.put(k, v); },
+    async get(k, ttlMs) { return st ? st.get(k, ttlMs) : (fallback ? fallback.get(k, ttlMs) : cache.get(k, ttlMs)); },
+    async put(k, v) { return st ? st.put(k, v) : (fallback ? fallback.put(k, v) : cache.put(k, v)); },
   };
 }
 export async function putChunked(cache, baseKey, rows, ttlMs) {

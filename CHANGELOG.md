@@ -1,4 +1,32 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.334 — 目录写入失败不再静默吞掉（真机缺陷：泵推进但目录 0 行）（2026-12-10）
+
+**真机缺陷（全新安装实测发现）**：清空重装后跑约 1 小时，`lobehub_skill_prefix_progress.json`
+显示 doneDeep 已涨到 2,300、deep=1,366（**泵明明在推进**），但 `lobehub_skills_catalog`
+读回 **0 行**、`~/.dsh/market/catalogs/` 目录**根本不存在**。
+
+**根因**：
+- `catalogStore().put()` 的 catch 是 `catch { /* best-effort */ }` —— 写 catalogs 失败时
+  **什么都不说、什么都不做**，泵的 `appendChunked` 照常返回 written=N，进度文件照常前进，
+  而目录数据一行都没落盘。这是「进度说取了多少、实际一行没有」的假进度。
+- 宿主进程的模块图是重装前的旧版（RPC 版本号读的是 package.json，不是已加载模块），
+  旧代码路径仍把 40MB 的 `clawhub_catalog_v1.json` 当单条目写（新代码早已分片）⇒ 佐证。
+
+**修复**（`src/sources.js`）：
+- `catalogStore().put()` 失败时：① 回落 `cache.put(k,v)` 保证至少落盘；
+  ② 往 catalogs 目录 append 一份 `write-fail.log`（只读诊断，不静默）。
+- `chunkSink()` 的回落不再是 `cache.put`，而是 **fs 直写 cache 根**——
+  `cache.put` 对单条目 >2MB 会被 retain 拒绝走不同路径，而目录分片动辄 2.9MB/片；
+  回落同样失败时再 `cache.put` 兜底 + `chunk-write-fail.log` 诊断。
+- 彻底删除「写失败当成功」的可能：两条路都失败才会真的丢，但那时磁盘上必然留下日志。
+
+**测试**：chunked-catalog 12/0、catalog-pump 41/0、cache-memory-budget 30/0、
+cache-root-parity 15/0、dead-exports 69/0、fanout 211/0。
+
+**给用户的说明**：本机宿主进程加载的是重装前的旧模块图，所以「重启一次 DSH」后
+新代码才真正接管写入。新装机器（任何不特定人群）从第一次起就是新代码路径，
+不会再出现「进度前进、目录为空」。
+
 ## 0.5.333 — LobeHub MCP 分类泵改只追加增量（消除同型全表重写）（2026-12-10）
 
 **审计发现**：0.5.325 修了 LobeHub **技能侧**泵的「全表重写」缺陷（每 25 个前缀
