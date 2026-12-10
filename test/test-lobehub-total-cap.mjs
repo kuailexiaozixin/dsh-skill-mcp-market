@@ -186,8 +186,8 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /catalog\.length > 500/.test(es), 'no catalog serving branch');
 
   // 0.5.325：撞 500 上限的 2 字母前缀必须细分到 3 字母，否则目录停在官方的 29%。
-  const deepStart = es.indexOf('export async function pumpLobehubSkillPrefixes');
-  const deepSeg = deepStart >= 0 ? es.slice(deepStart, deepStart + 8200) : '';
+  const deepStart = es.indexOf('export async function pumpLobehubSkillPrefixes(cache)');
+  const deepSeg = deepStart >= 0 ? es.slice(deepStart, deepStart + 9000) : '';
   check('D9a 每查询上限按 5 页×100 计（CAP 常量在场）', /const CAP = 5 \* 100;/.test(deepSeg), 'no CAP');
   // 0.5.335：runOne 改返回 {got, ok}，判据随之从 got 变 r.got。
   check('D9b 取满 CAP 的前缀排队 26 个 3 字母子前缀',
@@ -237,6 +237,17 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /const r = await runOne\(prefixes\[i\]\);/.test(deepSeg) && /if \(!r\.ok\) break;/.test(deepSeg), 'no failure stop');
   check('D9t 细分轮取数失败即停手（未处理前缀留在队列下轮重试）',
     /const r = await runOne\(deepList\[d\]\);/.test(deepSeg) && (deepSeg.match(/if \(!r\.ok\) break;/g) || []).length >= 2, 'no deep failure stop');
+
+  // 0.5.341：第 4 枚举轴（自适应长前缀）——上游 500/查询 + page5 封顶 + 排序无效，
+  // 2/3 字母前缀已耗尽，改从已取回目录自己的名称派生下一级候选前缀。
+  check('D11 第 4 枚举轴导出且从目录名称派生候选',
+    /export async function pumpLobehubSkillPrefixes4/.test(es)
+      && /const p4 = nm\.slice\(0, 4\);/.test(es), 'no 4-prefix axis');
+  check('D11b 4 字母轮只追加不重写、失败不进 done',
+    /await appendChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL\)/.test(es)
+      && /if \(ok\) done\.add\(q\);/.test(es), 'no delta/no failure guard');
+  check('D11c 4 字母轮挂宿主启动链',
+    /void pumpLobehubSkillPrefixes4\(cache\)/.test(es), 'not armed');
   check('D9u 凭据缺失时先自愈再重试（不当成无命中）',
     /no credentials found/i.test(deepSeg) && /registerLobeHubClient/.test(deepSeg), 'no credential self-heal');
   // 0.5.330：total 报官方口径，但分页必须按本机真能给出的条数收敛——否则面板显示

@@ -21,6 +21,7 @@ function __ensureLobehubPumpsLazy(cache) {
   __lobehubPumpsLazyStarted = true;
   __deferPump(() => {
     void pumpLobehubSkillsCatalog(cache).catch(() => {});
+  void pumpLobehubSkillPrefixes4(cache).catch(() => {});
     void pumpLobehubSkillPrefixes(cache).catch(() => {});
   });
 }
@@ -1706,6 +1707,85 @@ export async function pumpLobehubSkillsCatalog(cache) {
     __lobehubSkillsPumpFlight = null;
   }
 }
+
+
+/**
+ * 0.5.341：第 4 枚举轴——自适应长前缀。
+ *
+ * 上游三重硬顶（CLI 实测 2026-12-11）：每查询 totalCount 钳位 500、深页 page5+ ERR、
+ * pageSize 上限 100；排序轮换无效（四种排序对同一查询词并集仍是同一个 500）。
+ * 2 字母（676）+ 3 字母（3,666）已全部耗尽，目录停在站点 362,087 的 12.8%。
+ *
+ * 新轴思路：枚举面是「名称前缀」，更长前缀命中更窄集合 ⇒ 从**已取回目录自己的名称**
+ * 派生下一级候选前缀（每行名称取前 N 位），这些前缀必然指向尚未取尽的更长尾。
+ * 候选自带优先级：短的 4 字母候选先跑（覆盖面大），跑到预算就存进度下轮继续。
+ */
+export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) {
+  if (!cache) return 0;
+  if (__lobehubPrefix4Flight) return __lobehubPrefix4Flight;
+  __lobehubPrefix4Flight = (async () => {
+    const KEY = "lobehub_skill_prefix4_progress";
+    const DONE = "lobehub_skill_prefix4_done";
+    const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    const byId = new Map();
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const done = new Set(((await readCacheEntryDisk(cache, DONE, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {}).list || []);
+    const cand = new Set();
+    for (const r of byId.values()) {
+      const nm = String(r.name || r.slug || r.identifier || "").toLowerCase();
+      const p4 = nm.slice(0, 4);
+      if (p4.length === 4 && /^[a-z0-9-]+$/.test(p4) && !done.has(p4)) cand.add(p4);
+    }
+    const list = [...cand].sort();
+    const progress = (await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
+    let i = Math.max(0, Number(progress.next) || 0);
+    const flushed = new Set([...byId.keys()]);
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+    };
+    const saveProgress = async (next) => {
+      const cur = (await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+      if (next >= (Number(cur.next) || 0)) await cache.put(KEY, { next }, LOBEHUB_PREFIX_TTL).catch(() => {});
+      const curDone = (await readCacheEntryDisk(cache, DONE, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+      const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
+      await cache.put(DONE, { list: [...merged].slice(0, 20000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
+    };
+    const before = byId.size;
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    for (; i < list.length && Date.now() < deadline; i += 1) {
+      const q = list[i];
+      let ok = true;
+      for (let page = 1; page <= 5; page += 1) {
+        let pg = null;
+        try { pg = await lobehubSkillSearchPage(q, page, 100, cache); }
+        catch (e) {
+          if (/no credentials found/i.test(String((e && e.message) || e))) {
+            try { const m = await import("./lobehub-market.js"); await m.registerLobeHubClient(); } catch {}
+            try { pg = await lobehubSkillSearchPage(q, page, 100, cache); } catch { ok = false; break; }
+          } else { ok = false; break; }
+        }
+        if (!pg || !pg.items.length) break;
+        for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+        if (pg.items.length < 100) break;
+      }
+      // 只把「确实取过」的前缀记完成：失败的下轮重试，不制造假进度
+      if (ok) done.add(q);
+      if (i % 10 === 9) { await flushDelta(); await saveProgress(i + 1); }
+      if (!ok) break;
+    }
+    await flushDelta();
+    await saveProgress(i >= list.length ? list.length : i);
+    return byId.size - before;
+  })();
+  try { return await __lobehubPrefix4Flight; } finally { __lobehubPrefix4Flight = null; }
+}
+let __lobehubPrefix4Flight = null;
 
 export function startLobehubSkillsPump(cache) {
   if (!cache || __lobehubSkillsPumpFlight) return { armed: Boolean(__lobehubSkillsPumpFlight) };

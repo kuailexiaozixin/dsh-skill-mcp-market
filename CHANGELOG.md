@@ -1,4 +1,32 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.341 — 新增第 4 枚举轴：自适应长前缀（上游 500/查询硬顶下的唯一通路）（2026-12-11）
+
+**背景（0.5.340 已实测确认的上游三重硬顶）**：
+- 每查询 `totalCount` 钳位 500、深页 page 5+ ERR、`--page-size` 上限 100；
+- 排序轮换无效（installCount/createdAt/name × asc/desc 对同一查询词并集仍是同一个 500）；
+- 分类查询报真实 total（devops-cloud=41,913）但同样只服务前 5 页，
+  且实测分类返回的行**已被前缀全覆盖**（2 类取 1,000 行、0 新增）。
+
+2 字母（676）+ 3 字母（3,666）已全部耗尽，目录停在站点 362,087 的 12.8%；
+且实测 LobeHub 与 skills.sh 的 GitHub 仓库重叠仅 3.4%、技能键重叠 0.1% ⇒ **独立数据面，
+必须自己取全**。
+
+**新轴实现**（`pumpLobehubSkillPrefixes4`）：
+枚举面是「名称前缀」，更长前缀命中更窄集合 ⇒ 从**已取回目录自己的名称**派生下一级候选
+（每行名称取前 4 位，`/^[a-z0-9-]+$/` 过滤），这些前缀必然指向尚未取尽的更长尾。
+
+- 只追加不重写（`appendChunked` + `flushed` 集合，与 0.5.333/0.5.340 同型修复一致）；
+- **失败不进 `done`**：`if (ok) done.add(q)`，取数失败的前缀下轮重试，不制造假进度
+  （0.5.335/336/337/338/340 五个泵的同型教训统一应用）；
+- 进度只准前进 + `done` 跨进程取并集（并发不倒退）；
+- 凭据缺失先自愈再重试一次；
+- 已挂 `startLobehubSkillsPump` 启动链，宿主起来 30s 后持续跑，预算内跑多少存多少进度。
+
+**测试**：lobehub-total-cap 64→**67** 条（D11 第 4 轴导出/候选派生 / D11b 只追加+失败不进 done /
+D11c 挂启动链）；同时修正 `deepStart` 锚点——原断言 `indexOf("...pumpLobehubSkillPrefixes")`
+会被新函数名 `pumpLobehubSkillPrefixes4` 抢先命中，导致 12 条锁失效。
+dead-exports 69/0、catalog-pump 41/0、fanout 211/0。
+
 
 **同型缺陷第五处**：0.5.335–0.5.339 统一了「取数失败不推进度」，但 LobeHub 侧走的是
 `npx @lobehub/market-cli`（`runCli` 退出码 0 + stdout 是合法 JSON）。上游对 HTTP 429 限流
