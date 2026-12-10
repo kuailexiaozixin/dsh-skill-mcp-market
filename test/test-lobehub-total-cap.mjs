@@ -178,8 +178,10 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D7 前缀泵有断点续跑（开跑/停手都落盘），挂启动链都点火',
     (es.includes('lobehub_skill_prefix_progress') && es.includes('pumpLobehubSkillPrefixes(cache)')), 'no resume');
   // 0.5.300：目录体积超 2MB 单条目上限 ⇒ 必须走分片，否则整表 put 被静默丢弃。
-  check('D8 LobeHub 目录读写走分片（putChunked/getChunked）',
-    /putChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY/.test(es) && /getChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY/.test(es), 'no chunked store');
+  // 0.5.340：目录写入改只追加增量（putChunked 全表重写会把 4 并发 worker 的中间行写丢）。
+  check('D8 LobeHub 目录读写走分片（getChunked 读 + appendChunked 只追加）',
+    /getChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY/.test(es)
+      && /await appendChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL\)/.test(es), 'no chunked store');
   check('D5 默认浏览读拼装目录（catalog.length > 500 才接管）',
     /catalog\.length > 500/.test(es), 'no catalog serving branch');
 

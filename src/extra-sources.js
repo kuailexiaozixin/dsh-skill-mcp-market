@@ -1661,25 +1661,43 @@ export async function pumpLobehubSkillsCatalog(cache) {
     }
     let idx = 0;
     let sinceSave = 0;
+    // 0.5.340：① 只追加不重写——旧形每 16 类 putChunked(全表) 重写，4 个并发 worker
+    // 任一次读丢中间行就把整目录写小（lobehub MCP 侧 0.5.333 同型事故）；
+    // ② 取数失败不得当成「该分类没有数据」——.catch(()=>null) 后 break，类照样算处理完，
+    // CLI 挂掉时目录零落盘却说枚举完成（技能侧前缀泵 0.5.335 / MCP 侧 0.5.336 /
+    // skillsmp 侧 0.5.337-0.5.338 同型）。现在失败即 ok=false 停手，未处理分类留下轮。
+    const flushed = new Set([...byId.keys()]);
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+    };
+    let stop = false;
     const worker = async () => {
-      while (idx < slugs.length) {
+      while (idx < slugs.length && !stop) {
         const catSlug = slugs[idx++];
+        let ok = false;
         for (let page = 1; page <= LOBEHUB_BROWSE_MAX_PAGES; page += 1) {
           const pg = await lobehubBrowseFetchPage(catSlug, "", page, cache).catch(() => null);
+          if (pg) ok = true;
           if (!pg || !pg.items.length) break;
           for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
           if (pg.items.length < LOBEHUB_BROWSE_FETCH_SIZE) break;
         }
+        if (!ok) { stop = true; break; } // 取数失败：停手，未处理分类留下轮重试
         sinceSave += 1;
         if (sinceSave >= 16) {
           sinceSave = 0;
-          await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, [...byId.values()], LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+          await flushDelta();
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, worker));
     const all = [...byId.values()];
-    if (all.length) await putChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, all, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+    await flushDelta();
     return all;
   })();
   try {
