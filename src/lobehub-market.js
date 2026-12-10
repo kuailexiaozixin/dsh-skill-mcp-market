@@ -441,6 +441,83 @@ export async function pumpLobehubMcpPrefixes4(cache, run = runCli, { maxMs = 240
 }
 let __mcpPrefix4Flight = null;
 
+/**
+ * 0.5.347：MCP 侧排序轮换轴。
+ *
+ * CLI 实测（2026-12-11，与技能侧 0.5.347 同批测的对照结论）：**无 --q 的浏览态
+ * 排序轮换有效**——installCount:desc / createdAt:desc / createdAt:asc / name:asc / stars:desc
+ * 五种排序各返回不同的窗口，并集 750 条，其中目录里没有的新数据 **690 条**。
+ *（技能侧同轴 yielded 0：28.5 万行已把那些窗口覆盖；MCP 侧覆盖率仅 7.6%，仍有大量增量。）
+ *
+ * 这是与名称前缀正交的第二个枚举轴，7 个排序字段 × 升降序 ≈ 14 组，理论增量 ~4k 行。
+ */
+export async function pumpLobehubMcpSortRotation(cache, run = runCli, { maxMs = 240000 } = {}) {
+  if (!cache) return 0;
+  if (__mcpSortRotFlight) return __mcpSortRotFlight;
+  __mcpSortRotFlight = (async () => {
+    const KEY = "lobehub_mcp_sort_progress";
+    const DONE = "lobehub_mcp_sort_done";
+    const TTL = 7 * 24 * 3600 * 1000;
+    const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    const byId = new Map();
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const done = new Set(((await readCacheEntryDisk(cache, DONE, TTL).catch(() => undefined)) || {}).list || []);
+    const progress = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || { next: 0 };
+    const FIELDS = ["createdAt", "stars", "installCount", "name", "ratingAverage", "commentCount", "updatedAt"];
+    const combos = [];
+    for (const field of FIELDS) { combos.push(field + ":desc"); combos.push(field + ":asc"); }
+    const list = combos.filter((c) => !done.has(c));
+    let i = Math.max(0, Number(progress.next) || 0);
+    const flushed = new Set([...byId.keys()]);
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
+    };
+    const saveProgress = async (next) => {
+      const cur = (await readCacheEntryDisk(cache, KEY, TTL).catch(() => undefined)) || {};
+      if (next >= (Number(cur.next) || 0)) await cache.put(KEY, { next }, TTL).catch(() => {});
+      const curDone = (await readCacheEntryDisk(cache, DONE, TTL).catch(() => undefined)) || {};
+      const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
+      await cache.put(DONE, { list: [...merged].slice(0, 20000) }, TTL).catch(() => {});
+    };
+    const before = byId.size;
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    for (; i < list.length && Date.now() < deadline; i += 1) {
+      const combo = list[i];
+      const [field, order] = combo.split(":");
+      let ok = true;
+      for (let page = 1; page <= 13; page += 1) {
+        const args = ["mcp", "search", "--page", String(page), "--page-size", "40", "--sort", field, "--order", order, "--output", "json"];
+        let text = null;
+        let failed = false;
+        try { text = await run(args, 120000); } catch { failed = true; }
+        if (failed && Date.now() + 15000 < deadline + 15000) {
+          await new Promise((r) => setTimeout(r, 15000));
+          try { text = await run(args, 120000); failed = false; } catch { failed = true; }
+        }
+        if (failed) { ok = false; break; }
+        const parsed = parseJsonOutput(text);
+        const items = Array.isArray(parsed.items) ? parsed.items : [];
+        if (!items.length) break;
+        for (const raw of items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+        if (items.length < 40) break;
+      }
+      if (ok) done.add(combo);
+      if (i % 2 === 1) { await flushDelta(); await saveProgress(i + 1); }
+      if (!ok) break;
+    }
+    await flushDelta();
+    await saveProgress(i >= list.length ? list.length : i);
+    return byId.size - before;
+  })();
+  try { return await __mcpSortRotFlight; } finally { __mcpSortRotFlight = null; }
+}
+let __mcpSortRotFlight = null;
 export function startLobehubMcpPump(cache, run = runCli) {
   if (!cache || __lobehubMcpPumpFlight) return { armed: Boolean(__lobehubMcpPumpFlight) };
   // 0.5.300：首跑延迟 + unref——预热时即刻跑真网络会把测试/短生命进程占住不退出
@@ -448,6 +525,7 @@ export function startLobehubMcpPump(cache, run = runCli) {
   const t = setTimeout(() => {
     void pumpLobehubMcpCatalog(cache, run).catch(() => {});
     void pumpLobehubMcpPrefixes4(cache, run).catch(() => {});
+    void pumpLobehubMcpSortRotation(cache, run).catch(() => {});
   }, 30000);
   if (t && t.unref) t.unref();
   return { armed: true };

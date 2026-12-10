@@ -22,6 +22,7 @@ function __ensureLobehubPumpsLazy(cache) {
   __deferPump(() => {
     void pumpLobehubSkillsCatalog(cache).catch(() => {});
   void pumpLobehubSkillPrefixes4(cache).catch(() => {});
+    void pumpLobehubSkillSortRotation(cache).catch(() => {});
     void pumpLobehubSkillPrefixes(cache).catch(() => {});
   });
 }
@@ -1787,6 +1788,79 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
 }
 let __lobehubPrefix4Flight = null;
 
+/**
+ * 0.5.347：排序轮换轴（技能侧）。
+ *
+ * CLI 实测（2026-12-11，带 --q 时排序轮换无效——并集仍是同一个 500；但**无 --q 的
+ * 浏览态排序轮换有效**）：installCount:desc / createdAt:desc / createdAt:asc / name:asc /
+ * stars:desc 五种排序各返回**不同的 500 条**，五者并集 1,876 条。
+ *
+ * 这是与名称前缀正交的第二个枚举轴：同一批技能在「按安装数排序」与「按名称排序」下
+ * 落在不同的前 500 窗口里。上游 8 个排序字段 × 升降序 ≈ 16 组，理论增量 ~8k 行。
+ * 与 4 字母自适应前缀轴（0.5.341）正交，两者并集继续扩大覆盖。
+ */
+export async function pumpLobehubSkillSortRotation(cache, { maxMs = 240000 } = {}) {
+  if (!cache) return 0;
+  if (__lobehubSortRotFlight) return __lobehubSortRotFlight;
+  __lobehubSortRotFlight = (async () => {
+    const KEY = "lobehub_skill_sort_progress";
+    const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
+    const byId = new Map();
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const done = new Set(((await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {}).list || []);
+    const progress = (await readCacheEntryDisk(cache, KEY + "_progress", LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
+    const FIELDS = ["createdAt", "stars", "installCount", "name", "ratingAverage", "commentCount", "updatedAt"];
+    const combos = [];
+    for (const field of FIELDS) { combos.push(field + ":desc"); combos.push(field + ":asc"); }
+    const list = combos.filter((c) => !done.has(c));
+    let i = Math.max(0, Number(progress.next) || 0);
+    const flushed = new Set([...byId.keys()]);
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
+    };
+    const saveProgress = async (next) => {
+      const cur = (await readCacheEntryDisk(cache, KEY + "_progress", LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+      if (next >= (Number(cur.next) || 0)) await cache.put(KEY + "_progress", { next }, LOBEHUB_PREFIX_TTL).catch(() => {});
+      const curDone = (await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+      const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
+      await cache.put(KEY, { list: [...merged].slice(0, 20000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
+    };
+    const before = byId.size;
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    for (; i < list.length && Date.now() < deadline; i += 1) {
+      const combo = list[i];
+      const [field, order] = combo.split(":");
+      let ok = true;
+      for (let page = 1; page <= 5; page += 1) {
+        let pg = null;
+        try { pg = await lobehubSkillSearchPage("", page, 100, cache, { sort: field, order }); }
+        catch (e) {
+          if (/no credentials found/i.test(String((e && e.message) || e))) {
+            try { const m = await import("./lobehub-market.js"); await m.registerLobeHubClient(); } catch {}
+            try { pg = await lobehubSkillSearchPage("", page, 100, cache, { sort: field, order }); } catch { ok = false; break; }
+          } else { ok = false; break; }
+        }
+        if (!pg || !pg.items.length) break;
+        for (const raw of pg.items) if (raw && raw.identifier) byId.set(raw.identifier, raw);
+        if (pg.items.length < 100) break;
+      }
+      if (ok) done.add(combo);
+      if (i % 2 === 1) { await flushDelta(); await saveProgress(i + 1); }
+      if (!ok) break;
+    }
+    await flushDelta();
+    await saveProgress(i >= list.length ? list.length : i);
+    return byId.size - before;
+  })();
+  try { return await __lobehubSortRotFlight; } finally { __lobehubSortRotFlight = null; }
+}
+let __lobehubSortRotFlight = null;
 export function startLobehubSkillsPump(cache) {
   if (!cache || __lobehubSkillsPumpFlight) return { armed: Boolean(__lobehubSkillsPumpFlight) };
   // 0.5.300：首跑延迟 + unref。预热时即刻跑会在测试/短生命进程里把事件循环占住不退出
@@ -1805,14 +1879,18 @@ const LOBEHUB_PREFIX_DONE_KEY = "lobehub_skill_prefix_done";
 let __lobehubPrefixFlight = null;
 
 /** 上游技能搜索取一页（泵专用：绕开本地目录分支，直调 CLI）。 */
-async function lobehubSkillSearchPage(q, page, size, cache) {
-  const key = `lobehub_skill_q:${q}:${page}`;
+async function lobehubSkillSearchPage(q, page, size, cache, { sort = "", order = "" } = {}) {
+  const key = `lobehub_skill_q:${q}:${page}:${sort || ""}:${order || ""}`;
   if (cache) {
     const hit = await cache.get(key, LOBEHUB_PREFIX_TTL).catch(() => undefined);
     if (hit && Array.isArray(hit.items)) return hit;
   }
   const { npxRun } = await import("./cli-install.js");
-  const args = ["skills", "search", "--q", q, "--page", String(page), "--page-size", String(size), "--output", "json"];
+  // 0.5.347：排序轮换轴透传 sort/order（无 --q 时不同排序返回不同前 500 条，实测并集 1,876）。
+  const args = ["skills", "search"];
+  if (q) args.push("--q", q);
+  if (sort) args.push("--sort", String(sort));
+  if (order) args.push("--order", String(order));
   let lastError = null;
   for (let attempt = 1; attempt <= LOBEHUB_ATTEMPTS; attempt += 1) {
     try {

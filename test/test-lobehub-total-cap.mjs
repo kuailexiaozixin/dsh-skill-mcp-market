@@ -264,6 +264,21 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /void pumpLobehubSkillPrefixes4\(cache\)/.test(es), 'not armed');
   check('D9u 凭据缺失时先自愈再重试（不当成无命中）',
     /no credentials found/i.test(deepSeg) && /registerLobeHubClient/.test(deepSeg), 'no credential self-heal');
+  // 0.5.347：排序轮换轴（与名称前缀正交的第二轴）。CLI 实测：无 --q 的浏览态排序轮换
+  // 有效——5 种排序各返回不同窗口；技能侧已被前缀轴吸收（added=0），MCP 侧仍 +988。
+  check('D11d 技能侧排序轮换轴导出且挂启动链',
+    /export async function pumpLobehubSkillSortRotation/.test(es)
+      && /void pumpLobehubSkillSortRotation\(cache\)/.test(es), 'no skill sort rotation');
+  check('D11e 排序透传 searchPage（键带 sort/order、空 q 不带 --q）',
+    /if \(sort\) args\.push\("--sort"/.test(es) && /if \(q\) args\.push\("--q", q\);/.test(es), 'no sort passthrough');
+  check('D11f MCP 侧排序轮换轴导出且挂启动链',
+    /export async function pumpLobehubMcpSortRotation/.test(mcpSrc)
+      && /void pumpLobehubMcpSortRotation\(cache, run\)/.test(mcpSrc), 'no mcp sort rotation');
+  check('D11g 两个排序轴都只追加不重写、失败不进 done',
+    /pumpLobehubSkillSortRotation[\s\S]{0,3000}appendChunked\(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta/.test(es)
+      && /pumpLobehubMcpSortRotation[\s\S]{0,3000}appendChunked\(cache, LOBEHUB_MCP_CATALOG_KEY, delta/.test(mcpSrc)
+      && (es.match(/if \(ok\) done\.add\(combo\);/g) || []).length >= 1
+      && (mcpSrc.match(/if \(ok\) done\.add\(combo\);/g) || []).length >= 1, 'no delta/no failure guard');
   // 0.5.330：total 报官方口径，但分页必须按本机真能给出的条数收敛——否则面板显示
   // 13,939 页可翻，用户翻过已取回部分就撞「0 条 + hasMore:true」的死页（真机第 5,171 页起）。
   // 0.5.331：progressive 源声明 totalPages 时聚合层不得用官方 total 反推虚高页深；

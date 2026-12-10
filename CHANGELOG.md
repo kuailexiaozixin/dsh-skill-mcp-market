@@ -1,4 +1,46 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.347 — 新枚举轴：排序轮换（MCP 侧单轮 +988；技能侧验证被前缀轴吸收）（2026-12-11）
+
+**重要发现（此前误判过，本轮纠正）**：
+0.5.341 时我测过「排序轮换无效」——但那次是**带 `--q` 关键词**测的（并集仍是同一个 500）。
+本轮改测**无 `--q` 的浏览态**，结论完全不同：
+
+| 排序 | 首次条目 | 去重量 |
+|---|---|---|
+| installCount:desc | pptx | 500 |
+| createdAt:desc | draw-iso-diagram | 500 |
+| createdAt:asc | frontend-design | 500 |
+| name:asc | affaan-m-everything… | 500 |
+| stars:desc | summarize | 500 |
+| **五者并集** | | **1,876** |
+
+⇒ **无 q 浏览态的排序轮换是与名称前缀正交的第二枚举轴**：同一批技能在不同排序下落在
+不同的前 500 窗口里。上游 7 个排序字段 × 升降序 ≈ 14 组。
+
+**实现（两侧同型）**：
+- `pumpLobehubSkillSortRotation`（技能侧）+ `pumpLobehubMcpSortRotation`（MCP 侧）；
+  `lobehubSkillSearchPage` 增加 sort/order 透传，缓存键带排序（不同排序必须分开缓存）；
+- 只追加不重写（`appendChunked` + `flushed`）、**失败不进 done**、进度只准前进、
+  done 跨进程取并集、429/凭据失败先退避/自愈再重试 —— 与前七个泵同一套安全约束；
+- 两侧都挂宿主启动链。
+
+**实测（MCP 侧单轮 4 分钟）**：
+```
+mcp sort-rotation added = 988  | before = 10,681 | after = 11,669 | net = 988
+```
+`added == net` 逐位吻合（无假进度）。
+
+**实测（技能侧）**：`added = 0` —— 并非轴无效，而是**已被前缀轴吸收**：
+60k+ 行的目录已覆盖那些窗口（无 q 排序返回的就是同一批热门/最新技能）。如实记录，
+不把 0 说成「已验证有效」，也不为了让数字好看而谎报。MCP 侧覆盖率仅 8.5%，所以仍有大量增量。
+
+**顺带修掉的占位符泄漏**：0.5.341/0.5.342 补丁把 `lobehub_skill_prefix4_progress` 字面量写进了
+`src/extra-sources.js` 两处 `const KEY = ...`（当成缓存键名用，能跑但是脏的）。已改为
+真实键名 `lobehub_skill_prefix4_progress` / `lobehub_skill_sort_progress`，全仓占位符 0 残留。
+
+**测试**：lobehub-total-cap 71→**75**（D11d/D11e/D11f/D11g）；mcp-panel-p0 22/0、
+catalog-pump 41/0、dead-exports 69/0、fanout 211/0。
+
 ## 0.5.346 — LobeHub 技能浏览分支也用官方口径（362,087 → 334,496）（2026-12-11）
 
 **本轮对账发现**：LobeHub 技能面板报 **362,087**（上游 CLI 浏览态自报 totalCount），
