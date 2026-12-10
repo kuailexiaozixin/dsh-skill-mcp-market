@@ -1,4 +1,39 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.344 — skills.sh 目录读取从「二选一」改为「并集」：19,434 → 148,462 行（7.6 倍）（2026-12-11）
+
+**真机实测发现（本轮对 skills.sh 覆盖率的审计）**：
+`skillsh:owner-progress` 显示枚举已推进到 67,747 个节点，但面板只报 19,434 行
+（7.6%）。原以为是泵没写，实测**数据早就在盘上**：
+
+```
+skills_sh_full 键                → 19,434 行
+SKILLS_SH_CATALOG_KEY（掩码名）  → 142,793 行，53 个分片全部在盘、无一缺失
+```
+
+**根因：两处「二选一回落」**
+1. `skillsShFullCatalogLocal`：`if (merged.length > 0) return merged;` ——
+   `skills_sh_full` 有 19,434 行就直接返回，**从不读** 142,793 行的那个键。
+2. `loadSkillsShCatalog`（面板真正的目录装载器）：同一模式。
+
+0.5.314 把 `getChunked` 改成了「两个根 keys 并集」，但这两个**键级别的并集**
+一直没改 —— 面板看到的只是两套数据里较小的一套。
+
+**修复**：两处都改为真正的并集（两个键都读，按 `key`/`id`/`owner+slug` 去重合并）。
+
+**修后实测**：
+```
+面板 skills.sh: total = 148,462（原 19,434）
+coverage of v18 254,819: 7.6% → 58.3%
+```
+
+**顺带核实的非缺陷项**（避免误修）：
+- `SKILLS_SH_CATALOG_TTL = 1 天` 曾疑似让旧分片在读取时过期，实测 30 天/1 天两种 TTL
+  读出都是 142,793 行（分片是新鲜的），**不是 TTL 问题**。
+- `test-sources.mjs` 打印为空不是失败——它是冒烟测试，只写 test-results.json、无断言总结行。
+
+**测试**：test-skills-sh-chunked-catalog 13→**14**（K2h 并集锁 / K2i 去重键锁）；
+fanout-latency 211/0、dead-exports 69/0、catalog-pump 41/0、paging 43/0。
+
 ## 0.5.343 — Smithery 二部泵两处致命缺陷（假进度 + 自锁），365 → 4,215 行（2026-12-11）
 
 **真机症状**：目录只有 365 行（官方 25,590 的 1.4%），进度文件却显示

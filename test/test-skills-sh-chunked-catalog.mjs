@@ -38,6 +38,17 @@ check('K2d 不再有裸 put（整表超限即被丢弃）', !/await cache\.put\(
     /const partA = await sink\.get\(k, ttlMs\)/.test(src) && /const partB = await cache\.get\(k, ttlMs\)/.test(src)
       && /if \(Array\.isArray\(partA\)\) addArr\(partA\)/.test(src)
       && /if \(Array\.isArray\(partB\)\) addArr\(partB\)/.test(src), '');
+
+  // 0.5.344：skillsShFullCatalogLocal 必须是并集，不能是二选一回落。真机实测：
+  // skills_sh_full 只有 19,434 行，SKILLS_SH_CATALOG_KEY 有 142,793 行（53 片全在盘上），
+  // 旧形 `if (merged.length > 0) return merged;` 让面板只看到 19,434 行、少报 6.4 倍数据。
+  check('K2h skillsShFullCatalogLocal 是真并集（两个键都读并按 key 去重合并）',
+    /const merged = await getChunked\(cache, "skills_sh_full", SKILLS_SH_CATALOG_TTL\)/.test(src)
+      && /const sm = await getChunked\(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL\)/.test(src)
+      && /for \(const r of \[\.\.\.a, \.\.\.b\]\) \{/.test(src)
+      && !/^\s*if \(Array\.isArray\(merged\) && merged\.length > 0\) return merged;/m.test(src), 'still either/or');
+  check('K2i 并集去重键与目录行一致（owner/slug）',
+    /r\.owner && r\.slug/.test(src) && /seen\.has\(k\)/.test(src), 'no dedupe');
   check('K2g 反证：「命中即跳过」的遮蔽写法必须已消失',
     !/if \(!Array\.isArray\(part\)\) part = await cache\.get\(k, ttlMs\)/.test(src), '');
 

@@ -852,11 +852,28 @@ export async function skillsShFullEnumCatalog(cache) {
  */
 export async function skillsShFullCatalogLocal(cache) {
   if (!cache) return null;
+  // 0.5.344：必须是**并集**，不能是二选一回落。旧形：
+  //   const merged = await getChunked(cache, "skills_sh_full", TTL);
+  //   if (merged.length > 0) return merged;              // ← 有 19,434 行就到此为止
+  //   const sm = await getChunked(cache, SKILLS_SH_CATALOG_KEY, TTL);
+  // 真机实测（2026-12-11）：skills_sh_full 只有 19,434 行，而 SKILLS_SH_CATALOG_KEY
+  // 有 142,793 行（53 个分片全部在盘上、无一缺失）。旧形让面板/搜索只看到 19,434 行，
+  // 少报 6.4 倍数据。两个键的行集合不同（一个是早期 sitemap 键、一个是 owner 枚举键），
+  // 合并才等于「本机已取回的全部技能」。
   const merged = await getChunked(cache, "skills_sh_full", SKILLS_SH_CATALOG_TTL);
-  if (Array.isArray(merged) && merged.length > 0) return merged;
   const sm = await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL);
-  if (Array.isArray(sm) && sm.length > 0) return sm;
-  return null;
+  const a = Array.isArray(merged) ? merged : [];
+  const b = Array.isArray(sm) ? sm : [];
+  if (!a.length && !b.length) return null;
+  const seen = new Set();
+  const out = [];
+  for (const r of [...a, ...b]) {
+    const k = r && (r.key || r.id || (r.owner && r.slug ? `${r.owner}/${r.slug}` : ''));
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(r);
+  }
+  return out;
 }
 
 /**
@@ -944,9 +961,23 @@ async function skillsShHighlights(cache) {
 const CATALOG_WAIT_MS = 12000;
 
 async function loadSkillsShCatalog(cache) {
-  // 0.5.236：先查合并缓存键（sitemap ∪ v1），再查 sitemap 单键，最后走取全（v1 在场时自动扩窗）。
-  const merged = cache ? await getChunked(cache, "skills_sh_full", SKILLS_SH_CATALOG_TTL) : undefined;
-  if (Array.isArray(merged) && merged.length > 0) return merged;
+  // 0.5.344：同样必须是并集，不能二选一。真机实测 skills_sh_full 只有 19,434 行，
+  // 而 SKILLS_SH_CATALOG_KEY 有 142,793 行（53 片全在盘上）。这个函数是面板真正的目录
+  // 装载器，旧形让面板/搜索只看到 19,434 行、少报 6.4 倍数据。
+  const a = cache ? await getChunked(cache, "skills_sh_full", SKILLS_SH_CATALOG_TTL) : undefined;
+  const b = cache ? await getChunked(cache, SKILLS_SH_CATALOG_KEY, SKILLS_SH_CATALOG_TTL) : undefined;
+  const rowsA = Array.isArray(a) ? a : [];
+  const rowsB = Array.isArray(b) ? b : [];
+  if (!rowsA.length && !rowsB.length) return [];
+  const seen = new Set();
+  const merged = [];
+  for (const r of [...rowsA, ...rowsB]) {
+    const k = r && (r.key || r.id || (r.owner && r.slug ? `${r.owner}/${r.slug}` : ''));
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    merged.push(r);
+  }
+  if (merged.length > 0) return merged;
   const fetching = skillsShFullCatalog(cache);
   let timer;
   const timeout = new Promise((resolve) => {
