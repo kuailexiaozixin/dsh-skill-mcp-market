@@ -1,4 +1,31 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.324 — 技能文档预览：未安装也能看 SKILL.md（补齐 HarnessKit 的 preview the documentation）（2026-12-10）
+
+**缺口**：本插件的 `skills.detail` 只读已安装技能（`readSkillBody(settings.skillDirs, slug)`），
+未安装的市场条目一律「未找到技能」⇒ 用户只能盲装，看不到技能到底怎么写。
+
+**实现**（`src/skill-doc.js` + `index.js`）：
+- `fetchSkillDoc(item, cache)`：① 条目带 `gitUrl`（Smithery 目录每条都有完整 tree URL）⇒
+  解析 repo/branch/subdir 直取 `SKILL.md`/`skill.md`；② 否则按 skillDir/slug 探常见布局
+  （`skills/<slug>`、`.claude/skills/<slug>`、`.agents/skills/<slug>`、`plugins/<slug>`、根），
+  main→master 两轮。复用既有 `readRepoFile`，不另开传输层。
+- 返回 `content / path / repo / ref / size / truncated / docSource:"upstream"`；
+  超 200KB 截断并如实标 `truncated`；**取不到如实抛错，绝不返回空串冒充「文档为空」**。
+- `skills.detail` 改为已装优先、未装回落上游（接受 `item` 或裸 `repo/gitUrl/skillDir` 字段），
+  两者都没有时报错说明原因——零新增 UI 即让面板详情页可用。
+- 1h 缓存，同一技能反复预览不重打上游。
+
+**实测（真机四条形状）**
+| 入参形状 | 结果 |
+|---|---|
+| skillDir 布局（anthropics/skills + skills/pdf） | OK `skills/pdf/SKILL.md` 8,335B |
+| 仅 slug 探测 | OK `skills/pdf/SKILL.md` 8,021B（1.7s） |
+| gitUrl 直指 tree URL | OK 90ms |
+| claude-code 的 frontend-design tree | 如实报错（上游 raw 与 jsDelivr 均 404，已独立核实） |
+
+**测试**：新建 `test/test-skill-doc.mjs` 19 条（通路形状 7 + 不许说谎 5 + 面板可达 4 + 反证 3，
+反证两头都验），已登记测试链；dead-exports 69/0、fanout-latency 211/0、suite-inventory 12/0。
+
 ## 0.5.323 — 接入第三方安全审计分（安装前评估，ath/socket/snyk）（2026-12-10）
 
 **来源**：用户指向 HarnessKit 的市场生态，其卡片在安装前展示第三方安全审计评分。

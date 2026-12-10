@@ -35,6 +35,7 @@ import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhub
 import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
 import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
 import { loadSmitheryCatalog } from "./src/smithery.js";
+import { fetchSkillDoc } from "./src/skill-doc.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
 import { inspectSessionLog, repairSessionLog } from "./src/session-repair.js";
@@ -1657,7 +1658,26 @@ function needsConfirmFor(patch, current) {
         return setSkillEnabled(body.slug, body.enabled, body.scope);
       case "skills.detail": {
         const detail = await readSkillBody(settings.skillDirs, body.slug);
-        if (!detail) throw new Error(`未找到技能 ${body.slug}`);
+        if (!detail) {
+          // 0.5.324：未安装的市场条目也要能预览文档（HarnessKit 的「preview the
+          // documentation」能力）——此前一律「未找到技能」，用户只能盲装。
+          // 上游取不到时如实报错，由面板降级显示，绝不返回空串冒充「文档为空」。
+          if (body.item && typeof body.item === "object") {
+            const doc = await fetchSkillDoc(body.item, marketCache);
+            return { slug: body.slug, ...doc };
+          }
+          if (body.repo) {
+            const doc = await fetchSkillDoc({
+              upstreamUrl: body.repo,
+              gitUrl: body.gitUrl || "",
+              skillDir: body.skillDir || "",
+              slug: body.slug,
+              skillId: body.skillId || body.slug,
+            }, marketCache);
+            return { slug: body.slug, ...doc };
+          }
+          throw new Error(`未找到技能 ${body.slug}（本地未安装，且没给上游仓库信息）`);
+        }
         return {
           slug: body.slug,
           path: detail.path,
