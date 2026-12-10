@@ -36,6 +36,26 @@ console.log('S1 源码契约（形状与红线）');
   check('S1m 缓存命中时总数读独立键（不从数组属性取）',
     /cache\.get\(SMITHERY_TOTAL_KEY, SMITHERY_CATALOG_TTL\)/.test(smSrc)
       && !/cachedAll\.totalCount/.test(smSrc), '');
+  // 0.5.322 技能侧：二部收敛枚举（namespace×category）绕过 5 页封顶
+  check('S1n 技能侧导出齐备（泵/检索/两个键）',
+    /export async function pumpSmitherySkillsCatalog/.test(smSrc)
+      && /export async function searchSmitherySkills/.test(smSrc)
+      && /export const SMITHERY_SKILLS_CATALOG_KEY = "smithery_skills_catalog"/.test(smSrc)
+      && /export const SMITHERY_SKILLS_PROGRESS_KEY = "smithery_skills_progress"/.test(smSrc), '');
+  check('S1o 二部收敛：两轴交替 + 各自 done 集去重（不重复烧配额）',
+    /const doneNs = new Set/.test(smSrc) && /const doneCat = new Set/.test(smSrc)
+      && /while \(\(nsQueue\.size \|\| catQueue\.size\)/.test(smSrc), '');
+  check('S1p 进度只读盘（跨进程并发不被内存旧值覆盖）',
+    /readCacheEntryDisk\(cache, SMITHERY_SKILLS_PROGRESS_KEY/.test(smSrc), '');
+  check('S1q 目录只追加不重写', /appendChunked\(cache, SMITHERY_SKILLS_CATALOG_KEY/.test(smSrc), '');
+  check('S1r 总数报官方 totalCount、话术分清官方与本机',
+    /const total = pure \? Math\.max\(hit\.length, official\) : hit\.length;/.test(smSrc)
+      && /官方共 .*toLocaleString\(\).*本机已枚举取回/.test(smSrc), '');
+  check('S1s 单实例守卫（并发点火只跑一份）', /let __smitherySkillsFlight = null;/.test(smSrc)
+    && /if \(__smitherySkillsFlight\) return __smitherySkillsFlight;/.test(smSrc), '');
+  check('S1t sources.js 已挂为第九个技能源',
+    /"smithery",/.test(fs.readFileSync(path.join(W, 'src', 'sources.js'), 'utf8'))
+      && /smithery: searchSmitherySkills/.test(fs.readFileSync(path.join(W, 'src', 'sources.js'), 'utf8')), '');
 }
 
 console.log('S2 index.js 接线');

@@ -2896,7 +2896,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         ? h('div', { style: S.filterBar },
             h('div', { style: S.row },
                   tab === 'skills'
-                    ? ['skills.sh', 'clawhub', 'skillsmp', 'trusttools', 'browse.sh', 'lobehub', 'skillhub', 'modelscope'].map((key) =>
+                    ? ['skills.sh', 'clawhub', 'skillsmp', 'trusttools', 'browse.sh', 'lobehub', 'skillhub', 'modelscope', 'smithery'].map((key) =>
                         h('button', {
                           key,
                           style: S.chip(source === key),

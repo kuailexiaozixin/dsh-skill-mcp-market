@@ -1,4 +1,30 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.322 — 新增 Smithery 技能源（第九个技能市场，官方 25,590 条，二部收敛绕过 5 页封顶）（2026-12-10）
+
+**上游实测（2026-12-10 真机，全部现采）**：
+- `/skills` 官方 `totalCount = 25,590`；匿名分页同样封 5 页（page 6 起回空）
+- `sortBy` / `sortOrder` / `offset` / `cursor` 全部被忽略 ⇒ 换序扩面不通
+- **`namespace=` 与 `category=` 过滤真实生效且各自报 totalCount**：
+  `namespace=anthropics` → total=95 且一页取全；`category=Design` → total=2,219
+- 二部收敛实测：bootstrap 5 页 → 425 条 / 58 ns / 12 cats；跑完 12 个分类 → 3,309 条 / **394 ns**
+  ⇒ 分类发现 namespace、namespace 再发现技能与新分类，交替迭代可继续收敛
+  ——这是绕过 5 页封顶的唯一有效通路，与 skills.sh 的 owner 页面图枚举同一路子
+- 每条带 `gitUrl`（完整 GitHub tree URL）、`qualityScore`、`externalStars`、`categories`
+
+**实现**（`src/smithery.js` + `src/sources.js` + `client.js`）：
+- `pumpSmitherySkillsCatalog`：两轴队列交替 drain，各自维护 done 集去重（不重复烧配额），
+  进度落盘可断点续跑、单实例守卫、挂宿主启动链；目录走 `appendChunked` 只追加不重写。
+- `searchSmitherySkills`：浏览/检索读本地二部收敛目录；**总数报官方 totalCount**，
+  话术分清「官方共 N 条 / 本机已枚举取回 M 条」，不谎称取全也不把本地数说成总数。
+- 面板技能 chip 与 `ALL_SOURCES` / `SOURCE_HANDLERS` 加上 `smithery`（第九个技能源）。
+
+**实测**：一轮 3 分钟取回 **4,790 条**（是匿名 500 窗口的 9.6 倍），面板 `total=25,590`、
+`degraded=0`；带词 `design` 本地命中 383 条如实报命中数。
+
+**测试**：`test-smithery.mjs` 由 20 条扩到 27 条（技能侧 7 条新锁：导出齐备 / 两轴交替 /
+进度直读盘 / 只追加 / 官方总数口径 / 单实例守卫 / 源已挂载）；dead-exports 69/0、
+fanout-latency 211/0、suite-inventory 12/0。
+
 ## 0.5.321 — 新增 Smithery MCP 市场（第三个 MCP 源，官方总数 20,729）（2026-12-10）
 
 **来源**：用户指向 HarnessKit（github.com/RealZST/HarnessKit）的市场生态实现，其 MCP 市场走

@@ -11,6 +11,7 @@
 //   连接路由未证实（api.smithery.ai/servers/{name}/mcp 与 /sse 均 404，
 //   www.smithery.ai/api/mcp/{name} 404）⇒ 绝不臆造安装命令，卡片如实标 installable:false。
 import { getJson } from "./http.js";
+import { appendChunked, getChunked, readCacheEntryDisk } from "./sources.js";
 
 const SMITHERY_API = "https://api.smithery.ai";
 const SMITHERY_PAGE_SIZE = 100;
@@ -116,5 +117,177 @@ function assemble(all, totalCount, query, options) {
     catalogHint: totalCount > all.length
       ? `Smithery 官方共 ${totalCount.toLocaleString()} 个 MCP 服务器；匿名清单接口只服务前 ${reachable.toLocaleString()} 条（page 6 起回空、换序与 q 参数均不被上游支持），本机已取回 ${all.length.toLocaleString()} 条。需要更多请走 lobehub / 官方注册表。`
       : `Smithery 已取回全部 ${all.length.toLocaleString()} 条`,
+  };
+}
+
+// ---------------------------------------------------------------- 技能侧（0.5.322）
+// 实测（2026-12-10 真机）：
+//   · /skills 官方 totalCount = 25,590；匿名分页同样封 5 页（page6 起空）
+//   · sortBy/sortOrder/offset/cursor 均被忽略
+//   · namespace= 与 category= 过滤真实生效且各自报 totalCount：
+//       namespace=anthropics → total=95 一页取全；category=Design → total=2,219（仍封 500）
+//   · 二部收敛实测：bootstrap 5 页 → 425 条 / 58 ns / 12 cats；
+//     跑完 12 个分类 → 3,309 条 / 394 ns ⇒ 分类发现 namespace、namespace 再发现技能与新分类，
+//     交替迭代可继续收敛（这是绕过 5 页封顶的唯一有效通路，同 skills.sh owner 枚举的路子）
+//   · 每条带 gitUrl（完整 GitHub tree URL）、qualityScore、externalStars、categories
+export const SMITHERY_SKILLS_CATALOG_KEY = "smithery_skills_catalog";
+export const SMITHERY_SKILLS_PROGRESS_KEY = "smithery_skills_progress";
+const SMITHERY_SKILLS_TTL = 30 * 24 * 3600 * 1000;
+const SMITHERY_SKILLS_PAGE_SIZE = 100;
+const SMITHERY_SKILLS_MAX_PAGES = 5;
+
+async function fetchSmitherySkills(axis, value, page) {
+  const base = SMITHERY_API + "/skills?pageSize=" + SMITHERY_SKILLS_PAGE_SIZE + "&page=" + page;
+  const url = axis ? base + "&" + axis + "=" + encodeURIComponent(value) : base;
+  const payload = await getJson(url, { timeoutMs: 25000 });
+  const rows = Array.isArray(payload && payload.skills) ? payload.skills : [];
+  const totalCount = Number(payload && payload.pagination && payload.pagination.totalCount) || 0;
+  return { rows, totalCount };
+}
+
+/** 沿某条轴取尽可达页（空页/短页即停）。 */
+async function drainSmitheryAxis(axis, value, absorb) {
+  for (let p = 1; p <= SMITHERY_SKILLS_MAX_PAGES; p += 1) {
+    let page;
+    try { page = await fetchSmitherySkills(axis, value, p); } catch { return; }
+    if (!page.rows.length) return;
+    absorb(page.rows, page.totalCount);
+    if (page.rows.length < SMITHERY_SKILLS_PAGE_SIZE) return;
+  }
+}
+
+let __smitherySkillsFlight = null;
+
+/** 二部收敛枚举：交替消耗 namespace / category 两条队列，直到两轴都空或预算耗尽。 */
+export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) {
+  if (!cache) return 0;
+  if (__smitherySkillsFlight) return __smitherySkillsFlight;
+  __smitherySkillsFlight = (async () => {
+    const prior = await getChunked(cache, SMITHERY_SKILLS_CATALOG_KEY, SMITHERY_SKILLS_TTL).catch(() => undefined);
+    const seen = new Set((Array.isArray(prior) ? prior : []).map((r) => r.key));
+    const pending = (await readCacheEntryDisk(cache, SMITHERY_SKILLS_PROGRESS_KEY, SMITHERY_SKILLS_TTL).catch(() => undefined))
+      || { ns: [], cats: [], doneNs: [], doneCat: [], total: 0 };
+    const nsQueue = new Set(pending.ns || []);
+    const catQueue = new Set(pending.cats || []);
+    const doneNs = new Set(pending.doneNs || []);
+    const doneCat = new Set(pending.doneCat || []);
+    let officialTotal = Number(pending.total) || 0;
+    let added = 0;
+    let batch = [];
+
+    const absorb = (rows, totalCount) => {
+      if (totalCount > 0) officialTotal = Math.max(officialTotal, totalCount);
+      for (const raw of rows) {
+        const key = String(raw.namespace || '') + '/' + String(raw.slug || '');
+        if (key === '/' || seen.has(key)) continue;
+        seen.add(key);
+        if (raw.namespace && !doneNs.has(raw.namespace)) nsQueue.add(raw.namespace);
+        for (const c of (Array.isArray(raw.categories) ? raw.categories : [])) {
+          const cc = String(c || '').trim();
+          if (cc && !doneCat.has(cc)) catQueue.add(cc);
+        }
+        batch.push({
+          key,
+          id: 'smithery:' + key,
+          slug: raw.slug || key,
+          name: raw.displayName || raw.slug || key,
+          description: String(raw.description || '').slice(0, 400),
+          owner: raw.namespace || '',
+          homepage: raw.gitUrl || ('https://smithery.ai/skills/' + key),
+          gitUrl: raw.gitUrl || '',
+          stars: Number(raw.externalStars) || 0,
+          installs: Number(raw.totalActivations) || 0,
+          quality: Number(raw.qualityScore) || 0,
+          verified: Boolean(raw.verified),
+          categories: (Array.isArray(raw.categories) ? raw.categories : []).map(String),
+          source: 'smithery',
+        });
+      }
+    };
+    const flush = async () => {
+      if (!batch.length) return;
+      const fresh = batch;
+      batch = [];
+      await appendChunked(cache, SMITHERY_SKILLS_CATALOG_KEY, fresh, SMITHERY_SKILLS_TTL);
+      added += fresh.length;
+    };
+    const saveProgress = async () => {
+      await cache.put(SMITHERY_SKILLS_PROGRESS_KEY, {
+        ns: [...nsQueue], cats: [...catQueue],
+        doneNs: [...doneNs], doneCat: [...doneCat],
+        total: officialTotal,
+      }, SMITHERY_SKILLS_TTL).catch(() => {});
+    };
+
+    // 首次无进度时先 bootstrap 5 页（拿种子轴值）
+    if (!Array.isArray(prior) || !prior.length) {
+      await drainSmitheryAxis(null, '', absorb);
+      await flush();
+      await saveProgress();
+    }
+
+    const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    while ((nsQueue.size || catQueue.size) && Date.now() < deadline) {
+      const cats = [...catQueue]; catQueue.clear();
+      for (const c of cats) {
+        if (Date.now() > deadline) { catQueue.add(c); break; }
+        doneCat.add(c);
+        await drainSmitheryAxis('category', c, absorb);
+        if (batch.length >= 4000) await flush();
+      }
+      const nss = [...nsQueue]; nsQueue.clear();
+      for (const n of nss) {
+        if (Date.now() > deadline) { nsQueue.add(n); break; }
+        doneNs.add(n);
+        await drainSmitheryAxis('namespace', n, absorb);
+        if (batch.length >= 4000) await flush();
+      }
+      await flush();
+      await saveProgress();
+      if (!cats.length && !nss.length) break;
+    }
+    await flush();
+    return added;
+  })();
+  try {
+    return await __smitherySkillsFlight;
+  } finally {
+    __smitherySkillsFlight = null;
+  }
+}
+
+/** Smithery 技能浏览/检索：读本地二部收敛目录，总数报官方口径。 */
+export async function searchSmitherySkills({ query = '', page = 1, pageSize = 24, category = '', cache } = {}) {
+  const rows = cache
+    ? (await getChunked(cache, SMITHERY_SKILLS_CATALOG_KEY, SMITHERY_SKILLS_TTL).catch(() => undefined)) || []
+    : [];
+  const all = Array.isArray(rows) ? rows : [];
+  const needle = String(query || '').trim().toLowerCase();
+  const cat = String(category || '').trim().toLowerCase();
+  const hit = all.filter((r) => {
+    if (cat && !(r.categories || []).some((c) => String(c).toLowerCase() === cat)) return false;
+    if (!needle) return true;
+    return (String(r.key) + ' ' + String(r.name) + ' ' + String(r.description) + ' ' + String(r.owner)).toLowerCase().includes(needle);
+  });
+  const size = Math.max(1, Number(pageSize) || 24);
+  const p = Math.max(1, Number(page) || 1);
+  const start = (p - 1) * size;
+  const progress = cache
+    ? await readCacheEntryDisk(cache, SMITHERY_SKILLS_PROGRESS_KEY, SMITHERY_SKILLS_TTL).catch(() => undefined)
+    : undefined;
+  const official = Number(progress && progress.total) || 0;
+  const pure = !needle && !cat;
+  const total = pure ? Math.max(hit.length, official) : hit.length;
+  return {
+    source: 'smithery',
+    items: hit.slice(start, start + size),
+    total,
+    retrievedTotal: all.length,
+    totalPages: Math.max(1, Math.ceil(Math.max(1, hit.length) / size)),
+    hasMore: start + size < hit.length,
+    serverFacet: false,
+    hint: pure && official > all.length
+      ? 'Smithery 技能目录官方共 ' + official.toLocaleString() + ' 条，本机已枚举取回 ' + all.length.toLocaleString() + ' 条（namespace×category 二部收敛枚举中，翻页会继续往后取）'
+      : 'Smithery 本地目录 ' + hit.length.toLocaleString() + ' 条命中',
   };
 }
