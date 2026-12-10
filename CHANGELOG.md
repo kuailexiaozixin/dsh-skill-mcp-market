@@ -1,4 +1,13 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.319 — 官方总数改只读词表缓存（浏览路径绝不为总数等网络）（2026-12-10）
+
+0.5.318 的 lobehubSkillsOfficialTotal / CategoryTotal 走 lobeHubSkillCategoryVocabulary，
+冷缓存时会现抓上游词表：首屏多等一次网络，且真机 CI test-warmup 因此变红。
+改为 readLobeHubSkillCategoryVocabulary（只读缓存、7 天 TTL，词表由 settings.get 通路负责抓）；
+缓存没命中就回 0，本地已取回数照旧服务，绝不谎报。
+
+实测：browse total=334,513、category=41,913（官方口径保持）；warmup 12/0、total-cap 39/0、credentials-self-heal 20/0、dead-exports 69/0。
+
 ## 0.5.318 — LobeHub 技能浏览/分类总数改用官方口径（面板 96,473 → 334,513 与官网一致）（2026-12-10）
 
 **对账发现的缺口**：官网 lobehub.com/zh/skills 宣称「全部 334.6k」，权威口径是

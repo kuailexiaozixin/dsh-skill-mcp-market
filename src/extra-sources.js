@@ -1002,7 +1002,7 @@ export function parseLobeHubSkillCategories(payload) {
 /** 0.5.318：官方口径总数 = 分类条数和（站点「全部 334.6k」即此）。失败回 0。 */
 async function lobehubSkillsOfficialTotal(cache) {
   try {
-    const v = await lobeHubSkillCategoryVocabulary({ cache });
+    const v = await readLobeHubSkillCategoryVocabulary({ cache });
     if (!v || !Array.isArray(v.categories)) return 0;
     return v.categories.reduce((a, c) => a + (Number(c.count) || 0), 0);
   } catch { return 0; }
@@ -1011,7 +1011,7 @@ async function lobehubSkillsOfficialTotal(cache) {
 /** 官方该分类条数（词表里按 slug 查；大小写不敏感）。 */
 async function lobehubSkillsCategoryTotal(cache, slug) {
   try {
-    const v = await lobeHubSkillCategoryVocabulary({ cache });
+    const v = await readLobeHubSkillCategoryVocabulary({ cache });
     if (!v || !Array.isArray(v.categories)) return 0;
     const hit = v.categories.find((c) => String(c.slug || '').toLowerCase() === String(slug || '').toLowerCase());
     return hit ? (Number(hit.count) || 0) : 0;
