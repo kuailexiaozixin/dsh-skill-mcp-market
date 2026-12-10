@@ -1,3 +1,30 @@
+## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+
+**同型缺陷第五处**：0.5.335–0.5.339 统一了「取数失败不推进度」，但 LobeHub 侧走的是
+`npx @lobehub/market-cli`（`runCli` 退出码 0 + stdout 是合法 JSON）。上游对 HTTP 429 限流
+返回 `{"success":false,"error":{"code":"DAILY_QUOTA_EXCEEDED",...}}` 信封时 CLI **照样退出 0**、
+stdout 是合法 JSON ⇒ `parseJsonOutput` 解析成功、`items=[]` ⇒ 泵把限流当成「上游没有数据」
+照常 `i++` 落进度——与 skillsmp 0.5.338 的 truthy 错误体陷阱完全同型，只是载体从 REST 换成了 CLI。
+
+**修复**（`src/lobehub-market.js` `parseJsonOutput`）：
+- 解析后检查 `parsed.success === false`：命中即抛
+  `LobeHub 市场上游限流/错误：<code><配额话术>`（带 `upstream:true` 标志，
+  话术转述上游 `resetAt`/`retryAfter`，不静默吞掉重置时刻——与 skillsmp `searchSkillsMpV1` 2697 行口径一致）；
+- 调用方（`fetchLobehubMcpPage` 的 try/catch、`pumpLobehubMcpPrefixes` 的 `failed` 标志、
+  `pumpLobehubSkillPrefixes` 的 `runOne` ok 标志）catch 到该错误即 `ok=false` 停手，
+  未处理前缀与进度留给下轮——0.5.336/0.5.335 已有的失败路径直接生效，无需改动。
+
+**测试**：
+- `test-lobehub-total-cap` 新增 C13（3 条判据）：静态锁 `parsed.success === false` 抛错 +
+  配额话术在场；行为锁 `run` 回限流信封 ⇒ `searchLobeHubMarket` 抛错（不再 items=[] 假完成）；
+  61→**64** 条。
+- 回归全绿：lobehub-total-cap 64/0、lobehub-category-vocab 126/0、lobehub-cli-retry 22/0、
+  skillsmp-pump 53/0、skillsmp-html-browse 36/0、catalog-pump 41/0、dead-exports 69/0。
+
+**「取全」同型缺陷现已五处统一**：lobehub 技能侧（0.5.335）/ MCP 侧（0.5.336）/
+skillsmp 取数失败（0.5.337）/ skillsmp 429 信封（0.5.338）/ 轮转冗余取数（0.5.339）/
+lobehub CLI 限流信封（0.5.340），全部「拿不到可用数据体就停手，进度/轮转不重复烧配额」。
+
 ## 0.5.339 — 2→3 字母轮转不再重复烧上游配额（同型「取全」缺陷第四处）（2026-12-10）
 
 **真机缺陷（全新安装跑满 2 字母全库后复测发现）**：`pumpSkillsMpPrefixes` 的

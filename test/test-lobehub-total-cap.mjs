@@ -17,7 +17,9 @@
 //   C6 totalCount=0 时照旧 undefined（0 不是规模证据，与旧契约一致）
 //   C7 src/lobehub-market.js 源码形状锁：有 UPSTREAM_TOTAL_CAP=500 与 cappedByUpstream 判定
 //   C8 src/extra-sources.js 源码形状锁：同样的钳位判定存在于 searchLobeHubSkills
-//   C9 套件已登记进 CI 门
+//   C13 0.5.340 上游限流信封（success:false）抛错，不当成 items=[] 假完成（同型 skillsmp 0.5.338）
+//   C11 新套件已登记进 CI 门
+//   C12 判据数 >= 14
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -246,6 +248,27 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /hasMore: start \+ size < scoped\.length/.test(es), 'hasMore not clamped');
   check('D10c total 仍报官方口径（对账要求不因收敛分页而改掉）',
     /total: shownTotal,/.test(es) && /const shownTotal = Math\.max\(scoped\.length, catOfficial \|\| 0, officialAll \|\| 0\)/.test(es), 'total not official');
+}
+console.log('');
+console.log('C13 0.5.340 上游限流信封不再被当成成功（同型 skillsmp 0.5.338）');
+{
+  // 静态锁：parseJsonOutput 对 success:false 照实抛错
+  const mjs = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
+  check('C13a parseJsonOutput 识别 success===false 信封并抛错',
+    /parsed\.success === false/.test(mjs) && /upstream = true/.test(mjs), 'envelope not detected');
+  check('C13b 配额耗尽话术带 resetAt/retryAfter（不静默吞掉重置时刻）',
+    /DAILY_QUOTA_EXCEEDED/.test(mjs) && /resetAt/.test(mjs), 'quota copy missing');
+  // 行为锁：run: 回限流信封 ⇒ searchLobeHubMarket 抛错（不再 items=[] 假完成）
+  let threw = null;
+  try {
+    await searchLobeHubMarket({
+      query: 'test', pageSize: 5, page: 1,
+      run: async () => JSON.stringify({ success: false, error: { code: 'DAILY_QUOTA_EXCEEDED', resetAt: '2026-12-11T00:00:00Z', retryAfter: 3600 } }),
+    });
+  } catch (e) { threw = e; }
+  check('C13c 限流信封抛错（items 不再是空数组假完成）',
+    threw && /LobeHub 市场上游限流/.test(String(threw.message)) && threw.upstream === true,
+    threw ? String(threw.message).slice(0, 120) : 'no throw');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);

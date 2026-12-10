@@ -110,7 +110,24 @@ async function registerLobeHubClient(name = "DSH Market") {
 function parseJsonOutput(text) {
   const start = String(text).indexOf("{");
   if (start < 0) throw new Error(`LobeHub 市场返回了非 JSON 内容：${String(text).slice(0, 120)}`);
-  return JSON.parse(String(text).slice(start));
+  const parsed = JSON.parse(String(text).slice(start));
+  // 0.5.340：CLI 对上游 429/配额耗尽回 {"success":false,"error":{...}} 信封时退出码仍为 0、
+  // stdout 是合法 JSON ⇒ 旧 parseJsonOutput 解析成功、items=[] ⇒ 泵把限流当成「上游没有数据」
+  // 照常 i++ 落进度（与 skillsmp 0.5.338 同型：truthy 错误体被当成成功）。现在照实抛错，
+  // 调用方 catch 后 ok=false 停手，未处理前缀与进度留给下轮。
+  if (parsed && parsed.success === false) {
+    const err = parsed.error || {};
+    const code = String(err.code || "UNKNOWN");
+    const resetAt = String(err.resetAt || "");
+    const retryAfter = err.retryAfter ? `；${err.retryAfter}s 后可重试` : "";
+    const quota = code === "DAILY_QUOTA_EXCEEDED"
+      ? `（匿名每日配额已用完，${resetAt ? resetAt + "（00:00 UTC）重置" : "00:00 UTC 重置"}${retryAfter}）`
+      : retryAfter;
+    const wrapped = new Error(`LobeHub 市场上游限流/错误：${code}${quota}`);
+    wrapped.upstream = true;
+    throw wrapped;
+  }
+  return parsed;
 }
 
 function mapItem(raw) {
