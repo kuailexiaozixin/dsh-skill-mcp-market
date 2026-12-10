@@ -214,6 +214,7 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
     const MAX_PAGES = 5;
     let idx = 0;
     let sinceSave = 0;
+    const flushed = new Set([...byId.keys()]);
     const worker = async () => {
       while (idx < slugs.length) {
         const catSlug = slugs[idx++];
@@ -226,13 +227,24 @@ export async function pumpLobehubMcpCatalog(cache, run = runCli) {
         sinceSave += 1;
         if (sinceSave >= 16) {
           sinceSave = 0;
-          await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, [...byId.values()], LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
+          await flushDelta();
         }
       }
     };
+    // 0.5.333：改只追加增量。旧实现每 16 个类别 putChunked(全表) 重写一次，
+    // 任一次读丢中间行就把 37,026 行的目录写小（与 lobehub 技能侧 0.5.306 同型事故）。
+    const flushDelta = async () => {
+      const delta = [];
+      for (const r of byId.values()) {
+        if (!r || !r.identifier || flushed.has(r.identifier)) continue;
+        flushed.add(r.identifier);
+        delta.push(r);
+      }
+      if (delta.length) await appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
+    };
     await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, worker));
     const all = [...byId.values()];
-    if (all.length) await putChunked(cache, LOBEHUB_MCP_CATALOG_KEY, all, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
+    await flushDelta();
     return all;
   })();
   try {
