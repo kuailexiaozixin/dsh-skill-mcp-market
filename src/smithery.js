@@ -286,6 +286,10 @@ export async function searchSmitherySkills({ query = '', page = 1, pageSize = 24
     totalPages: Math.max(1, Math.ceil(Math.max(1, hit.length) / size)),
     hasMore: start + size < hit.length,
     serverFacet: false,
+    // 0.5.331：这是「官方 total vs 本机已取回目录」的渐进目录。total 报官方口径（对账），
+    // 但可浏览深度只能到本地目录——必须声明 progressive，聚合层才不得用官方 total 反推出
+    // 两万空页（实测 total=25,590 反推 1,067 页，实际只取回 200 页）。
+    catalogProgressive: official > hit.length,
     hint: pure && official > all.length
       ? 'Smithery 技能目录官方共 ' + official.toLocaleString() + ' 条，本机已枚举取回 ' + all.length.toLocaleString() + ' 条（namespace×category 二部收敛枚举中，翻页会继续往后取）'
       : 'Smithery 本地目录 ' + hit.length.toLocaleString() + ' 条命中',

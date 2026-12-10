@@ -1957,6 +1957,8 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
       const catOfficial = catLower ? await lobehubSkillsCategoryTotal(cache, catLower) : 0;
       const officialAll = !catLower && !needle ? await lobehubSkillsOfficialTotal(cache) : 0;
       const shownTotal = Math.max(scoped.length, catOfficial || 0, officialAll || 0);
+      // 0.5.331：可服务深度按本地 scoped.length；官方数只进 total 与 hint，不进 totalPages。
+      const servablePages = Math.max(1, Math.ceil(Math.max(1, scoped.length) / size));
       return {
         source: "lobehub",
         items: scoped.slice(start, start + size).map(mapLobehubSkillCard),
@@ -1964,7 +1966,8 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
         // 0.5.330：total 报官方口径（与官网对账），但分页只能按本机真能给出的
         // 条数收敛——否则面板显示 13,939 页，用户翻过已取回的那部分就撞
         // 「0 条 + hasMore:true」的死页（真机：第 5,171 页起）。
-        totalPages: Math.max(1, Math.ceil(scoped.length / size)),
+        totalPages: servablePages,
+        catalogProgressive: shownTotal > scoped.length, // 0.5.331：官方目录未取尽时声明 progressive
         hasMore: start + size < scoped.length,
         serverFacet: catLower !== "",
         hint: shownTotal > scoped.length
@@ -4382,6 +4385,10 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   // 「目录已到齐」永远不亮，零差额也播「差额是上游之后新上架的部分」＝反向谎报。
   const msRowsFull = Number(total) > 0 && msScanLen >= Number(total);
   const usableRows = rows.filter((raw) => raw && raw.Name);
+  // 0.5.331：可服务页深必须按**实际有条目的行**算，不是扫描规模 msScanLen。
+  // 上游 total=89,467 会反推出 3,728 页，但本机取回的行不足 3,728 页那么多，
+  // 尾页就是空的——把 total 也收敛到 usableRows，让 total/totalPages 口径一致。
+  const msServedRows = usableRows.length;
   // 分类过滤在已取回的行集内做；换分类不重拉行集（fullKey 仍只按 query，整份行集只拉一次）。
   let categoryRows = usableRows;
   let catFiltered = false;
@@ -4502,9 +4509,19 @@ export async function searchModelScope({ query = "", page = 1, pageSize = 24, ca
   // total 口径：分类态用可达集合内过滤后的真实条数；普通态上游 TotalCount 缺失/0 且本页
   // 无行时绝不反推页码（旧写法 p*size+1 让空深页凭空造出 2400、14400）——只在确实有行时
   // 兜底反推，与 sources.js:833 的守卫同一口径。
-  const resultTotal = catFiltered ? catTotal : (total || (items.length > 0 ? p * size + (rows.length >= size ? 1 : 0) : 0));
+  // 0.5.331：total 继续报官方口径（对账要求：与官网 TotalCount 一致）。
+  const officialTotal = Number(total) || 0;
+  const resultTotal = catFiltered ? catTotal : (officialTotal || (items.length > 0 ? p * size + (rows.length >= size ? 1 : 0) : 0));
+  // 可服务深度按本机取回行：total 是官方口径，totalPages 是可浏览深度，两个数分开报。
+  const resultTotalPages = catFiltered ? Math.max(1, Math.ceil(catTotal / size)) : Math.max(1, Math.ceil(Math.max(1, usableRows.length) / size));
   const resultHasMore = catFiltered ? p * size < catTotal : (resultTotal ? p * size < resultTotal : rows.length >= size && items.length > 0);
-  const result = { source: "modelscope", items, categoryInfo, facetUsed: catActive, total: resultTotal, hasMore: resultHasMore, ...(msHint ? { hint: msHint } : {}), ...(msFailPages ? { msFetchFailures: msFetchFailures.length, msFetchFailedPages: msFailPages } : {}) };
+  const result = { source: "modelscope", items, categoryInfo, facetUsed: catActive, total: resultTotal, hasMore: resultHasMore,
+    // 0.5.331：官方 TotalCount 只用于对账，本机目录没取尽时不得反推两万空页。
+    catalogProgressive: officialTotal > usableRows.length, // 官方目录未取尽时声明 progressive
+    // 0.5.331：可服务页深 = 本机已取回行（msScanLen）。官方 total 只用于对账，
+    // 聚合层不得按它反推两万空页；取尽后 msScanLen == total，页数自然对齐。
+    totalPages: resultTotalPages,
+    ...(msHint ? { hint: msHint } : {}), ...(msFailPages ? { msFetchFailures: msFetchFailures.length, msFetchFailedPages: msFailPages } : {}) };
   // facetUsed 必须待在被缓存的那份 result 里（:1584 put 的就是这个对象，:1375 命中路径
   // 原样回吐）：缓存键 :1373 已含分类 token，A 类的声明不会串到 B 类。
   // 行集不完整（取数失败或预算截断）时绝不把这一轮结果写进 5 分钟结果缓存：那会把「取数失败」

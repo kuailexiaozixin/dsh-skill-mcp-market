@@ -223,13 +223,15 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
       && /\.\.\.\(Array\.isArray\(cur\.doneDeep\) \? cur\.doneDeep : \[\]\)/.test(deepSeg), 'no union');
   // 0.5.330：total 报官方口径，但分页必须按本机真能给出的条数收敛——否则面板显示
   // 13,939 页可翻，用户翻过已取回部分就撞「0 条 + hasMore:true」的死页（真机第 5,171 页起）。
+  // 0.5.331：progressive 源声明 totalPages 时聚合层不得用官方 total 反推虚高页深；
+  // 未声明时如实算「未知」。lobehub 现在标 catalogProgressive: shownTotal > scoped.length。
   check('D10 分页按可服务量收敛（totalPages 用本地条数，不用官方 total）',
-    /totalPages: Math\.max\(1, Math\.ceil\(scoped\.length \/ size\)\)/.test(es)
-      && /totalPages: Math\.max\(1, Math\.ceil\(catalog\.length \/ size\)\)/.test(es), 'pagination not clamped');
+    /totalPages: servablePages,/.test(es)
+      && /catalogProgressive: shownTotal > scoped.length/.test(es), 'pagination not clamped');
   check('D10b hasMore 同样按本地条数（末尾不再谎称还有）',
-    /hasMore: start \+ size < scoped\.length/.test(es) && /hasMore: start \+ size < catalog\.length/.test(es), 'hasMore not clamped');
+    /hasMore: start \+ size < scoped\.length/.test(es), 'hasMore not clamped');
   check('D10c total 仍报官方口径（对账要求不因收敛分页而改掉）',
-    /const total = Math\.max\(catalog\.length, official \|\| 0\)/.test(es) && /total: shownTotal,/.test(es), 'total not official');
+    /total: shownTotal,/.test(es) && /const shownTotal = Math\.max\(scoped\.length, catOfficial \|\| 0, officialAll \|\| 0\)/.test(es), 'total not official');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);

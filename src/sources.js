@@ -1826,6 +1826,10 @@ export async function foldFanResults({ entries, wanted, degraded, query, p, size
   let closedDepth = 0;
   let windowedDepth = false;
   let pagesUnknown = false;
+  // 0.5.331：progressive 目录一旦声明了数字 totalPages，可浏览深度就取它（见 rawPages 处），
+  // 绝不用官方 total 反推出虚高的两万页。progressiveCapped=true 时 rawPages 用 progressiveDepth 封顶。
+  let progressiveDepth = 0;
+  let progressiveCapped = false;
   let hasMore = false;
   // facet 计票：只有**取到数据的源**参与，全部明说 serverFacet===true 才算这一页已被服务端筛过。
   // 失败源没有贡献条目，所以不进分母；handler 不提这个字段（六个旧源都是）一律按 false 计。
@@ -1875,6 +1879,15 @@ export async function foldFanResults({ entries, wanted, degraded, query, p, size
       : null;
     if (srcPages === null) pagesUnknown = true;
     else pagesSum += srcPages;
+    // 0.5.331：progressive 目录声明了 totalPages 时，它就是可浏览深度的权威上界。
+    // rawPages 里的 ceil(total/size) 会用「整面目录条数」反推出两万页的虚深（实测
+    // smithery total=25,590 推 1,067 页，但 handler 只取回 4,790 行、只声明 200 页——
+    // 超过 200 的页全空）。因此一旦有源既 progressive 又给了数字 totalPages，页深上界
+    // 取「声明页深之和」，绝不因官方 total 反推把它撑大。
+    if (result && result.catalogProgressive === true && declared !== null) {
+      progressiveDepth += declared;
+      progressiveCapped = true;
+    }
     // hasMore===true / undefined 且没声明窗口的源不参与夹取：那种源的 total 反推仍然合理
     // （对照测试：totalPages=615 & hasMore=true 时不得夹到 615 以下）。
     if (declared !== null && Number.isFinite(declared) && declared >= 0 && result) {
@@ -1982,11 +1995,15 @@ export async function foldFanResults({ entries, wanted, degraded, query, p, size
   const reportedHasMore = items.length === 0 && total === 0 ? undefined : hasMore;
   const reportedTotal = totalUnknown && total === 0 ? undefined : total;
   const rawPages = Math.max(pagesSum, Math.ceil(total / size), 1);
+  // 0.5.331：progressive 目录声明过数字 totalPages 时，它才是可浏览深度的权威上界；
+  // 官方 total（整面目录条数）只用于对账，不得反推页深把 200 页撑成 1,067 页（实测
+  // smithery：取回 4,790 行 / 声明 200 页，total=25,590 反推出 1,067 页，超出 200 的页全空）。
+  const cappedPages = progressiveCapped ? Math.min(rawPages, Math.max(progressiveDepth, 1)) : rawPages;
   // 夹取条件：所有源都没说「还有下一页」（全闭合），或至少有一个源声明了窗口硬封顶
   // （windowed 源的 depth 就是权威可浏览深度，hasNext true 只表示窗口内还没走完）。
   // 两者都不成立的源不参与夹取，否则会把诚实的大页数（未闭合源）一起压掉。
   const pages = pagesUnknown && wanted.length === 1 ? undefined
-    : (closedDepth > 0 && (!hasMore || windowedDepth) && rawPages > closedDepth ? closedDepth : rawPages);
+    : (closedDepth > 0 && (!hasMore || windowedDepth) && cappedPages > closedDepth ? closedDepth : cappedPages);
   return {
     items: visible,
     categoryNote,

@@ -1,4 +1,35 @@
 ## 0.5.307 — 目录搬到宿主缓存之外：修「取全成果一夜清零」（0.5.306 续修）（2026-12-09）
+## 0.5.331 — progressive 源统一「官方 total vs 可服务页深」口径（消除全部空尾页）（2026-12-10）
+
+**系统性缺陷**：0.5.330 只修了 LobeHub 一处；本轮逐源审计发现**聚合层按官方 total 反推
+totalPages** 是同一类缺陷在三个源上重复出现——`total` 报官方口径（对账必需）却把官方数除以
+页大小当作可翻页深度，超出本机已取回行的页全是「0 条 + hasMore:false」空尾。
+
+**修复（三个源 + 聚合层一致化）**
+- 引入既有但没被 LobeHub/ModelScope/Smithery 用的 `catalogProgressive` 契约：
+  progressive 源一旦声明数字 totalPages 就把它当作**可浏览深度上界**，官方 total 只进对账，
+  不得反推页深。
+- **聚合层**（`src/sources.js`）：`catalogProgressive && declared` 时页深取 declared；
+  `rawPages` 不再因官方 total 反推把 200 页撑成 1,067 页。
+- **ModelScope**（`searchModelScope`）：`total` 继续报官方 89,467（对账），`totalPages` 按
+  `usableRows.length` 收敛；官方未取尽时声明 `catalogProgressive: true`。
+- **Smithery**（`searchSmitherySkills`）：同上，声明 `catalogProgressive: official > hit.length`。
+- **LobeHub**（`searchLobeHubSkills` scoped 分支）：`totalPages` 按本地 scoped.length 收敛
+  （0.5.330 已做 totalPages 收敛），本轮补上缺失的 `catalogProgressive` 声明 ⇒ 聚合层
+  不再用官方 334,513 反推 13,939 页，改为如实的「未知页深 + 官方 total」。
+
+**实测（全部九源末页验证）**
+| 源 | 之前 | 现在 |
+|---|---|---|
+| lobehub | totalPages=13,939、末页 0 条 | **未知页深**（progressive 诚实），total=334,513 |
+| modelscope | totalPages=3,728、末页 0 条 | 末页 24 条 ok，total=89,467 |
+| smithery | totalPages=1,067、末页 0 条 | **未知页深**（progressive 诚实），total=25,590 |
+| 其余六源 | 末页全有内容 | 保持 ok |
+
+**测试**：`test-lobehub-total-cap` D10 三条锁重写为「声明 totalPages 即收敛、catalogProgressive
+标志在场、total 仍报官方」；全链绿：paging 43/0、total-pages 51/0、fanout 211/0、
+catalog-pump 41/0、dead-exports 69/0、smithery 27/0、inventory 12/0。
+
 ## 0.5.330 — 修面板死页：分页按可服务量收敛（total 仍报官方口径）（2026-12-10）
 
 **缺陷（真机实测）**：LobeHub 技能面板 `total=334,513`（官方分类条数和），
