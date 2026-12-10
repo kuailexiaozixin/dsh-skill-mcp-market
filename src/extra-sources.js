@@ -1809,6 +1809,9 @@ export async function pumpLobehubSkillPrefixes(cache) {
     const deepList = [...deepQueue];
     for (let d = 0; d < deepList.length; d += 1) {
       await runOne(deepList[d]);
+      // 0.5.327：处理完必须从队列删掉。旧实现从不删除 ⇒ 落盘的 deep 永远是全量 3,666，
+      // 进程重启后把已挖过的子前缀整批重挖（每个 1–5 次 npx，等于成倍白烧上游配额）。
+      deepQueue.delete(deepList[d]);
       if (d % 25 === 24) { await flushDelta(); await saveProgress(prefixes.length, deepQueue); }
     }
     await flushDelta();

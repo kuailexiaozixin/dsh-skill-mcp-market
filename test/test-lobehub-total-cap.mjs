@@ -197,6 +197,10 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
       && !/&& !Array\.isArray\(progress\.deep\)\) \{/.test(deepSeg), 'bad rescan gate');
   check('D9h 2 字母轮跑完立刻标 scanned（细分轮被打断也不整轮重扫）',
     /saveProgress\(prefixes\.length, deepQueue, true\)/.test(deepSeg), 'not marked after pass');
+  // 0.5.327：细分轮必须把处理完的子前缀从队列删掉，否则落盘的 deep 永远是全量，
+  // 进程重启后整批重挖、成倍白烧上游配额。
+  check('D9i 细分轮处理完即从 deepQueue 删除（队列真在排空）',
+    /deepQueue\.delete\(deepList\[d\]\)/.test(deepSeg), 'queue never drains');
 }
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);
