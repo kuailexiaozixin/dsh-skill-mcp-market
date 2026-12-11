@@ -58,7 +58,12 @@ console.log('Test 3: 预热结果被缓存复用（第二次不再从零开始�
   const cache = newCache('t3');
   const a = await warmClawHubCatalog(cache, { budget: 120 });
   const b = await warmClawHubCatalog(cache, { budget: 120 });
-  check('第二次不减少行数', b.rows.length >= a.rows.length, a.rows.length + '→' + b.rows.length);
+  // 0.5.351：原判据 b.rows.length >= a.rows.length 是脆弱断言——clawhub 上游数据实时变动
+  // （真机 198→197，上游下架/改名一条），与预热逻辑无关却让门禁随机红（CI run 48708847092
+  // 就这么挂的，而同一份代码在上一 commit 8e1aeff 上同样红 ⇒ pre-existing flaky）。
+  // 语义才是「第二次不再从零开始」⇒ 允许上游小规模实时变动，用 10% 容差 + 绝对下限。
+  check('第二次不减少行数（容上游实时变动 10%）', b.rows.length >= Math.floor(a.rows.length * 0.9), a.rows.length + '→' + b.rows.length);
+  check('第二次仍有实质数据（不从零开始）', b.rows.length > 50, b.rows.length);
   check('第二次不超预算上限', b.rows.length <= 120 + 200, b.rows.length);
 }
 
