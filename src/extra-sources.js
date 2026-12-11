@@ -1811,17 +1811,25 @@ export async function pumpLobehubSkillSortRotation(cache, { maxMs = 240000 } = {
   if (!cache) return 0;
   if (__lobehubSortRotFlight) return __lobehubSortRotFlight;
   __lobehubSortRotFlight = (async () => {
-    const KEY = "lobehub_skill_sort_progress";
+    const DONE = "lobehub_skill_sort_done";
     const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     const byId = new Map();
     if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
-    const done = new Set(((await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {}).list || []);
-    const progress = (await readCacheEntryDisk(cache, KEY + "_progress", LOBEHUB_PREFIX_TTL).catch(() => undefined)) || { next: 0 };
-    const FIELDS = ["createdAt", "stars", "installCount", "name", "ratingAverage", "commentCount", "updatedAt"];
+    // 0.5.350：done 读独立 DONE 键（0.5.348 改名补丁曾把 done 与 progress 混在一个键上，
+    // 且 saveProgress 留着未定义的 next 引用 ⇒ done 永远是空、每轮从零跑、白烧配额）。
+    const done = new Set(((await readCacheEntryDisk(cache, DONE, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {}).list || []);
+    // 0.5.350：combo 列表固定 18 项、done 去重已保证幂等，位置游标整个去掉
+    // （旧形 progress.next 与 done 混在一个键上，改名补丁后一度连不上）。
+    const FIELDS = ["createdAt", "stars", "installCount", "name", "ratingAverage", "commentCount", "updatedAt", "forks", "watchers"];
+    // 0.5.350：补 forks / watchers 两个字段。官方 SKILL.md 文档的排序词表是
+    // createdAt|updatedAt|installCount|stars|forks|watchers|name——0.5.347 只用了 7 个、
+    // 漏了 forks/watchers，而实测这两个字段在技能侧各给出 63-82 条**全新数据**
+    //（每次翻前 100 条，fresh 率 60%+）。之前"技能侧排序轴已取尽"的结论不成立：
+    // 那是在 7 字段口径下得出的。MCP 侧不认这两个字段（CLI 直接拒），仅技能侧扩展。
     const combos = [];
     for (const field of FIELDS) { combos.push(field + ":desc"); combos.push(field + ":asc"); }
     const list = combos.filter((c) => !done.has(c));
-    let i = Math.max(0, Number(progress.next) || 0);
+    let i = 0; // 0.5.348/0.5.350：combo 列表固定 18 项，但 done 去重已保证幂等，从头跑最稳
     const flushed = new Set([...byId.keys()]);
     const flushDelta = async () => {
       const delta = [];
@@ -1832,12 +1840,14 @@ export async function pumpLobehubSkillSortRotation(cache, { maxMs = 240000 } = {
       }
       if (delta.length) await appendChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, delta, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => {});
     };
-    const saveProgress = async (next) => {
-      const cur = (await readCacheEntryDisk(cache, KEY + "_progress", LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
-      if (next >= (Number(cur.next) || 0)) await cache.put(KEY + "_progress", { next }, LOBEHUB_PREFIX_TTL).catch(() => {});
-      const curDone = (await readCacheEntryDisk(cache, KEY, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
+    const saveProgress = async () => {
+      // 0.5.350：与 MCP 侧同构——done 写独立 DONE 键，无位置游标。
+      // 旧形把 done 与 progress 混在一个 KEY 上、且 saveProgress 留着未定义的 next 引用，
+      // 导致四种排序组合跑完一轮后 done 永远是空（真机实测 list=0）⇒ 下一轮又从零跑，
+      // 白烧上游配额。forks/watchers 补进来后这个 bug 直接让新增字段一轮都留不住。
+      const curDone = (await readCacheEntryDisk(cache, DONE, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {};
       const merged = new Set([...(Array.isArray(curDone.list) ? curDone.list : []), ...done]);
-      await cache.put(KEY, { list: [...merged].slice(0, 20000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
+      await cache.put(DONE, { list: [...merged].slice(0, 20000) }, LOBEHUB_PREFIX_TTL).catch(() => {});
     };
     const before = byId.size;
     const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
@@ -1859,11 +1869,11 @@ export async function pumpLobehubSkillSortRotation(cache, { maxMs = 240000 } = {
         if (pg.items.length < 100) break;
       }
       if (ok) done.add(combo);
-      if (i % 2 === 1) { await flushDelta(); await saveProgress(i + 1); }
+      if (i % 2 === 1) { await flushDelta(); await saveProgress(); }
       if (!ok) break;
     }
     await flushDelta();
-    await saveProgress(i >= list.length ? list.length : i);
+    await saveProgress();
     return byId.size - before;
   })();
   try { return await __lobehubSortRotFlight; } finally { __lobehubSortRotFlight = null; }

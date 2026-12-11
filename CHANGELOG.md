@@ -1,4 +1,43 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.350 — 技能排序轴补 forks/watchers 两字段 + 修 done 键错乱（0.5.348 改名补丁后遗症）（2026-12-11）
+
+**官网一手核实（按「数量要访问市场网站实时获取」的要求）**：
+浏览器实开 https://lobehub.com/zh/skills —— 页面宣称「浏览 334,971 个…Skills」
+（与你截图一致）。纯 HTTP 抓取被 Cloudflare 402 拦截、/skills/skill.md 与 /skills/llms.txt
+均 404（那条只是页面 meta 文案，不是真实文件）、market.lobehub.com/api/v1/skills 401 需凭据
+—— 官网页面口径 334,971，CLI 浏览态自报 362,087，分类条数和 334,496，三者是同一市场的
+不同官方口径；面板报分类和，与官网页面宣称差 475。
+
+**关键漏检（推翻 0.5.347 的结论）**：官方 skills search 的排序词表是
+createdAt|updatedAt|installCount|stars|forks|watchers|name —— forks 与 watchers 两个字段
+0.5.347 起就漏了。实测这两个字段在技能侧各给出 63-82 条全新数据（翻前 100 条，fresh 率 60%+）。
+因此「技能侧排序轴已取尽」的结论不成立：那是在 7 字段口径下得出的。
+
+**修复一（扩字段）**：技能侧排序轮换轴 7 到 9 字段（加 forks / watchers，18 组 combo）。
+MCP 侧不认这两个字段（CLI 直接拒收，实测确认），仅技能侧扩展。
+
+**修复二（done 键错乱，0.5.348 改名补丁的后遗症）**：0.5.348 为清占位符把
+const KEY = "lobehub_skill_prefix4_progress" 改名 lobehub_skill_sort_progress，导致：
+(1) done 与 progress 读写同一个键；(2) saveProgress(next) 里残留未定义的 next 引用，
+位置游标从不写、done 列表永远是空 —— 下一轮从零跑、白烧上游配额。
+实测 lobehub_skill_sort_done.list = 0。
+
+**修复**：done 独立键 lobehub_skill_sort_done、saveProgress() 无参只写 done、
+位置游标整个去掉（combo 列表固定 18 项、done 去重已保证幂等，从头跑最稳）。
+
+**无法取全的成因（已逐一实测排除，如实记录）**：
+- CLI 每查询 totalCount 钳位 500、page-size 上限 100（200 报 Bad Request）、深页 page 5+ ERR；
+- 带 --q 的排序轮换无效（并集仍是同一个 500）；无 --q 有效，但 18 组 × 500 也有天花板；
+- 官网页面 Cloudflare 402、sitemap/skill.md/llms.txt 全 404、HTTP API 401 需凭据；
+- 安装官方 lobehub-skills-search-engine 技能验证过：它的 SKILL.md 只是 CLI 用法文档，
+  没有任何全量枚举接口（这个方向已走到尽头）。
+
+因此当前是「所有已探明轴的并集」：技能 65,099 / 官网宣称 334,971（19.4%），
+MCP 33,918 / 140,395（24.2%）。
+
+**测试**：lobehub-total-cap 77/0、mcp-panel-p0 22/0、mcp-full-edit 47/0、catalog-pump 41/0、
+dead-exports 69/0、fanout 211/0、total-pages 51/0、paging 43/0、ux-honesty 59/0、category-vocab 126/0。
+
 ## 0.5.349 — 4 字母候选前缀只认 name/slug（identifier 前 4 位不是 CLI 匹配字段）（2026-12-11）
 
 **效率瓶颈（由 0.5.348 修完游标后暴露）**：两个 4 字母自适应前缀泵的候选生成是
