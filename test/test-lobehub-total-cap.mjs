@@ -262,8 +262,12 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
     /void pumpLobehubMcpPrefixes4\(cache, run\)/.test(mcpSrc), 'not armed');
   check('D11c 4 字母轮挂宿主启动链',
     /void pumpLobehubSkillPrefixes4\(cache\)/.test(es), 'not armed');
-  check('D9u 凭据缺失时先自愈再重试（不当成无命中）',
-    /no credentials found/i.test(deepSeg) && /registerLobeHubClient/.test(deepSeg), 'no credential self-heal');
+  // 0.5.351：自愈改为 CLI 直调 register（不再依赖 lobehub-market.js 的内部函数导出——
+  // registerLobeHubClient 在导出收紧后变成非导出，import 调用会静默失败、自愈形同虚设）。
+  check('D9u 凭据缺失时先 CLI 直调 register 自愈再重试（不当成无命中）',
+    /no credentials found/i.test(deepSeg)
+      && /market-cli", \["register"/.test(deepSeg)
+      && !/m\.registerLobeHubClient/.test(deepSeg), 'no credential self-heal');
   // 0.5.347：排序轮换轴（与名称前缀正交的第二轴）。CLI 实测：无 --q 的浏览态排序轮换
   // 有效——5 种排序各返回不同窗口；技能侧已被前缀轴吸收（added=0），MCP 侧仍 +988。
   check('D11d 技能侧排序轮换轴导出且挂启动链',

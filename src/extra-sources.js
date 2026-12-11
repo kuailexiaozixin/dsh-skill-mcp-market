@@ -1775,7 +1775,7 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
         try { pg = await lobehubSkillSearchPage(q, page, 100, cache); }
         catch (e) {
           if (/no credentials found/i.test(String((e && e.message) || e))) {
-            try { const m = await import("./lobehub-market.js"); await m.registerLobeHubClient(); } catch {}
+            try { await npxRun("@lobehub/market-cli", ["register", "--base-url", "https://market.lobehub.com", "--name", "DSH Market", "--source", "dsh"], { timeoutMs: 60000 }).catch(() => {}); } catch {}
             try { pg = await lobehubSkillSearchPage(q, page, 100, cache); } catch { ok = false; break; }
           } else { ok = false; break; }
         }
@@ -1860,7 +1860,7 @@ export async function pumpLobehubSkillSortRotation(cache, { maxMs = 240000 } = {
         try { pg = await lobehubSkillSearchPage("", page, 100, cache, { sort: field, order }); }
         catch (e) {
           if (/no credentials found/i.test(String((e && e.message) || e))) {
-            try { const m = await import("./lobehub-market.js"); await m.registerLobeHubClient(); } catch {}
+            try { await npxRun("@lobehub/market-cli", ["register", "--base-url", "https://market.lobehub.com", "--name", "DSH Market", "--source", "dsh"], { timeoutMs: 60000 }).catch(() => {}); } catch {}
             try { pg = await lobehubSkillSearchPage("", page, 100, cache, { sort: field, order }); } catch { ok = false; break; }
           } else { ok = false; break; }
         }
@@ -1923,7 +1923,22 @@ async function lobehubSkillSearchPage(q, page, size, cache, { sort = "", order =
     } catch (error) {
       lastError = error;
       const text = String((error && error.message) || error);
-      if (/too many arguments|unknown option|nonexistent flag|Bad Request|no credentials found/i.test(text)) break;
+      // 0.5.351：新用户首屏必修。旧形把 `no credentials found` 和参数错误一起 break 放弃，
+      // 而自动注册只挂在泵路径上 ⇒ 全新安装/凭据被清后，用户第一次打开面板就看到
+      // `degraded: [{source:"lobehub", error:"No credentials found..."}]`、LobeHub 源 0 条。
+      // 真机实测（全新 HOME 冷启动 skill_market_search）：lobehub 整源降级。
+      // 现在缺凭据先自愈注册再重试一次；仍失败才 break 交降级。
+      if (/no credentials found/i.test(text)) {
+        try {
+          await npxRun("@lobehub/market-cli", ["register", "--base-url", "https://market.lobehub.com", "--name", "DSH Market", "--source", "dsh"], { timeoutMs: 60000 }).catch(() => {});
+          const stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+          const parsed = JSON.parse(stdout);
+          const page = { items: Array.isArray(parsed.items) ? parsed.items : [], totalCount: Number(parsed.totalCount) || 0 };
+          if (cache) await cache.put(key, page).catch(() => {});
+          return page;
+        } catch { break; }
+      }
+      if (/too many arguments|unknown option|nonexistent flag|Bad Request/i.test(text)) break;
       if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
     }
   }
@@ -2009,7 +2024,7 @@ export async function pumpLobehubSkillPrefixes(cache) {
           pg = await lobehubSkillSearchPage(q, page, 100, cache);
         } catch (e) {
           if (/no credentials found/i.test(String((e && e.message) || e))) {
-            try { const m = await import("./lobehub-market.js"); await m.registerLobeHubClient(); } catch {}
+            try { await npxRun("@lobehub/market-cli", ["register", "--base-url", "https://market.lobehub.com", "--name", "DSH Market", "--source", "dsh"], { timeoutMs: 60000 }).catch(() => {}); } catch {}
             try { pg = await lobehubSkillSearchPage(q, page, 100, cache); } catch { ok = false; break; }
           } else {
             ok = false;
@@ -2079,7 +2094,22 @@ async function lobehubBrowseFetchPage(cat, sortArg, upPage, cache) {
     } catch (error) {
       lastError = error;
       const text = String((error && error.message) || error);
-      if (/too many arguments|unknown option|nonexistent flag|Bad Request|no credentials found/i.test(text)) break;
+      // 0.5.351：新用户首屏必修。旧形把 `no credentials found` 和参数错误一起 break 放弃，
+      // 而自动注册只挂在泵路径上 ⇒ 全新安装/凭据被清后，用户第一次打开面板就看到
+      // `degraded: [{source:"lobehub", error:"No credentials found..."}]`、LobeHub 源 0 条。
+      // 真机实测（全新 HOME 冷启动 skill_market_search）：lobehub 整源降级。
+      // 现在缺凭据先自愈注册再重试一次；仍失败才 break 交降级。
+      if (/no credentials found/i.test(text)) {
+        try {
+          await npxRun("@lobehub/market-cli", ["register", "--base-url", "https://market.lobehub.com", "--name", "DSH Market", "--source", "dsh"], { timeoutMs: 60000 }).catch(() => {});
+          const stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+          const parsed = JSON.parse(stdout);
+          const page = { items: Array.isArray(parsed.items) ? parsed.items : [], totalCount: Number(parsed.totalCount) || 0 };
+          if (cache) await cache.put(key, page).catch(() => {});
+          return page;
+        } catch { break; }
+      }
+      if (/too many arguments|unknown option|nonexistent flag|Bad Request/i.test(text)) break;
       if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
     }
   }
@@ -2260,9 +2290,17 @@ export async function searchLobeHubSkills({ query = "", page = 1, pageSize = 24,
       const text = String((error && error.message) || error);
       // 参数性失败（我们传错参数）重试无益：一次都不许多打。
       if (/too many arguments|unknown option|nonexistent flag|Bad Request/i.test(text)) break;
-      // 凭证缺失是注册问题，不是网络问题：重试无益，交给上层自愈逻辑重新注册。
-      // 旧实现这里会走 sleep 重试，白白烧掉 2×400ms 后才抛。
-      if (/no credentials found/i.test(text)) break;
+      // 0.5.351：凭证缺失先自愈注册再重试一次。旧形直接 break 交给「上层自愈逻辑」，
+      // 但上层（searchLobeHubSkillsBrowse → lobehubBrowseFetchPage）其实没有自愈，
+      // 结果新用户首屏看到 degraded + LobeHub 0 条（真机实测）。现在这里就地自愈。
+      if (/no credentials found/i.test(text)) {
+        try {
+          await npxRun("@lobehub/market-cli", ["register", "--base-url", "https://market.lobehub.com", "--name", "DSH Market", "--source", "dsh"], { timeoutMs: 60000 }).catch(() => {});
+          stdout = await npxRun("@lobehub/market-cli", args, { timeoutMs: 180000 });
+          lobehubError = null;
+          break;
+        } catch { break; }
+      }
       if (attempt < LOBEHUB_ATTEMPTS) await requestSleep(LOBEHUB_BACKOFF_MS * attempt);
     }
   }

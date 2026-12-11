@@ -1,4 +1,67 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.351 — 修新用户首屏 LobeHub 整源降级（自愈调用指向非导出函数，静默失败）（2026-12-11）
+
+**按你的要求做的全流程真实模拟**：插件完全卸载 → 清空 `~/.dsh/market`、`~/.lobehub-market`
+ → 从 npm 重装 → **隔离 HOME（覆盖 USERPROFILE/HOME/DSH_HOME/AGENTS_HOME）** 冷启动。
+
+**模拟抓到的必修缺陷（真机复现）**：
+```
+skill_market_search 首屏 degraded =
+  [{"source":"lobehub","error":"No credentials found. Run `lhm register` first..."}]
+每源条数 = {skills.sh:24, clawhub:24, skillsmp:24, trusttools:24, browse.sh:24,
+             skillhub:24, modelscope:24, smithery:24}      ← 唯独没有 lobehub
+```
+全新安装的用户第一次打开面板，LobeHub 技能/MCP 两个市场**完全不可用**，
+且落盘无 `~/.lobehub-market` —— 自动注册从未成功。
+
+**根因（两层）**：
+1. `registerLobeHubClient` 在早期导出收紧时被改成**非导出函数**，但 `extra-sources.js`
+   里 6 处自愈仍写 `m.registerLobeHubClient()` ⇒ 每次调用都在 catch 里静默失败；
+2. 技能侧浏览/搜索路径（`lobehubSkillSearchPage` / `lobehubBrowseFetchPage`）**不经过**
+   `searchLobeHubMarket`（那个函数内部有可用的自愈），所以永远走不到能工作的注册。
+
+**修复**：6 处全部改为 **CLI 直调 register 命令**（自包含，不依赖任何跨模块导出）：
+```js
+await npxRun("@lobehub/market-cli",
+  ["register","--base-url","https://market.lobehub.com","--name","DSH Market","--source","dsh"],
+  { timeoutMs: 60000 })
+```
+语义：缺凭据 → 先注册 → 再一次性重试原查询 → 仍失败才 break 交降级（不留无限重试）。
+
+**修后实测（同一隔离 HOME 重跑）**：
+```
+lobehub 凭据 = AUTO ✓（.lobehub-market/credentials.json 自动生成）
+lobehub 首屏     1ms   items=6
+mcp:lobehub   4324ms   items=40  total=140,672
+```
+
+**冷启动逐源实测（每源独立调用 + 45s 看门狗）**
+| 源 | 耗时 | 首屏 | 备注 |
+|---|---|---|---|
+| skills.sh | 5,008 ms | 6/6 | 冷缓存全量页面图枚举 |
+| clawhub | 84 ms | 6/6 | |
+| skillsmp | 4,655 ms | **0/6** | 上游 Cloudflare 403，匿名浏览关闭（上游限制，非缺陷） |
+| trusttools | 4,019 ms | 6/6 | |
+| browse.sh | 1 ms | 6/6 | |
+| skillhub | 2,213 ms | 6/6 | |
+| modelscope | 1,217 ms | 6/6 | |
+| smithery | 6 ms | 6/6 | |
+| lobehub | **1 ms** | **6/6** | 自愈后立即生效 |
+| mcp:registry | 1,986 ms | 24 | |
+| mcp:lobehub | 4,324 ms | 40 / total 140,672 | |
+| mcp:smithery | 1 ms | 0 / total 20,729 | |
+
+**顺带排除两个「疑似缺陷」（都不是插件问题，如实记录）**：
+- 「缓存不落盘」：早前模拟读 `files=0`，真实原因是**宿主进程注入了 `DSH_HOME` 环境变量**，
+  我只覆盖 USERPROFILE 没覆盖它 ⇒ 缓存全写到真实 HOME。修正后实测 **780 文件 / 116.7 MB**
+  正常落在隔离 HOME（`.dsh/market/cache`，最大单片 modelscope 41.5 MB）。
+- `~/.dsh/market` 删不掉：宿主自身在跑预热、持续重建；它是运行期数据目录而非配置，
+  对新用户机器无影响。
+
+**测试**：lobehub-total-cap 77/0、credentials-self-heal 20/0（新增 M4b-3：
+「不再 import 非导出的 registerLobeHubClient」锁，防回归）、category-vocab 126/0、
+catalog-pump 41/0、dead-exports 69/0、fanout 211/0、mcp-panel-p0 22/0。
+
 ## 0.5.350 — 技能排序轴补 forks/watchers 两字段 + 修 done 键错乱（0.5.348 改名补丁后遗症）（2026-12-11）
 
 **官网一手核实（按「数量要访问市场网站实时获取」的要求）**：

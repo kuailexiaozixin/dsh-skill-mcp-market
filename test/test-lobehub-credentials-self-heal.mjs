@@ -94,10 +94,20 @@ console.log('M4 extra-sources.js "no credentials found" 不重试（短路）');
   // 否则判定被推出窗口＝假红（判定本身没动）。
   const seg = esCode.slice(segStart, segStart + 6000);
   check('M4a 源码含 no-credentials 判定', /no credentials found/i.test(seg), '');
-  check('M4b 判定命中即 break（不空等退避）', /if\s*\(\s*\/no credentials found\/i\.test\(text\)\s*\)\s*break/.test(seg) || /no credentials found[^\n]*\)\s*break/.test(seg), '');
+  // 0.5.351：新用户首屏必修。旧判据只锁「命中即 break」，而真机实测（全新 HOME 冷启动
+  // skill_market_search）证明那样会把 LobeHub 整源降级——上层浏览路径没有自愈逻辑。
+  // 现在语义改为「先自愈注册、再一次性重试；仍失败才 break 交降级」。
+  // 0.5.351：自愈改为 CLI 直调 register 命令（registerLobeHubClient 已非导出，
+  // import 调用会在 catch 里静默失败）。判据锁定 CLI 直调 + 重试 + 失败才 break。
+  check('M4b 凭证缺失先 CLI 直调 register 再一次性重试（不再裸 break）',
+    /if \(\/no credentials found\/i\.test\(text\)\) \{[\s\S]{0,600}market-cli", \["register"/.test(seg)
+      && /\["register"[\s\S]{0,500}npxRun\("@lobehub\/market-cli", args/.test(seg),
+    'no self-heal before break');
+  check('M4b-2 自愈仍失败才 break（不留无限重试）',
+    /\["register"[\s\S]{0,1200}\} catch \{ break; \}/.test(seg), 'self-heal never gives up');
+  check('M4b-3 不再 import 非导出的 registerLobeHubClient（静默失败陷阱）',
+    !/m\.registerLobeHubClient/.test(seg), 'still importing non-exported helper');
 }
-
-console.log('');
 console.log('M5 cli-install.js npxRun 只给 @lobehub/market-cli 注 MARKET_BASE_URL');
 {
   const segStart = ciCode.indexOf('export function npxRun');
