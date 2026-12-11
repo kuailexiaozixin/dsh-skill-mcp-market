@@ -1,4 +1,27 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.349 — 4 字母候选前缀只认 name/slug（identifier 前 4 位不是 CLI 匹配字段）（2026-12-11）
+
+**效率瓶颈（由 0.5.348 修完游标后暴露）**：两个 4 字母自适应前缀泵的候选生成是
+`String(r.name || r.slug || r.identifier || "")` 取前 4 位。但 `identifier` 形如
+`krds-mcp-krds-mcp`（可到 60 字符），它的前 4 位**未必是 CLI 搜索真正匹配的字段**——
+`skills search --q` / `mcp search --q` 匹配的是名称与摘要。于是大量候选前缀查回来全是
+已在目录里的行（0 增量），轴看着在跑、数据不见涨。
+
+**修复**：两个 4 字母泵的候选生成改成 `String(r.name || r.slug || "")`，
+`identifier` 只作 `byId` 的兜底去重键、**绝不作候选前缀**。
+
+**真机数据（4 字母轴仍在推进，未取尽）**：
+```
+MCP 4 字母 done: 608 → 655      MCP 目录: 29,251 → 30,656（21.8%）
+宿主启动链单轮 added=742（net=742，无假进度）
+```
+
+**测试**：test-lobehub-total-cap 76→**77**（D11i：候选前缀只取 name/slug 前 4 位、
+identifier 不作候选，正反两侧都锁——正向要求新写法在场，反向要求 4 字母泵切片里不再出现
+`r.identifier || "").toLowerCase()` 那种把整行 identifier 当前缀来源的写法）；
+其余 9 套件全绿：mcp-panel-p0 22/0、mcp-full-edit 47/0、catalog-pump 41/0、dead-exports 69/0、
+fanout 211/0、total-pages 51/0、paging 43/0、ux-honesty 59/0、category-vocab 126/0。
+
 ## 0.5.348 — 修 4 字母自适应前缀轴的位置游标假性收敛（MCP 侧实测已取到 19.4%）（2026-12-11）
 
 **真机症状**：LobeHub 技能 4 字母轴 `added=0`、`lobehub_skill_prefix4_progress.next=520`、

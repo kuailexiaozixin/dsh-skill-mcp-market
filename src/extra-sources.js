@@ -1733,7 +1733,9 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
     const done = new Set(((await readCacheEntryDisk(cache, DONE, LOBEHUB_PREFIX_TTL).catch(() => undefined)) || {}).list || []);
     const cand = new Set();
     for (const r of byId.values()) {
-      const nm = String(r.name || r.slug || r.identifier || "").toLowerCase();
+      // 0.5.349：只取 name/slug 前 4 位作候选——identifier（owner-name-slug）前 4 位
+      // 未必是 CLI 搜索真正匹配的字段，identifier 仅作兜底去重键。
+      const nm = String(r.name || r.slug || "").toLowerCase();
       const p4 = nm.slice(0, 4);
       if (p4.length === 4 && /^[a-z0-9-]+$/.test(p4) && !done.has(p4)) cand.add(p4);
     }

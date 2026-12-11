@@ -303,6 +303,17 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
       && !/Number\(progress\.next\)/.test(p4S) && !/Number\(progress\.next\)/.test(p4M)
       && /await saveProgress\(\);/.test(p4S) && /await saveProgress\(\);/.test(p4M),
     'still positional cursor');
+  // 0.5.349：候选生成不得把整行 identifier（owner-name-slug，可达 60 字符）当 4 字母前缀
+  // 直接喂给 CLI --q。MCP 侧实测：identifier 形如 krds-mcp-krds-mcp，slice(0,4)='krds'
+0
+  // 恰好也是名称前 4 位，但 name/slug 才是 CLI 搜索真正匹配的字段。候选生成必须只认
+  // name/slug 前 4 位，identifier 只做兜底去重键，绝不作候选前缀。
+  check('D11i 候选前缀只取 name/slug 前 4 位（identifier 兜底，不作候选）',
+    /const nm = String\(r\.name \|\| r\.slug \|\| ""\)\.toLowerCase\(\);/m.test(es)
+      && /const nm = String\(r\.name \|\| r\.slug \|\| ""\)\.toLowerCase\(\);/m.test(mcpSrc)
+      && !/r\.identifier \|\| ""\)\.toLowerCase\(\)/.test(es.slice(es.indexOf('export async function pumpLobehubSkillPrefixes4'), es.indexOf('export async function pumpLobehubSkillSortRotation')))
+      && !/r\.identifier \|\| ""\)\.toLowerCase\(\)/.test(mcpSrc.slice(mcpSrc.indexOf('export async function pumpLobehubMcpPrefixes4'), mcpSrc.indexOf('export async function pumpLobehubMcpSortRotation'))),
+    'candidate prefix leaks full identifier');
   // 0.5.330：total 报官方口径，但分页必须按本机真能给出的条数收敛——否则面板显示
   // 13,939 页可翻，用户翻过已取回部分就撞「0 条 + hasMore:true」的死页（真机第 5,171 页起）。
   // 0.5.331：progressive 源声明 totalPages 时聚合层不得用官方 total 反推虚高页深；
