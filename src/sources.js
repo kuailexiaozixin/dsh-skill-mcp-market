@@ -27,7 +27,6 @@ import {
   startTrustToolsPump,
   startLobehubSkillsPump,
 } from "./extra-sources.js";
-import { searchSmitherySkills, pumpSmitherySkillsCatalog } from "./smithery.js";
 import { enrichAuditScores } from "./audit.js";
 import { safeTempDir, childEnv } from "./home.js";
 import { fetchV1All, fetchV1LeaderboardPage, skillsShV1AuthHeader } from "./skills-sh-v1.js";
@@ -1510,7 +1509,6 @@ export const ALL_SOURCES = [
   "lobehub",
   "skillhub",
   "modelscope",
-  "smithery",
 ];
 
 
@@ -1519,7 +1517,6 @@ const SOURCE_HANDLERS = {
   clawhub: searchClawHub,
   skillsmp: searchSkillsMp,
   trusttools: searchTrustTools,
-  smithery: searchSmitherySkills,
   "browse.sh": searchBrowseSh,
   "lobehub": searchLobeHubSkills,
   skillhub: searchSkillHub,
@@ -2181,7 +2178,6 @@ export async function warmMarketCache(cache = fallbackCache) {
     // 宿主起来 120s 后持续前缀枚举；轮转推进 + 跑完自动升 3 字母。
     void (async () => { try { const es = await import("./extra-sources.js"); es.startSkillsMpPrefixPump(cache); } catch {} })();
     try { startLobehubSkillsPump(cache); } catch {}
-    try { void pumpSmitherySkillsCatalog(cache); } catch {}
     try { void Promise.resolve(skillsShFullEnumCatalog(cache)).catch(() => {}); } catch {}
   }, 120000);
   if (__pumpT && __pumpT.unref) __pumpT.unref();

@@ -1,4 +1,29 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.365 — 移除 Smithery 市场（技能 + MCP）（2026-12-12）
+
+**依据**（用户冬眠中指令：「如果没有可行方案，请移除 Smithery」）。Smithery 匿名通路已穷尽、无全量方案：
+
+- **Smithery MCP**：API 列表 offset≥500 恒空（pageSize>100 报 400）、所有搜索/排序参数被忽略（`q`→HTTP 500）、
+  `POST /servers` `/search` 404、`/namespaces` 401（需 key）、主站 `/api/*` 404。
+  匿名可达 = API 前 500 去重 263 ∪ sitemap 精选 129 ∪ 官方 registry 210 ∪ GitHub 引用文件（全部查询词/扩展名，
+  含 0.5.364 的 `smithery.ai/@` 与 `smithery.yaml` 池）≈ **958 行（4.6%）**。剩余 19,771 个 qualifiedName 不在任何公开匿名面中，
+  突破需 Smithery API key / 登录态。
+- **Smithery 技能**：namespace×category 二部收敛彻底跑完（双队列空、276 ns + 12 cat 全 drained），
+  大分类（如 Design=2,219）单轴只取前 500，排名 500 外的技能其 namespace 永不露面，闭包封顶 **5,609**（21.9%）；
+  sortBy/order 全被忽略无法滚动。外部种子（LobeHub owner 候选 29,121）命中率随扫掠快速衰减
+  （36→314→44→5），无法全量。
+
+**移除**：删 `src/smithery.js`、`src/smithery-pump.js`、`test/test-smithery.mjs`；
+`sources.js`（ALL_SOURCES 去 smithery、去 SOURCE_HANDLERS.smithery、去 pump 调用与 import）、
+`index.js`（去 loadSmithery* import 与 loadMcpCatalog 分发、去 MCP 源 enum、去 startSmitheryMcpPump 链）、
+`client.js`（去技能 chip 的 smithery、去 MCP 标签/pager 的 Smithery 分支）、`package.json`（test:chain 去 test-smithery）。
+
+**保留**（非 Smithery 市场）：lobehub-market.js 的 `ai.smithery/*` → identifier 映射是 LobeHub MCP 走
+官方 registry 的合法逻辑，与 Smithery 市场无关；skill-doc.js 的 gitUrl 解析注释保留。
+
+**测试**：全套 9 套全绿（lobehub-total-cap 80、dead-exports 69、child-env 58、mcp-panel-p0 22、
+mcp-full-edit 47、catalog-pump 41、fanout 211、skill-doc 19、installed-cache 88），test-smithery 已移除。
+
 ## 0.5.364 — Smithery MCP 扩发现面：GitHub 新查询池（smithery.ai/@ + smithery.yaml）+ 非 @ 形式提取（2026-12-12）
 
 **新增 GitHub 分片（实测各池子大小）**：

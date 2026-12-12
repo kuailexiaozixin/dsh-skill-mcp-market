@@ -2896,7 +2896,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
         ? h('div', { style: S.filterBar },
             h('div', { style: S.row },
                   tab === 'skills'
-                    ? ['skills.sh', 'clawhub', 'skillsmp', 'trusttools', 'browse.sh', 'lobehub', 'skillhub', 'modelscope', 'smithery'].map((key) =>
+                    ? ['skills.sh', 'clawhub', 'skillsmp', 'trusttools', 'browse.sh', 'lobehub', 'skillhub', 'modelscope'].map((key) =>
                         h('button', {
                           key,
                           style: S.chip(source === key),
@@ -2916,7 +2916,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                             searchSkills(query, { source: key, size, category: 'all', sort: nextSort });
                           },
                         }, key))
-                    : ['registry', 'lobehub', 'smithery'].map((key) =>
+                    : ['registry', 'lobehub'].map((key) =>
                         h('button', {
                           key,
                           style: S.chip(mcpSource === key),
@@ -2927,7 +2927,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                             setMcpPage(1);
                             searchMcps(query, { source: key, category: 'all', sort: 'default', page: 1 });
                           },
-                        }, key === 'registry' ? 'MCP 官方注册表' : key === 'smithery' ? 'Smithery' : 'LobeHub')),
+                        }, key === 'registry' ? 'MCP 官方注册表' : 'LobeHub')),
                   h('div', { style: { flex: 1 } }),
                   tab === 'mcp'
                     ? h('select', {
@@ -3038,9 +3038,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
               ? h('div', { style: S.status },
                   mcpSource === 'lobehub'
                     ? pagerSummary({ label: 'LobeHub', total: mcpTotal, page: mcpPage, n: mcpTotalPages, unknown: !mcpTotalPages, hasMore: mcpHasMore })
-                    : mcpSource === 'smithery'
-                      ? pagerSummary({ label: 'Smithery', total: mcpTotal, page: mcpPage, n: mcpTotalPages, unknown: !mcpTotalPages, hasMore: mcpHasMore })
-                      : `MCP 官方注册表 · 第 ${mcpPage} 页${mcpHasMore ? '（可继续加载）' : ''}`)
+                    : `MCP 官方注册表 · 第 ${mcpPage} 页${mcpHasMore ? '（可继续加载）' : ''}`)
               : null,
             error ? h('div', { style: S.err }, error) : null,
             notice ? h('div', { style: S.status }, notice) : null,

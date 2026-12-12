@@ -34,9 +34,7 @@ import { readSkillsMpCategoryVocabulary, skillsmpCategoryVocabulary, readClawhub
   trusttoolsCategoryVocabulary, readLobeHubSkillCategoryVocabulary, lobeHubSkillCategoryVocabulary, modelscopeCategoryVocabulary } from "./src/extra-sources.js";
 import { evaluation as skillhubEvaluation, readSkillhubCategoryVocabulary, skillhubCategoryVocabulary } from "./src/skillhub.js";
 import { lobehubManifestDefinition, lobehubRegistered, searchLobeHubMarket, viewLobeHubMcp, startLobehubMcpPump } from "./src/lobehub-market.js";
-import { loadSmitheryCatalog } from "./src/smithery.js";
-import { startSmitheryMcpPump, loadSmitheryMcpCatalog } from "./src/smithery.js";
-    // 0.5.332：Smithery MCP 500 条目录泵（匿名可达上限，与 LobeHub MCP 互补）。
+    // 0.5.365：Smithery 已移除（匿名通路 4.6%/24.4% 无全量方案，见 0.5.365 changelog）。
 import { fetchSkillDoc } from "./src/skill-doc.js";
 import { setUserEnvironmentVariable } from "./src/env.js";
 import { makeRpcGuard } from "./src/rpc-guard.js";
@@ -214,8 +212,6 @@ async function registerInstalledSkillToCatalog(installed, log) {
 
 async function loadMcpCatalog(cache, query = "", source = "registry", options = {}) {
   if (source === "lobehub") return loadLobeHubCatalog(cache, query, options);
-  if (source === "smithery") return loadSmitheryMcpCatalog(cache, query, options);
-  if (source === "smithery_skills") return loadSmitheryCatalog(cache, query, options);
   const page = Math.max(1, Number(options.page) || 1);
   const category = String(options.category || "").trim();
   const problems = [];
@@ -936,7 +932,7 @@ export async function apply(ctx, config = {}) {
         includeInstalled: { type: "boolean", description: "Include installed connectors. Defaults to true." },
         source: {
           type: "string",
-          enum: ["registry", "lobehub", "smithery"],
+          enum: ["registry", "lobehub"],
           description:
             "Which MCP market to search: `registry` (official Model Context Protocol registry, default) or `lobehub` (LobeHub marketplace, richer cards with author/install counts).",
         },
@@ -950,7 +946,7 @@ export async function apply(ctx, config = {}) {
     },
     handler: async (args) => {
       const query = String(args.query || "").trim();
-      const wanted = ["lobehub", "smithery"].includes(String(args.source)) ? String(args.source) : "registry";
+      const wanted = ["lobehub"].includes(String(args.source)) ? String(args.source) : "registry";
       const catalog = await loadMcpCatalog(marketCache, query, wanted, {
         category: args.category,
         sort: args.sort,
@@ -1744,7 +1740,7 @@ function needsConfirmFor(patch, current) {
       }
       case "mcp.search": {
         const query = String(body.query || "").trim();
-        const wanted = ["lobehub", "smithery"].includes(String(body.source)) ? String(body.source) : "registry";
+        const wanted = ["lobehub"].includes(String(body.source)) ? String(body.source) : "registry";
         const catalog = await loadMcpCatalog(marketCache, query, wanted, {
           category: body.category,
           sort: body.sort,
