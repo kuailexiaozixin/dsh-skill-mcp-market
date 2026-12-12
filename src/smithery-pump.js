@@ -43,6 +43,14 @@ const SMITHERY_GH_SHARDS = [
   '"server.smithery.ai" extension:toml',
   '"server.smithery.ai" extension:json path:packages',
   '"server.smithery.ai" extension:json',
+  // 0.5.364：新查询池（实测 smithery.ai/@ 6,536 文件 / filename:smithery.yaml 6,872 文件）
+  '"smithery.ai/@" extension:md',
+  '"smithery.ai/@" extension:ts',
+  '"smithery.ai/@" extension:js',
+  '"smithery.ai/@" extension:yaml',
+  '"smithery.ai/@" extension:json filename:mcp.json',
+  '"smithery.ai/@" extension:json',
+  'filename:smithery.yaml',
 ];
 const SMITHERY_GH_PROGRESS_KEY = 'smithery_mcp_github_progress';
 const SMITHERY_GH_PROGRESS_TTL = 30 * 24 * 3600 * 1000;
@@ -66,6 +74,10 @@ function extractSmitheryQns(text) {
   // 无 @ 形式：server.smithery.ai/{qn}/mcp?query（如 e2b）——单取 404 由调用方跳过
   for (const m of body.matchAll(/server\.smithery\.ai\/(?!@)([^\s"'`<>()?]+?)\/mcp(?:[?#\s"'`<>()]|$)/g)) {
     const qn = m[1].replace(/\/$/, '').replace(/[.,;:]+$/, '');
+    if (qn) out.add(qn);
+  }
+  for (const m of body.matchAll(/smithery\.ai\/@([^\s"'`<>()?]+)/g)) {
+    const qn = m[1].replace(/\/mcp$/, '').replace(/\/$/, '').replace(/[.,;:]+$/, '');
     if (qn) out.add(qn);
   }
   for (const m of body.matchAll(/smithery\.ai\/server\/([^\s"'`<>()?]+)/g)) {
@@ -148,6 +160,8 @@ async function pumpSmitheryMcpGitHub(cache) {
         }
         qns = extractSmitheryQns(content);
       }
+      // smithery.yaml 分片：仓库 owner/repo 本身即候选 qualifiedName（单取验证，404 跳过）
+      if (SMITHERY_GH_SHARDS[shard].includes('smithery.yaml') && repo) qns.add(repo);
       for (const qn of qns) {
         if (known.has(qn)) continue;
         known.add(qn);

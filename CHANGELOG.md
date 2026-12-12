@@ -1,4 +1,16 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.364 — Smithery MCP 扩发现面：GitHub 新查询池（smithery.ai/@ + smithery.yaml）+ 非 @ 形式提取（2026-12-12）
+
+**新增 GitHub 分片（实测各池子大小）**：
+- `smithery.ai/@` 总 6,536（json 5,632 其中 mcp.json 373 / md 199 / ts 200 / yaml 25 / js 35）；
+- `filename:smithery.yaml` 6,872（仓库 owner/repo 本身即候选 qualifiedName，单取验证 404 跳过）；
+- 提取补 `smithery.ai/@` 形式与无 @ 的 `server.smithery.ai/{qn}/mcp?query` 形式（单取 404 优雅跳过）。
+
+**结论**：匿名发现面（API 列表 500 硬顶 + registry 210 + sitemap 129 + GitHub 引用文件全部查询词/扩展名）
+已穷尽。Smithery MCP 目录 958 行（4.6%）为匿名天花板；突破需 Smithery API key / 登录态。
+
+**测试**：smithery 37/0、dead-exports 69/0、child-env 58/0、fanout 211/0、mcp-full-edit 47/0。
+
 ## 0.5.363 — Smithery MCP 提速：GitHub text-match 片段直提 qualifiedName（免逐文件拉原文）（2026-12-12）
 
 **原瓶颈**：GitHub 轴每文件调一次 `gh contents` 拉原文（1-3 秒/文件），
