@@ -1,4 +1,33 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.357 — Smithery MCP 种子并入（sitemap 129 精选单取，263→387）+ 穷尽实测账（2026-12-12）
+
+**问题**：Smithery MCP 市场覆盖率 1.3%（263/20,729）。本轮按「每个技能都能单独取全」
+的思路逐项实测了全部可能的发现面：
+
+| 通路 | 实测结果 |
+|---|---|
+| `GET /servers` 列表 offset ≥500 | 恒空（与 pageSize 无关；pageSize>100 直接 400） |
+| `q=` 搜索参数 | HTTP **500**（报错，非过滤） |
+| `search/owner/namespace/category/tag/query/keyword/name/term/filter/text` | 全部被忽略（恒回默认第一条 brave） |
+| `sortBy/sortOrder` | 被忽略（与旧注释一致） |
+| `POST /servers`、`POST/GET /search` | **404**（不存在） |
+| `GET /namespaces` | **401**（需 API key） |
+| 主站 `/api/servers`、`/api/search` | **404** |
+| 主站 `/servers` 服务端渲染 | 只给 129 个精选；`?q=`/`?page=` 参数不改变结果 |
+| 前端 JS chunks | 无任何 API 路径引用（0 命中）——搜索必走登录会话（Server Actions） |
+| `/toolkits/*` 页 | 零服务器数据（Arcade 营销页，0 qualifiedName） |
+| **单条 `GET /servers/{qualifiedName}`** | **200 完整字段、无封顶**（129 种子全取回、0 失败） |
+
+**结论**：匿名发现面只有两处——列表前 500 + sitemap 129 精选。单条取全可用，
+瓶颈纯粹在发现。突破 387 需要 Smithery API key（解锁 /namespaces 或深分页）。
+
+**修复**：`pumpSmitheryMcpCatalog` 页循环后新增 sitemap 种子并入——
+拉 sitemap.xml 提取 `/servers/{qualifiedName}`，不在目录里的逐个单取完整字段并入（增量、120ms 间隔）。
+实测：263 +124 = **387 行**（含 OneSignal 等 500 窗口之外的精选服务器），浏览正常。
+
+**测试**：smithery 33→**34**（S7：sitemap 种子单取并入，正向锁定）、mcp-panel-p0 22/0、
+mcp-full-edit 47/0、dead-exports 69/0、fanout 211/0。
+
 ## 0.5.356 — 修分片 keys 登记丢失：getChunked 自愈扫目录（技能 55,681→130,471、Smithery 411→5,609）（2026-12-12）
 
 **全流程模拟后在重建期抓到的最深缺陷**：大量分片文件已落盘却读不到。

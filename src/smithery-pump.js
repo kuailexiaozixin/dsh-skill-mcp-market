@@ -1,5 +1,13 @@
-// 0.5.332：Smithery MCP 500 条目录泵。
-// 实测 /servers 匿名封 5 页 × 100 条 = 500 可取；sortBy/sortOrder 被忽略、/namespaces 需 401。
+// 0.5.332：Smithery MCP 目录泵。实测 /servers 匿名封 5 页 × 100 条 = 500 可取；
+// sortBy/sortOrder 被忽略、/namespaces 需 401。
+// 0.5.357 实测穷尽（直连 api.smithery.ai 逐参数验证）：q= → HTTP 500；
+// search/owner/namespace/category/tag/query/keyword/name/term/filter/text 全部被忽略（恒回默认第一条）；
+// offset≥500 恒空（与 pageSize 无关，pageSize>100 直接 400）；POST /servers、/search 皆 404；
+// 主站 /api/servers、/api/search 皆 404，官网 /servers 只服务端渲染 129 个精选（sitemap 同源）、
+// 前端 chunks 无任何 API 路径（搜索必走登录会话）。⇒ 匿名列表面封顶 500（去重 263）。
+// 唯一额外的完整通路：单条 GET /servers/{qualifiedName} 无封顶、字段完整（实测 129 种子全取回）。
+// 故本泵新增「sitemap 种子单取并入」：sitemap 的 129 个精选 qualifiedName 逐个单取，
+// 不在目录里才取（增量），与 5 页列表并集。这是匿名下唯一能超出 500 窗口的发现面。
 // 每 4h 轮转一次、跑完间隔 60s，TTL 7 天。只追加不重写（appendChunked）。
 import { getJson } from './http.js';
 
@@ -49,6 +57,43 @@ export async function pumpSmitheryMcpCatalog(cache) {
       }
       if (rows.length < 100) break;
     }
+    // 0.5.357：sitemap 种子单取并入（超出 500 窗口的唯一匿名发现面，逐个完整取回）。
+    try {
+      const smResp = await fetch("https://smithery.ai/sitemap.xml", { signal: AbortSignal.timeout(25000) });
+      if (smResp.ok) {
+        const smText = await smResp.text();
+        const seedNames = [...new Set([...smText.matchAll(/<loc>https:\/\/smithery\.ai\/servers\/([^<]+)<\/loc>/g)].map((m) => m[1]))];
+        if (seedNames.length) {
+          const existing2 = (await getChunked(cache, SMITHERY_MCP_CATALOG_KEY, SMITHERY_MCP_CATALOG_TTL).catch(() => undefined)) || [];
+          const known2 = new Set(existing2.map((r) => r.key));
+          const missing = seedNames.filter((qn) => qn && !known2.has(qn));
+          const freshSeeds = [];
+          for (const qn of missing) {
+            try {
+              const one = await getJson(SMITHERY_API + "/servers/" + encodeURIComponent(qn), { timeoutMs: 20000 });
+              if (one && one.qualifiedName) {
+                freshSeeds.push({
+                  key: String(one.qualifiedName),
+                  slug: String(one.qualifiedName),
+                  name: one.displayName || String(one.qualifiedName),
+                  description: String(one.description || "").slice(0, 300),
+                  installs: Number(one.useCount) || 0,
+                  verified: Boolean(one.verified),
+                  remote: Boolean(one.remote),
+                  homepage: one.homepage || ("https://smithery.ai/server/" + String(one.qualifiedName)),
+                  source: "smithery",
+                });
+              }
+            } catch { /* 单条失败不影响其余种子 */ }
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          if (freshSeeds.length) {
+            await appendChunked(cache, SMITHERY_MCP_CATALOG_KEY, freshSeeds, SMITHERY_MCP_CATALOG_TTL);
+            added += freshSeeds.length;
+          }
+        }
+      }
+    } catch { /* sitemap 不可用则只用 5 页列表面 */ }
     return added;
   })();
   try { return await __running; } finally { __running = null; }

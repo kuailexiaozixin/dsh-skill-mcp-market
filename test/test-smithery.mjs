@@ -105,6 +105,13 @@ console.log('S5 Smithery MCP 面板源（0.5.332）');
   check('S5d 面板 progressive 声明（官方 total 不虚推页深）', /catalogProgressive: official > hit\.length/.test(pump), '');
   check('S5e 二轮去重（known 集合挡掉已取行）', /const known = new Set\(existing\.map\(\(r\) => r\.key\)\)/.test(pump), '');
   check('S5f stopSmitheryMcpPump 可关停泵（测试/关停用）', /export function stopSmitheryMcpPump\(\)/.test(pump), '');
+  // 0.5.357：sitemap 种子单取并入（匿名下唯一超 500 窗口的发现面，逐个完整取回）。
+  // 实测账：offset≥500 恒空；q=→500；其余参数全忽略；/namespaces 401；toolkits 页 0 服务器数据。
+  check('S7 sitemap 种子单取并入（超 500 窗口的匿名发现面）',
+    /smithery\.ai\/sitemap\.xml/.test(pump)
+      && /SMITHERY_API \+ "\/servers\/" \+ encodeURIComponent\(qn\)/.test(pump)
+      && /seedNames\.filter\(\(qn\) => qn && !known2\.has\(qn\)\)/.test(pump)
+      && /freshSeeds\.length\) \{\s*\n\s*await appendChunked\(cache, SMITHERY_MCP_CATALOG_KEY, freshSeeds/.test(pump), 'no seed merge');
 }
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
