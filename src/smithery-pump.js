@@ -10,6 +10,7 @@
 // 不在目录里才取（增量），与 5 页列表并集。这是匿名下唯一能超出 500 窗口的发现面。
 // 每 4h 轮转一次、跑完间隔 60s，TTL 7 天。只追加不重写（appendChunked）。
 import { getJson } from './http.js';
+import { childEnv } from './home.js';
 import { execFile } from 'node:child_process';
 
 const SMITHERY_API = 'https://api.smithery.ai';
@@ -49,7 +50,7 @@ function ghApi(pathname, timeoutMs = 30000, accept = null) {
   return new Promise((resolve, reject) => {
     const argv = ['api', pathname];
     if (accept) argv.push('-H', accept);
-    execFile('gh', argv, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+    execFile('gh', argv, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: childEnv() }, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stderr: String(stderr || '') }));
       else resolve(String(stdout || ''));
     });
