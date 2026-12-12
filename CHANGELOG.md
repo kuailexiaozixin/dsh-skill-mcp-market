@@ -1,4 +1,22 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.361 — 两新泵改「单次跑到底」（宿主只在启动点火一次，不改则新轴永不续跑）（2026-12-12）
+
+**发现的问题（磁盘实况）**：0.5.359/0.5.360 的新泵（registry/GitHub）游标在数小时后
+纹丝不动——因为宿主只在插件加载时点火一次（`warmMarketCache`→`start*`，无周期重武装），
+而新泵每轮只做有界批次（registry 40 页、GitHub 2 页），点火后就停在那里等下次重启。
+老泵（技能细分等）之所以能持续推进，是因为它们**单次调用就循环到完**。
+
+**修复**：两泵改单次跑到底、检查点续跑：
+- `pumpLobehubMcpRegistry`：批次上限 200→100000（实为跑到游标耗尽 done 为止，每页存档）；
+- `pumpSmitheryMcpGitHub`：MAX_PAGES 8→100000（跑完所有分片为止），并加**内容连败保护**：
+  contents 配额耗尽等 5 文件连败时，落盘已收集新行 + 存档当前页（不推进）停轮，
+  防整页被静默跳过丢数据；下次点火从同页续跑。
+
+**实测**（手动点火验证）：registry 60 页 +1,972 行、游标 `ai.dotsy→ai.simplio3d`；
+GitHub 分片 0（json filename:mcp.json，384 文件）翻完进入分片 1（md）。
+
+**测试**：smithery 36/0、lobehub-total-cap 80/0、dead-exports 69/0、child-env 58/0、catalog-pump 41/0。
+
 ## 0.5.360 — LobeHub MCP 换源：官方 MCP Registry 全量游标枚举（绕开 CLI 500/查询封顶）（2026-12-12）
 
 **按你的要求放弃原方案**（LobeHub CLI 五轴：分类/2-3-4 字母前缀/排序轮换，

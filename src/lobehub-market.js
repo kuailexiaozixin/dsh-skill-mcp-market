@@ -540,7 +540,7 @@ function registryToIdentifier(name) {
   return owner ? `${owner}-${server}` : server;
 }
 let __lobehubMcpRegistryFlight = null;
-export async function pumpLobehubMcpRegistry(cache, { maxPages = 200 } = {}) {
+export async function pumpLobehubMcpRegistry(cache, { maxPages = 100000 } = {}) {
   if (!cache) return 0;
   if (__lobehubMcpRegistryFlight) return __lobehubMcpRegistryFlight;
   __lobehubMcpRegistryFlight = (async () => {

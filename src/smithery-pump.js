@@ -100,7 +100,7 @@ async function pumpSmitheryMcpGitHub(cache) {
     try { await cache.put(SMITHERY_GH_PROGRESS_KEY, { shard, page }, SMITHERY_GH_PROGRESS_TTL); } catch { /* 进度存不下不影响本轮 */ }
   };
   let added = 0;
-  const MAX_PAGES = 8;
+  const MAX_PAGES = 100000; // 单次跑到底（宿主只在启动点火一次）；配额错误存档停轮、断点续跑
   let pagesDone = 0;
   while (shard < SMITHERY_GH_SHARDS.length && pagesDone < MAX_PAGES) {
     // code search 每查询只可达前 1000 条（page>10 必 422）：超限直接推进下一分片
@@ -120,13 +120,23 @@ async function pumpSmitheryMcpGitHub(cache) {
     const existing = (await getChunked(cache, SMITHERY_MCP_CATALOG_KEY, SMITHERY_MCP_CATALOG_TTL).catch(() => undefined)) || [];
     const known = new Set(existing.map((r) => r.key));
     const fresh = [];
+    let contentFailures = 0;
     for (const it of items) {
       const repo = it.repository && it.repository.full_name;
       const branch = (it.repository && it.repository.default_branch) || 'main';
       if (!repo || !it.path) continue;
       let content = '';
-      try { content = await fetchRawText(repo, it.path); }
-      catch { try { content = await fetchRawText(repo, it.path); } catch { continue; } }
+      try { content = await fetchRawText(repo, it.path); contentFailures = 0; }
+      catch {
+        contentFailures += 1;
+        // contents 配额耗尽等连败：落盘已收集新行 + 存档当前页（不推进）停轮，下次续跑（防整页被跳过丢数据）
+        if (contentFailures >= 5) {
+          if (fresh.length) { await appendChunked(cache, SMITHERY_MCP_CATALOG_KEY, fresh, SMITHERY_MCP_CATALOG_TTL); added += fresh.length; }
+          await saveProgress();
+          return added;
+        }
+        continue;
+      }
       for (const qn of extractSmitheryQns(content)) {
         if (known.has(qn)) continue;
         known.add(qn);
