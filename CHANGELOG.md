@@ -1,4 +1,29 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.358 — Smithery MCP 新方案：官方 MCP Registry 种子并入（387→516）+ 发现面穷尽账（2026-12-12）
+
+**放弃原方案的理由**：列表前 500 + sitemap 129 的并集只有 387（1.9%）。
+本轮换发现源，逐项实测后的新通路：
+
+**官方 MCP Registry（registry.modelcontextprotocol.io）收录了 smithery 服务器**：
+- `GET /v0.1/servers?search=smithery` 游标分页可达（search 约 290 条 / 210 个唯一 qualifiedName）；
+- 条目 `remotes[0].url` 是 `https://server.smithery.ai/@{qualifiedName}/mcp` —— **直含精确 qualifiedName，无需猜测映射**；
+- 逐个单取 `GET /servers/{qualifiedName}` 完整数据，实测命中率约 63%（404 为已在 smithery 下架、仅存于 registry 的条目）；
+- 全量扫描 registry 任意字段含 smithery 的条目成本过高（registry 巨大、36 分钟未扫完已中止），
+  故取 search 分片（约 210 唯一名）为发现池。
+
+**修复**：泵页循环后新增 registry 种子并入（search 分页提取 URL 中的 qualifiedName、去重、逐个单取并入）。
+实测：387 +129 = **516 行**（2.49%）。
+
+**Smithery MCP 匿名发现面至此穷尽**（三源并集 = 当前上限 516）：
+- API 列表前 500（263）
+- sitemap 精选 129（+124）
+- 官方 registry 的 ai.smithery/*（210 候选，+129）
+剩余 20,213 个 qualifiedName 不在任何公开匿名面中。突破它需要 **Smithery API key**
+（解锁 `/namespaces` 的 401 或深分页）—— 有 key 立刻切换。
+
+**测试**：smithery 34→**35**（S8：registry 种子并入锁定）、mcp-panel-p0 22/0、
+mcp-full-edit 47/0、dead-exports 69/0、fanout 211/0。
+
 ## 0.5.357 — Smithery MCP 种子并入（sitemap 129 精选单取，263→387）+ 穷尽实测账（2026-12-12）
 
 **问题**：Smithery MCP 市场覆盖率 1.3%（263/20,729）。本轮按「每个技能都能单独取全」

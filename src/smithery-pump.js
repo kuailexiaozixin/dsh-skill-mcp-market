@@ -94,6 +94,62 @@ export async function pumpSmitheryMcpCatalog(cache) {
         }
       }
     } catch { /* sitemap 不可用则只用 5 页列表面 */ }
+    // 0.5.358：官方 MCP Registry 种子并入（新方案：registry 收录了 ai.smithery/* 条目，
+    // 其 remotes URL 直含精确 qualifiedName —— server.smithery.ai/@{qn}/mcp；逐个单取完整数据。）
+    // 实测：search=smithery 约 290 条/210 个唯一 qualifiedName，单取命中率约 63%（404 为已下架）。
+    try {
+      const regQns = new Set();
+      let regCursor = "";
+      for (let rp = 0; rp < 30; rp += 1) {
+        const regUrl = "https://registry.modelcontextprotocol.io/v0.1/servers?limit=100&search=smithery" + (regCursor ? "&cursor=" + encodeURIComponent(regCursor) : "");
+        let regPage;
+        try {
+          const rr = await fetch(regUrl, { signal: AbortSignal.timeout(25000), headers: { accept: "application/json" } });
+          if (!rr.ok) break;
+          regPage = await rr.json();
+        } catch { break; }
+        const regServers = Array.isArray(regPage && regPage.servers) ? regPage.servers : [];
+        if (!regServers.length) break;
+        for (const s of regServers) {
+          const remotes = (s.server && s.server.remotes) || [];
+          for (const rm of remotes) {
+            const m = rm && /\/@(.+)\/mcp(?:\?.*)?$/.exec(String(rm.url || ""));
+            if (m) regQns.add(m[1]);
+          }
+        }
+        regCursor = (regPage.metadata && regPage.metadata.nextCursor) || "";
+        if (!regCursor) break;
+      }
+      if (regQns.size) {
+        const existing3 = (await getChunked(cache, SMITHERY_MCP_CATALOG_KEY, SMITHERY_MCP_CATALOG_TTL).catch(() => undefined)) || [];
+        const known3 = new Set(existing3.map((r) => r.key));
+        const freshReg = [];
+        for (const qn of regQns) {
+          if (known3.has(qn)) continue;
+          try {
+            const one = await getJson(SMITHERY_API + "/servers/" + encodeURIComponent(qn), { timeoutMs: 20000 });
+            if (one && one.qualifiedName) {
+              freshReg.push({
+                key: String(one.qualifiedName),
+                slug: String(one.qualifiedName),
+                name: one.displayName || String(one.qualifiedName),
+                description: String(one.description || "").slice(0, 300),
+                installs: Number(one.useCount) || 0,
+                verified: Boolean(one.verified),
+                remote: Boolean(one.remote),
+                homepage: one.homepage || ("https://smithery.ai/server/" + String(one.qualifiedName)),
+                source: "smithery",
+              });
+            }
+          } catch { /* 已下架(404)跳过 */ }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (freshReg.length) {
+          await appendChunked(cache, SMITHERY_MCP_CATALOG_KEY, freshReg, SMITHERY_MCP_CATALOG_TTL);
+          added += freshReg.length;
+        }
+      }
+    } catch { /* registry 不可用则只用列表+sitemap 面 */ }
     return added;
   })();
   try { return await __running; } finally { __running = null; }

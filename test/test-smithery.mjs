@@ -112,6 +112,13 @@ console.log('S5 Smithery MCP 面板源（0.5.332）');
       && /SMITHERY_API \+ "\/servers\/" \+ encodeURIComponent\(qn\)/.test(pump)
       && /seedNames\.filter\(\(qn\) => qn && !known2\.has\(qn\)\)/.test(pump)
       && /freshSeeds\.length\) \{\s*\n\s*await appendChunked\(cache, SMITHERY_MCP_CATALOG_KEY, freshSeeds/.test(pump), 'no seed merge');
+  // 0.5.358：官方 MCP Registry 种子并入（ai.smithery/* 条目的 remotes URL 直含精确 qualifiedName，
+  // 逐个单取完整数据；实测 search=smithery 约 210 唯一名、单取命中率约 63%）。
+  check('S8 registry 种子并入（URL 提取 qualifiedName → 单取）',
+    /registry\.modelcontextprotocol\.io\/v0\.1\/servers\?limit=100&search=smithery/.test(pump)
+      && /\\\/@\(\.\+\)\\\/mcp/.test(pump)
+      && /regQns\.add\(m\[1\]\)/.test(pump)
+      && /freshReg\.length\) \{\s*\n\s*await appendChunked\(cache, SMITHERY_MCP_CATALOG_KEY, freshReg/.test(pump), 'no registry seed merge');
 }
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
