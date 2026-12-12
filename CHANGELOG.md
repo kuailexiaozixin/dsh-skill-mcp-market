@@ -1,4 +1,25 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.360 — LobeHub MCP 换源：官方 MCP Registry 全量游标枚举（绕开 CLI 500/查询封顶）（2026-12-12）
+
+**按你的要求放弃原方案**（LobeHub CLI 五轴：分类/2-3-4 字母前缀/排序轮换，
+每查询钳位 500 条是服务器端硬顶，覆盖率被长尾产出递减卡在 7.8%），**改用新发现源**：
+官方 MCP Registry（registry.modelcontextprotocol.io）——LobeHub 镜像的正是它，
+而它的 `/v0.1/servers` 是**游标分页、无封顶深翻**（limit≤100、nextCursor 始终可达末尾）。
+
+**实测账**：
+- `limit=1000/2000` → 422（单页上限 100），但游标分页无总封顶：page2 起 name 正常前进、nextCursor 恒在；
+- 5 页试跑新增 268 行、30 页新增 739 行（多版本条目按 identifier 去重后）；
+- identifier 映射：`ai.smithery/<slug>` 直取 slug；其余命名空间取末段 owner 拼 `<owner>-<server>`，
+  与 CLI 目录的 identifier 同形 → 同一目录去重并集，不产生重复行（抽样核对 embspec/brave/context7 一致）。
+
+**修复**：新增 `pumpLobehubMcpRegistry`（游标全量枚举、进度 {cursor,done} 落盘跨轮续跑、
+有界批次默认 200 页/轮、120ms 页间隔），接入 startLobehubMcpPump 启动链与主泵并行。
+与 CLI 三轴同写 lobehub_mcp_catalog（增量去重），面板 lobehub 页签自动受益。
+枚举到底（cursor 耗尽）即全量；期间每轮真实增量（实测 30 页 +739）。
+
+**测试**：lobehub-total-cap 77→**80**（D14：registry 泵存在/接入/映射三断言）、
+dead-exports 69/0（新导出已有引用）、mcp-panel-p0 22/0、child-env 58/0、fanout 211/0。
+
 ## 0.5.359 — Smithery MCP 换发现源：GitHub 代码搜索种子泵（516→594 起步，三源并集之上再扩面）（2026-12-12）
 
 **按你的明确要求放弃原方案**（列表前 500 + sitemap + registry 三源并集只有 516、2.49%），

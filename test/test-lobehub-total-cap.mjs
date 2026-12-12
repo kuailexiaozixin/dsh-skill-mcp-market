@@ -354,6 +354,20 @@ console.log('C13 0.5.340 上游限流信封不再被当成成功（同型 skills
     threw && /LobeHub 市场上游限流/.test(String(threw.message)) && threw.upstream === true,
     threw ? String(threw.message).slice(0, 120) : 'no throw');
 }
+{
+  // 0.5.360：官方 MCP Registry 全量枚举泵（绕开 CLI 500/查询封顶的新发现源）。
+  const mjs = fs.readFileSync(path.join(W, 'src', 'lobehub-market.js'), 'utf8');
+  check('D14a registry 泵存在（游标分页 + 进度续跑）',
+    /export async function pumpLobehubMcpRegistry\(cache/.test(mjs)
+      && /registry\.modelcontextprotocol\.io\/v0\.1\/servers/.test(mjs)
+      && /nextCursor/.test(mjs)
+      && /MCP_REGISTRY_PROGRESS_KEY/.test(mjs), 'no registry pump');
+  check('D14b registry 泵接入启动链（startLobehubMcpPump）',
+    /pumpLobehubMcpRegistry\(cache\)\.catch/.test(mjs), 'not wired');
+  check('D14c identifier 映射（ai.smithery 直取、其余 owner-拼）',
+    /function registryToIdentifier\(name\)/.test(mjs)
+      && /ns === "ai\.smithery"/.test(mjs), 'no identifier mapping');
+}
 check('C11 新套件已登记进 CI 门', (pkg.scripts['test:chain'] || '').includes('test-lobehub-total-cap.mjs'), 'not registered');
 check('C12 判据数 >= 14', passed + failed + 1 >= 14, 'p=' + passed + ' f=' + failed);
 console.log('');

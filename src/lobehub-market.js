@@ -520,6 +520,78 @@ export async function pumpLobehubMcpSortRotation(cache, run = runCli, { maxMs = 
   try { return await __mcpSortRotFlight; } finally { __mcpSortRotFlight = null; }
 }
 let __mcpSortRotFlight = null;
+/**
+ * 0.5.360：LobeHub MCP 新发现源——官方 MCP Registry 全量游标枚举（绕开 CLI 500/查询封顶）。
+ * registry.modelcontextprotocol.io 的 /v0.1/servers 用游标分页（limit≤100、nextCursor 无封顶深翻），
+ * LobeHub 的 140,395 即对其镜像。逐条映射为目录行按 identifier 去重并入 lobehub_mcp_catalog，
+ * 进度 {cursor,done} 落盘跨轮续跑；条目多版本按 identifier 只留首见。
+ * identifier 映射：`ai.smithery/<slug>` → `<slug>`；其余命名空间取末段为 owner → `<owner>-<server>`。
+ */
+const MCP_REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0.1/servers";
+const MCP_REGISTRY_PROGRESS_KEY = "lobehub_mcp_registry_progress";
+function registryToIdentifier(name) {
+  const s = String(name || "");
+  const slash = s.lastIndexOf("/");
+  if (slash < 0) return s;
+  const ns = s.slice(0, slash);
+  const server = s.slice(slash + 1);
+  if (ns === "ai.smithery") return server;
+  const owner = ns.split(".").pop();
+  return owner ? `${owner}-${server}` : server;
+}
+let __lobehubMcpRegistryFlight = null;
+export async function pumpLobehubMcpRegistry(cache, { maxPages = 200 } = {}) {
+  if (!cache) return 0;
+  if (__lobehubMcpRegistryFlight) return __lobehubMcpRegistryFlight;
+  __lobehubMcpRegistryFlight = (async () => {
+    let progress = {};
+    try { progress = (await cache.get(MCP_REGISTRY_PROGRESS_KEY, LOBEHUB_MCP_CATALOG_TTL)) || {}; } catch { progress = {}; }
+    if (progress.done) return 0;
+    let cursor = String(progress.cursor || "");
+    const prior = await getChunked(cache, LOBEHUB_MCP_CATALOG_KEY, LOBEHUB_MCP_CATALOG_TTL).catch(() => undefined);
+    const byId = new Map();
+    if (Array.isArray(prior)) for (const r of prior) if (r && r.identifier) byId.set(r.identifier, r);
+    const flushed = new Set(byId.keys());
+    let added = 0;
+    for (let p = 0; p < maxPages; p += 1) {
+      const url = MCP_REGISTRY_URL + "?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+      let page;
+      try { page = await getJson(url, { timeoutMs: 30000 }); } catch { break; }
+      const servers = Array.isArray(page && page.servers) ? page.servers : [];
+      if (!servers.length) { cursor = ""; break; }
+      for (const entry of servers) {
+        const srv = entry && entry.server;
+        if (!srv || !srv.name) continue;
+        const identifier = registryToIdentifier(srv.name);
+        if (!identifier || byId.has(identifier)) continue;
+        byId.set(identifier, {
+          identifier,
+          key: identifier,
+          name: srv.title || srv.name,
+          description: String(srv.description || "").slice(0, 300),
+          homepage: srv.websiteUrl || (srv.repository && srv.repository.url) || "",
+          author: "",
+          category: "",
+          source: "lobehub",
+        });
+      }
+      const delta = [];
+      for (const r of byId.values()) {
+        if (r && r.identifier && !flushed.has(r.identifier)) { flushed.add(r.identifier); delta.push(r); }
+      }
+      if (delta.length) {
+        await appendChunked(cache, LOBEHUB_MCP_CATALOG_KEY, delta, LOBEHUB_MCP_CATALOG_TTL).catch(() => {});
+        added += delta.length;
+      }
+      cursor = (page.metadata && page.metadata.nextCursor) || "";
+      try { await cache.put(MCP_REGISTRY_PROGRESS_KEY, { cursor, done: !cursor }, LOBEHUB_MCP_CATALOG_TTL); } catch { /* 进度存不下不影响本轮 */ }
+      if (!cursor) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return added;
+  })();
+  try { return await __lobehubMcpRegistryFlight; } finally { __lobehubMcpRegistryFlight = null; }
+}
 export function startLobehubMcpPump(cache, run = runCli) {
   if (!cache || __lobehubMcpPumpFlight) return { armed: Boolean(__lobehubMcpPumpFlight) };
   // 0.5.300：首跑延迟 + unref——预热时即刻跑真网络会把测试/短生命进程占住不退出
@@ -528,6 +600,7 @@ export function startLobehubMcpPump(cache, run = runCli) {
     void pumpLobehubMcpCatalog(cache, run).catch(() => {});
     void pumpLobehubMcpPrefixes4(cache, run).catch(() => {});
     void pumpLobehubMcpSortRotation(cache, run).catch(() => {});
+    void pumpLobehubMcpRegistry(cache).catch(() => {});
   }, 30000);
   if (t && t.unref) t.unref();
   return { armed: true };
