@@ -1,6 +1,6 @@
 // Live online sources only. No bundled catalog: every list comes from an upstream
 // that is reachable right now, and every install resolves its content live.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 // 0.5.200（sk74 真机）：browse.sh 的 CLI 兜底腿从 0.5.74 起就在调 execFile，但这个符号
 // 从来没被 import 过 ⇒ 每次兜底都抛 `ReferenceError: execFile is not defined`、被 catch
 // 吞成「CLI 没取回结果」。这条腿此前在 Windows 与 POSIX 上都从未真正执行过。
@@ -175,6 +175,31 @@ export async function putChunked(cache, baseKey, rows, ttlMs) {
  * 若新片只按「本根 keys.length」分配，就会出现两根同名 c1 内容不同——读时先命中
  * catalogs 就跳过 cache 那份，整片被遮蔽（真机 96,471 行读回 92,474）。
  */
+/**
+ * 0.5.356：扫描两根目录下真实存在的分片文件（自愈用）。
+ *
+ * 背景：appendChunked 的 keys 登记是 read-modify-write，宿主泵与 ad-hoc 泵并发写时
+ * 会互相覆盖登记（真机：cache 根 92 个分片文件仅登记 1 片，约 7.4 万行已落盘却读不到）。
+ * 文件名是确定性的（baseKey:cN → sanitized_cN.json），直接扫目录即可得到真实分片集合，
+ * 不依赖可能丢失的 keys 清单。
+ */
+async function scanChunkFiles(cache, baseKey) {
+  const root = cache && typeof cache.__dir === "string" ? cache.__dir : null;
+  if (!root) return [];
+  const sanitized = String(baseKey).replace(/[^A-Za-z0-9_.-]/g, "_");
+  const dirs = [root, join(dirname(root), "catalogs")];
+  const found = new Map(); // index -> true
+  for (const dir of dirs) {
+    let names = [];
+    try { names = await readdir(dir); } catch { continue; }
+    for (const name of names) {
+      const m = new RegExp("^" + sanitized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "_c(\\d+)\\.json$").exec(name);
+      if (m) found.set(Number(m[1]), true);
+    }
+  }
+  return [...found.keys()].sort((a, b) => a - b).map((n) => `${baseKey}:c${n}`);
+}
+
 async function nextChunkIndex(cache, baseKey, sink) {
   const lists = [];
   const a = await sink.get(baseKey + ':keys', 999 * 24 * 3600 * 1000).catch(() => undefined);
@@ -188,6 +213,13 @@ async function nextChunkIndex(cache, baseKey, sink) {
       if (m) max = Math.max(max, Number(m[1]));
     }
   }
+  // 0.5.356：keys 可能被并发覆盖丢失 ⇒ 再扫一遍真实文件取最大索引，杜绝两进程写同一片。
+  try {
+    for (const k of await scanChunkFiles(cache, baseKey)) {
+      const m = /:c(\d+)$/.exec(String(k));
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  } catch { /* 扫描失败退回 keys 口径 */ }
   return max + 1;
 }
 
@@ -253,6 +285,13 @@ export async function getChunked(cache, baseKey, ttlMs) {
   for (const kk of [catKeys, oldKeys]) {
     if (Array.isArray(kk)) for (const k of kk) if (!seenKeys.has(k)) { seenKeys.add(k); chunkKeys.push(k); }
   }
+  // 0.5.356 自愈读：把目录里真实存在但 keys 未登记的孤儿分片也并入读集。
+  // keys 登记在并发覆盖下会丢失（真机 cache 根 92 文件仅登记 1 片），不扫目录就永远读不到。
+  try {
+    for (const k of await scanChunkFiles(cache, baseKey)) {
+      if (!seenKeys.has(k)) { seenKeys.add(k); chunkKeys.push(k); }
+    }
+  } catch { /* 扫描失败退回 keys 口径 */ }
   const raw = await cache.get(baseKey, ttlMs).catch(() => undefined);
   addArr(raw);
   for (const k of chunkKeys) {

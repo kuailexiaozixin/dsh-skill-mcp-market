@@ -49,6 +49,13 @@ check('K2d 不再有裸 put（整表超限即被丢弃）', !/await cache\.put\(
       && !/^\s*if \(Array\.isArray\(merged\) && merged\.length > 0\) return merged;/m.test(src), 'still either/or');
   check('K2i 并集去重键与目录行一致（owner/slug）',
     /r\.owner && r\.slug/.test(src) && /seen\.has\(k\)/.test(src), 'no dedupe');
+  // 0.5.356：getChunked 必须自愈读取——扫目录把未登记的孤儿分片并入读集；
+  // nextChunkIndex 必须并入文件扫描的最大索引（防并发写同一片）。
+  // 真机：cache 根 92 个分片文件仅登记 1 片，约 7.4 万行已落盘却读不到（130,471 vs 55,681）。
+  check('K2j getChunked 自愈扫目录 + nextChunkIndex 并入文件索引',
+    /async function scanChunkFiles\(cache, baseKey\)/.test(src)
+      && /await scanChunkFiles\(cache, baseKey\)/.test(src)
+      && /for \(const k of await scanChunkFiles\(cache, baseKey\)\)/.test(src), 'no self-heal scan');
   check('K2g 反证：「命中即跳过」的遮蔽写法必须已消失',
     !/if \(!Array\.isArray\(part\)\) part = await cache\.get\(k, ttlMs\)/.test(src), '');
 

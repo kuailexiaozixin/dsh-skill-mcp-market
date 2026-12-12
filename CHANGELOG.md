@@ -1,4 +1,43 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.356 — 修分片 keys 登记丢失：getChunked 自愈扫目录（技能 55,681→130,471、Smithery 411→5,609）（2026-12-12）
+
+**全流程模拟后在重建期抓到的最深缺陷**：大量分片文件已落盘却读不到。
+
+```
+cache 根:     92 个分片文件 / 136,251 行 —— keys 只登记了 1 片（1,020 行）
+catalogs 根:  54 个分片文件 /  69,608 行 —— keys 登记了全部 54 片 ✓
+合计:         205,859 行在文件里，keys 能读到的只有 70,628 行
+```
+
+**根因**：`appendChunked` 的 keys 登记是 read-modify-write（读清单 → 追加 → 写回）。
+宿主泵与 ad-hoc 泵并发写同一清单时互相覆盖：A 读 [c0..c53]、B 读同一份，
+A 写回 [..c54,c55]，B 写回 [..c54',c55']（索引也撞）⇒ 先写的那批成孤儿，keys 永不登记。
+叠加 `chunkSink` 在 catalogStore 不可用时回落 cache 根直写，cache 根堆满未登记分片。
+
+**修复（两处，正交）**：
+1. **读取自愈**：`getChunked` 在读 keys 之外，**扫两根目录把未登记的真实分片文件并入读集**
+   （文件名确定性 `baseKey:cN` —— 直接枚举 `_c<数字>.json`）。历史孤儿行立刻全部可见。
+2. **写入防撞**：`nextChunkIndex` 并入文件扫描的最大索引（不只看 keys），杜绝两进程写同一片。
+
+**修后实测（同一批盘上文件，修复前后对比）**：
+```
+lobehub_skills_catalog : 55,681 → 130,471（39.0%，+74,790 行）
+smithery_skills_catalog:    411 →   5,609（21.9%，+5,198 行）
+lobehub_mcp_catalog    :  9,122 →   9,122（无孤儿、未变）
+```
+Smithery 技能的「已收敛 411」同样是假象——其真实盘上目录是 5,609 行，
+keys 丢失让它看起来早早收敛。根因与技能侧完全同型，一并修复。
+
+**顺带澄清（避免误判）**：盘上无孤儿文件丢失（0 个未被任何根引用的孤儿分片），
+数据没坏、没丢，只是**读路径看不见**。这也是此前多次「行数读数波动」的真正成因
+（并发写 keys 瞬间读到中间态）——自愈扫描后该波动源头仍在（写入竞态），
+但读取端不再依赖易丢的清单，波动对结果的影响消除。
+
+**测试**：skills-sh-chunked-catalog 14→**15**（K2j：getChunked 自愈扫目录 + nextChunkIndex 并入文件索引，
+正反锁定）、catalog-pump 41/0、lobehub-total-cap 77/0、credentials-self-heal 22/0、
+mcp-panel-p0 22/0、mcp-full-edit 47/0、smithery 33/0、warmup 13/0、installed-cache 88/0、
+dead-exports 69/0、fanout 211/0、total-pages 51/0、paging 43/0、ux-honesty 59/0、category-vocab 126/0。
+
 ## 0.5.355 — 技能前缀泵分页并行化（实测提速 ~3 倍）+ 回答「能否技能取全」（2026-12-12）
 
 **本轮核心改进：分页并行**
