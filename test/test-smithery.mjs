@@ -90,6 +90,15 @@ console.log('S5 Smithery MCP 面板源（0.5.332）');
 {
   const pump = fs.readFileSync(path.join(W, 'src', 'smithery-pump.js'), 'utf8');
   check('S5a MCP 泵取尽匿名 5 页 × 100 条', /for \(let p = 1; p <= 5; p \+= 1\)/.test(pump), '');
+
+  // 0.5.354：MCP 页签三标签 registry/lobehub/smithery 必须各有自己的名字。
+  // 旧形 `key === "registry" ? "MCP 官方注册表" : "LobeHub"` 让 smithery 也显示为
+  // "LobeHub"（真机截图：第三个标签与第二个同名、且内容却报「MCP 官方注册表 · 第 1 页」）。
+  const clientSrc = fs.readFileSync(path.join(W, 'client.js'), 'utf8');
+  check('S6 MCP 三标签各有名字（registry/lobehub/smithery）',
+    /key === 'registry' \? 'MCP 官方注册表' : key === 'smithery' \? 'Smithery' : 'LobeHub'/.test(clientSrc)
+      && /mcpSource === 'smithery'/.test(clientSrc)
+      && /pagerSummary\(\{ label: 'Smithery'/.test(clientSrc), 'tab labels wrong');
   check('S5b 只追加不重写（appendChunked）', /await appendChunked\(cache, SMITHERY_MCP_CATALOG_KEY/.test(pump), '');
   check('S5c 面板 MCP 源走 loadSmitheryMcpCatalog（不串到技能通路）',
     /if \(source === "smithery"\) return loadSmitheryMcpCatalog\(cache, query, options\)/.test(fs.readFileSync(path.join(W, 'index.js'), 'utf8')), '');

@@ -1,4 +1,27 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.354 — 修 MCP 页签第三个标签名错误（Smithery 显示成 LobeHub）（2026-12-12）
+
+**真机截图复现**：MCP 连接器页面三个标签依次是「MCP 官方注册表」「LobeHub」「LobeHub」，
+点第三个（本应是 Smithery）内容却报「MCP 官方注册表 · 第 1 页 / 没有找到匹配的连接器」。
+
+**根因（两处同型）**：
+1. 标签文案 `key === "registry" ? "MCP 官方注册表" : "LobeHub"` —— `lobehub` 与 `smithery`
+   都落到 "LobeHub"，第三个标签名错；
+2. 分页器标签 `mcpSource === "lobehub" ? pagerSummary({label:"LobeHub"...}) : "MCP 官方注册表..."`
+   —— smithery 被当成「官方注册表」分支，页头文案与数据来源对不上。
+
+三标签的真实身份（client.js）：`["registry", "lobehub", "smithery"]`。
+
+**修复**：标签映射改为 registry→「MCP 官方注册表」/ smithery→「Smithery」/ lobehub→「LobeHub」；
+分页器同理给 smithery 独立的 `pagerSummary({label:"Smithery"...})` 分支。
+
+**Smithery MCP 数据验证**：清理后该源目录为 0 行（空态正确显示「没有找到匹配的连接器」）。
+跑 `pumpSmitheryMcpCatalog` 实测取回 **263 行**，`loadSmitheryMcpCatalog` 浏览第一页
+`items=6 total=20729 first=Brave Search` —— 数据通路本身是对的，空态只是尚未重建。
+
+**测试**：smithery 32→33（S6：三标签各有名字 + pager 分支；含直接读 client.js 的正反锁定）、
+mcp-panel-p0 22/0、mcp-full-edit 47/0、subpanel-ui 34/0、dead-exports 69/0、fanout 211/0、total-pages 51/0。
+
 ## 0.5.353 — 修技能 2.5 轮坏扫描自锁 + 补 args 缺失回归（0.5.352 遗漏项）（2026-12-12）
 
 **两个真实缺陷（全流程模拟后在重建期暴露）**：

@@ -2927,7 +2927,7 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
                             setMcpPage(1);
                             searchMcps(query, { source: key, category: 'all', sort: 'default', page: 1 });
                           },
-                        }, key === 'registry' ? 'MCP 官方注册表' : 'LobeHub')),
+                        }, key === 'registry' ? 'MCP 官方注册表' : key === 'smithery' ? 'Smithery' : 'LobeHub')),
                   h('div', { style: { flex: 1 } }),
                   tab === 'mcp'
                     ? h('select', {
@@ -3038,7 +3038,9 @@ function pathsView(settings, skillDraftText, mcpDraftText) {
               ? h('div', { style: S.status },
                   mcpSource === 'lobehub'
                     ? pagerSummary({ label: 'LobeHub', total: mcpTotal, page: mcpPage, n: mcpTotalPages, unknown: !mcpTotalPages, hasMore: mcpHasMore })
-                    : `MCP 官方注册表 · 第 ${mcpPage} 页${mcpHasMore ? '（可继续加载）' : ''}`)
+                    : mcpSource === 'smithery'
+                      ? pagerSummary({ label: 'Smithery', total: mcpTotal, page: mcpPage, n: mcpTotalPages, unknown: !mcpTotalPages, hasMore: mcpHasMore })
+                      : `MCP 官方注册表 · 第 ${mcpPage} 页${mcpHasMore ? '（可继续加载）' : ''}`)
               : null,
             error ? h('div', { style: S.err }, error) : null,
             notice ? h('div', { style: S.status }, notice) : null,
