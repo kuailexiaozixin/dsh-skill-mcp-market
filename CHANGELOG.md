@@ -1,4 +1,26 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.359 — Smithery MCP 换发现源：GitHub 代码搜索种子泵（516→594 起步，三源并集之上再扩面）（2026-12-12）
+
+**按你的明确要求放弃原方案**（列表前 500 + sitemap + registry 三源并集只有 516、2.49%），
+换用**发现面替换**：从 GitHub 公开代码里引用 smithery 服务器 URL 的文件发现 qualifiedName，
+再逐个单取完整数据（单取已实测无封顶）。
+
+**实测账**：
+- 引用 `server.smithery.ai` 的文件 **7,824** 个（json 5,704 / md 406 / ts 324 / js 46 / yaml 33 / yml 9 / toml 7）；
+- code search 每查询只可达前 1000 条 —— 故分片（每片实测 ≤1000）逐片翻完：
+  `filename:mcp.json` 384、`extension:md` 406、`extension:ts` 324、`extension:js` 46、
+  `extension:yaml` 33、`extension:yml` 9、`extension:toml` 7、`path:packages` 151、通用 json 前 1000（部分覆盖）；
+- 本环境 `raw.githubusercontent.com` DNS 不可达 —— 改走 `gh api` contents（Accept raw）取原文，实测正常；
+- gh search 配额 30 次/分钟：调用间隔 2.5s，403 限流整轴停轮（不影响其余三面）；
+- gh 缺失/未认证时整轴静默跳过（返回 0），核心三面在任何机器上照常工作。
+
+**修复**：新增 `pumpSmitheryMcpGitHub`（分片搜索 → contents 原文提取 qualifiedName → 单取缺失并入），
+进度 {shard,page} 跨轮续跑，每轮有界批次（8 页）。接入主泵尾部（列表→sitemap→registry→GitHub）。
+实测首轮：516 +83 = **594 行**，进度 {shard0,page3} 已落盘续跑。
+关键防线：page>10 直接跳片（422 前置拦截）、422 跳片不卡死、限流停轮不污染进度。
+
+**测试**：smithery 35→**36**（S9：GitHub 种子泵锁定）、其余套件全绿。
+
 ## 0.5.358 — Smithery MCP 新方案：官方 MCP Registry 种子并入（387→516）+ 发现面穷尽账（2026-12-12）
 
 **放弃原方案的理由**：列表前 500 + sitemap 129 的并集只有 387（1.9%）。

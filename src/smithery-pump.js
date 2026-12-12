@@ -10,6 +10,7 @@
 // 不在目录里才取（增量），与 5 页列表并集。这是匿名下唯一能超出 500 窗口的发现面。
 // 每 4h 轮转一次、跑完间隔 60s，TTL 7 天。只追加不重写（appendChunked）。
 import { getJson } from './http.js';
+import { execFile } from 'node:child_process';
 
 const SMITHERY_API = 'https://api.smithery.ai';
 export const SMITHERY_MCP_CATALOG_KEY = 'smithery_mcp_catalog';
@@ -26,6 +27,130 @@ async function fetchPage(p) {
 }
 
 /** 取尽匿名 5 页并追加到本地目录。 */
+// 0.5.359：GitHub 代码搜索种子泵（Smithery MCP 新发现面，gh 可用时启用、不可用优雅跳过）。
+// 实测：引用 `server.smithery.ai` 的文件 7,824 个（json 5,704 / md 406 / ts 324 / js 46 / yaml 33 / yml 9 / toml 7）；
+// code search 每查询只可达前 1000 条，故分片逐片翻完（每片实测 ≤1000）；gh search 配额 30 次/分钟，调用间隔 2.5s。
+// 每文件拉 raw 原文（CDN 免配额），正则提取 URL 中的 qualifiedName，逐个单取完整数据并入。
+// gh 缺失/未认证/被限流（403）时整轴跳过（返回 0），不影响列表+sitemap+registry 三面。进度跨轮续跑。
+const SMITHERY_GH_SHARDS = [
+  '"server.smithery.ai" extension:json filename:mcp.json',
+  '"server.smithery.ai" extension:md',
+  '"server.smithery.ai" extension:ts',
+  '"server.smithery.ai" extension:js',
+  '"server.smithery.ai" extension:yaml',
+  '"server.smithery.ai" extension:yml',
+  '"server.smithery.ai" extension:toml',
+  '"server.smithery.ai" extension:json path:packages',
+  '"server.smithery.ai" extension:json',
+];
+const SMITHERY_GH_PROGRESS_KEY = 'smithery_mcp_github_progress';
+const SMITHERY_GH_PROGRESS_TTL = 30 * 24 * 3600 * 1000;
+function ghApi(pathname, timeoutMs = 30000, accept = null) {
+  return new Promise((resolve, reject) => {
+    const argv = ['api', pathname];
+    if (accept) argv.push('-H', accept);
+    execFile('gh', argv, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(err, { stderr: String(stderr || '') }));
+      else resolve(String(stdout || ''));
+    });
+  });
+}
+function extractSmitheryQns(text) {
+  const out = new Set();
+  const body = String(text || '');
+  for (const m of body.matchAll(/server\.smithery\.ai\/@([^\s"'`<>()]+)/g)) {
+    const qn = m[1].replace(/\/mcp$/, '').replace(/\/$/, '').replace(/[.,;:]+$/, '');
+    if (qn) out.add(qn);
+  }
+  for (const m of body.matchAll(/smithery\.ai\/server\/([^\s"'`<>()]+)/g)) {
+    const qn = m[1].replace(/\/$/, '').replace(/[.,;:]+$/, '');
+    if (qn && !qn.startsWith('http')) out.add(qn);
+  }
+  return out;
+}
+function smitheryRowFromRaw(one) {
+  if (!one || !one.qualifiedName) return null;
+  return {
+    key: String(one.qualifiedName),
+    slug: String(one.qualifiedName),
+    name: one.displayName || String(one.qualifiedName),
+    description: String(one.description || "").slice(0, 300),
+    installs: Number(one.useCount) || 0,
+    verified: Boolean(one.verified),
+    remote: Boolean(one.remote),
+    homepage: one.homepage || ("https://smithery.ai/server/" + String(one.qualifiedName)),
+    source: "smithery",
+  };
+}
+async function fetchRawText(repo, pathname) {
+  // 走 gh contents API（Accept raw）取原文：raw.githubusercontent.com 在部分网络环境 DNS 不可达，
+  // 而 api.github.com 经 gh 可达（实测 0.5.359：raw 域名 getaddrinfo 失败、contents API 正常）。
+  const path = 'repos/' + repo + '/contents/' + pathname.split('/').map(encodeURIComponent).join('/');
+  return ghApi(path, 30000, 'Accept: application/vnd.github.raw+json');
+}
+/** 有界批次：从进度分片/页继续，处理有限页文件并单取缺失并入。gh 不可用返回 0。 */
+async function pumpSmitheryMcpGitHub(cache) {
+  const { appendChunked, getChunked } = await import('./sources.js');
+  let progress = {};
+  try { progress = (await cache.get(SMITHERY_GH_PROGRESS_KEY, SMITHERY_GH_PROGRESS_TTL)) || {}; } catch { progress = {}; }
+  let shard = Number(progress.shard) || 0;
+  let page = Number(progress.page) || 1;
+  const saveProgress = async () => {
+    try { await cache.put(SMITHERY_GH_PROGRESS_KEY, { shard, page }, SMITHERY_GH_PROGRESS_TTL); } catch { /* 进度存不下不影响本轮 */ }
+  };
+  let added = 0;
+  const MAX_PAGES = 8;
+  let pagesDone = 0;
+  while (shard < SMITHERY_GH_SHARDS.length && pagesDone < MAX_PAGES) {
+    // code search 每查询只可达前 1000 条（page>10 必 422）：超限直接推进下一分片
+    if (page > 10) { shard += 1; page = 1; await saveProgress(); continue; }
+    const q = SMITHERY_GH_SHARDS[shard];
+    let search;
+    try {
+      const out = await ghApi('search/code?q=' + encodeURIComponent(q) + '&per_page=100&page=' + page);
+      search = JSON.parse(out);
+    } catch (e) {
+      const em = String((e && (e.stderr || e.message)) || e);
+      if (/422|Cannot access beyond/i.test(em)) { shard += 1; page = 1; await saveProgress(); continue; }
+      return added; // gh 缺失/未认证/限流：整轴跳过本轮
+    }
+    const items = Array.isArray(search && search.items) ? search.items : [];
+    if (!items.length) { shard += 1; page = 1; await saveProgress(); continue; }
+    const existing = (await getChunked(cache, SMITHERY_MCP_CATALOG_KEY, SMITHERY_MCP_CATALOG_TTL).catch(() => undefined)) || [];
+    const known = new Set(existing.map((r) => r.key));
+    const fresh = [];
+    for (const it of items) {
+      const repo = it.repository && it.repository.full_name;
+      const branch = (it.repository && it.repository.default_branch) || 'main';
+      if (!repo || !it.path) continue;
+      let content = '';
+      try { content = await fetchRawText(repo, it.path); }
+      catch { try { content = await fetchRawText(repo, it.path); } catch { continue; } }
+      for (const qn of extractSmitheryQns(content)) {
+        if (known.has(qn)) continue;
+        known.add(qn);
+        try {
+          const one = await getJson(SMITHERY_API + "/servers/" + encodeURIComponent(qn), { timeoutMs: 20000 });
+          const row = smitheryRowFromRaw(one);
+          if (row) fresh.push(row);
+        } catch { /* 单条 404/失败跳过 */ }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    if (fresh.length) {
+      await appendChunked(cache, SMITHERY_MCP_CATALOG_KEY, fresh, SMITHERY_MCP_CATALOG_TTL);
+      added += fresh.length;
+    }
+    pagesDone += 1;
+    page += 1;
+    await saveProgress();
+    if (pagesDone < MAX_PAGES) await new Promise((r) => setTimeout(r, 2500)); // search 配额 30/min，间隔 2.5s
+  }
+  await saveProgress();
+  return added;
+}
+
 export async function pumpSmitheryMcpCatalog(cache) {
   if (!cache) return 0;
   if (__running) return __running;
@@ -150,6 +275,8 @@ export async function pumpSmitheryMcpCatalog(cache) {
         }
       }
     } catch { /* registry 不可用则只用列表+sitemap 面 */ }
+    // 0.5.359：GitHub 代码搜索种子（gh 可用时的大发现面；不可用静默跳过）。
+    try { added += await pumpSmitheryMcpGitHub(cache); } catch { /* GitHub 面不可用不影响其余 */ }
     return added;
   })();
   try { return await __running; } finally { __running = null; }

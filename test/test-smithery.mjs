@@ -119,6 +119,14 @@ console.log('S5 Smithery MCP 面板源（0.5.332）');
       && /\\\/@\(\.\+\)\\\/mcp/.test(pump)
       && /regQns\.add\(m\[1\]\)/.test(pump)
       && /freshReg\.length\) \{\s*\n\s*await appendChunked\(cache, SMITHERY_MCP_CATALOG_KEY, freshReg/.test(pump), 'no registry seed merge');
+  // 0.5.359：GitHub 代码搜索种子泵（gh 分片 → contents 原文提取 → 单取并入；gh 不可用优雅跳过）。
+  check('S9 GitHub 种子泵（分片 + contents 提取 + 1000 上限保护）',
+    /SMITHERY_GH_SHARDS/.test(pump)
+      && /search\/code\?q=/.test(pump)
+      && /application\/vnd\.github\.raw\+json/.test(pump)
+      && /extractSmitheryQns/.test(pump)
+      && /page > 10/.test(pump)
+      && /pumpSmitheryMcpGitHub\(cache\)/.test(pump), 'no github seed pump');
 }
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
