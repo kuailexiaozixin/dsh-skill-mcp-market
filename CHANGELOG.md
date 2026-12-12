@@ -1,4 +1,18 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.366 — LobeHub 技能 4 字母轴改 loop-until-done（修单批跑完即停的假性收敛）
+
+宿主只在插件加载时点火一次（startLobehubSkillsPump / 懒启动链各调一次），
+而 pumpLobehubSkillPrefixes4 单批跑完即停 ⇒ 真机 done 长期卡在 201~279、4 轴假性收敛
+（与 0.5.361 registry 轴同型缺陷）。
+
+**修复**：抽出内部函数 __runPrefix4Round(cache, maxMs)，外层导出循环
+pumpLobehubSkillPrefixes4({maxMs, rounds})：重算候选、每轮预算内全速跑，
+roundDelta<=0（无新增长尾）才退出，单次调用跑到底。
+
+**实测**：done 269→279（+10 轮）、行数 181,642→181,838（54.4%）持续增长。
+
+**测试**：lobehub-total-cap 80/0（D11h 切片锚点随重构迁移）、dead-exports 69/0、child-env 58/0、fanout 211/0。
+
 ## 0.5.365 — 移除 Smithery 市场（技能 + MCP）（2026-12-12）
 
 **依据**（用户冬眠中指令：「如果没有可行方案，请移除 Smithery」）。Smithery 匿名通路已穷尽、无全量方案：

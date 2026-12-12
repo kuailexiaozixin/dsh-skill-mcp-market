@@ -303,7 +303,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   // 轴假性收敛、added=0）。排序轮换泵列表固定 14 项、永不重算，位置游标仍合法。
   // 判据：从 4 字母泵的 export 定义切到其后的下一个 export，看这段是否已无位置游标、
   // 且 saveProgress 无参（只写 done）。
-  const p4S = (() => { const a = es.indexOf('export async function pumpLobehubSkillPrefixes4'); const b = es.indexOf('export async function pumpLobehubSkillSortRotation'); return es.slice(a, b); })();
+  const p4S = (() => { const a = es.indexOf('async function __runPrefix4Round'); const b = es.indexOf('export async function pumpLobehubSkillSortRotation'); return es.slice(a, b); })();
   const p4M = (() => { const a = mcpSrc.indexOf('export async function pumpLobehubMcpPrefixes4'); const b = mcpSrc.indexOf('export async function pumpLobehubMcpSortRotation'); return mcpSrc.slice(a, b); })();
   check('D11h 两个 4 字母泵不写位置游标（done 集合是唯一进度）',
     p4S.length > 500 && p4M.length > 500

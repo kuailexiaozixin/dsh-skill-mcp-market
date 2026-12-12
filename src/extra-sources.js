@@ -1721,11 +1721,8 @@ export async function pumpLobehubSkillsCatalog(cache) {
  * 派生下一级候选前缀（每行名称取前 N 位），这些前缀必然指向尚未取尽的更长尾。
  * 候选自带优先级：短的 4 字母候选先跑（覆盖面大），跑到预算就存进度下轮继续。
  */
-export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) {
-  if (!cache) return 0;
-  if (__lobehubPrefix4Flight) return __lobehubPrefix4Flight;
-  __lobehubPrefix4Flight = (async () => {
-    const KEY = "lobehub_skill_prefix4_progress";
+async function __runPrefix4Round(cache, maxMs) {
+  const KEY = "lobehub_skill_prefix4_progress";
     const DONE = "lobehub_skill_prefix4_done";
     const prior = await getChunked(cache, LOBEHUB_SKILLS_CATALOG_KEY, LOBEHUB_SKILLS_CATALOG_TTL).catch(() => undefined);
     const byId = new Map();
@@ -1791,10 +1788,27 @@ export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000 } = {}) 
     await flushDelta();
     await saveProgress();
     return byId.size - before;
-  })();
+  };
+  let __lobehubPrefix4Flight = null;
+
+/** 0.5.366：单次跑到底。宿主只在插件加载时点火一次（startLobehubMcpPump/懒启动各只调一次），
+ *  预算批次跑完即停 ⇒ 真机 done 停在 201~257 不动、4 轴假性收敛（同 0.5.361 registry 轴的教训）。
+ *  现在：外层循环重算候选、每轮预算内全速跑，无新增长尾（roundDelta<=0）才退出。 */
+export async function pumpLobehubSkillPrefixes4(cache, { maxMs = 240000, rounds = 200 } = {}) {
+  if (!cache) return 0;
+  if (!__lobehubPrefix4Flight) {
+    __lobehubPrefix4Flight = (async () => {
+      let total = 0;
+      for (let k = 0; k < rounds; k += 1) {
+        const d = await __runPrefix4Round(cache, maxMs).catch(() => 0);
+        total += d;
+        if (d <= 0) break;
+      }
+      return total;
+    })();
+  }
   try { return await __lobehubPrefix4Flight; } finally { __lobehubPrefix4Flight = null; }
 }
-let __lobehubPrefix4Flight = null;
 
 /**
  * 0.5.347：排序轮换轴（技能侧）。
