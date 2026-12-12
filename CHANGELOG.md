@@ -1,4 +1,22 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.362 — Smithery 技能换源：LobeHub owner 外部种子破二部收敛闭包（5,609→6,003 起步）（2026-12-12）
+
+**原方案天花板（实测）**：namespace×category 二部收敛已彻底跑完（双队列空、
+276 ns + 12 cat 全 drained），5,609 是可达闭包。根因：大分类（如 Design=2,219 条）
+单轴只取前 500，排名 500 外的技能其 namespace 永不露面 ⇒ 闭包外约 20k 技能不可达。
+sortBy/sortOrder/order 在技能列表上全被忽略（多参数实测恒同序），无法滚动窗口。
+
+**新方案**：外部 namespace 种子。用 LobeHub 技能目录的 identifier 首段/author 作候选
+namespace 探针（29,121 候选）：命中（totalCount>0）→ 入 nsQueue 走正常 drain 收割；
+未命中 → 记 seedTried 永不重试。探针与 drain 批间交替（80 探针/批；初种吃光预算
+曾饿死 drain，已修复）。namespace 过滤经实测大小写不敏感，候选统一小写安全。
+
+**实测账**：抽样命中率 7/12（gptomics=330、a5c-ai=114…）；长预算一轮 +314 技能 / +36 namespace（107s）。
+MCP owner 作种子命中率仅 1/10 已弃用该源。组合过滤 (category×namespace) 实测真实生效（交集全取），
+大 namespace 后续可由二部 drain 时的分类回填覆盖。
+
+**测试**：smithery 36→**37**（S10：种子探针+交替批次锁定）、dead-exports 69/0。
+
 ## 0.5.361 — 两新泵改「单次跑到底」（宿主只在启动点火一次，不改则新轴永不续跑）（2026-12-12）
 
 **发现的问题（磁盘实况）**：0.5.359/0.5.360 的新泵（registry/GitHub）游标在数小时后

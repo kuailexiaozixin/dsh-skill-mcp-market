@@ -178,6 +178,7 @@ export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) 
     const catQueue = new Set(pending.cats || []);
     const doneNs = new Set(pending.doneNs || []);
     const doneCat = new Set(pending.doneCat || []);
+    const seedTried = new Set(pending.seedTried || []);
     let officialTotal = Number(pending.total) || 0;
     let added = 0;
     let batch = [];
@@ -222,6 +223,7 @@ export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) 
       await cache.put(SMITHERY_SKILLS_PROGRESS_KEY, {
         ns: [...nsQueue], cats: [...catQueue],
         doneNs: [...doneNs], doneCat: [...doneCat],
+        seedTried: [...seedTried],
         total: officialTotal,
       }, SMITHERY_SKILLS_TTL).catch(() => {});
     };
@@ -237,6 +239,42 @@ export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) 
     }
 
     const deadline = Date.now() + Math.max(1000, Number(maxMs) || 240000);
+    // 0.5.362：外部 namespace 种子（Smithery 技能新发现面）。
+    // 二部收敛后队列双空、5,609 为可达闭包（大分类单轴 500 封顶外的技能其 namespace 永不露面）。
+    // 实测：LobeHub 技能 identifier 首段/author 作候选 namespace 命中率 7/12（gptomics=330 等）。
+    // 探针命中 → 入 nsQueue 走正常 drain；未命中记 seedTried 永不重试（total=0 是确定答案）。
+    let seedCandidates = null;
+    const seedMore = async () => {
+      if (!seedCandidates) {
+        const lh = (await getChunked(cache, "lobehub_skills_catalog", 30 * 24 * 3600 * 1000).catch(() => undefined)) || [];
+        const cand = new Set();
+        for (const r of lh) {
+          const idf = String(r.identifier || r.key || r.slug || "");
+          const dash = idf.indexOf("-");
+          if (dash > 0) cand.add(idf.slice(0, dash).toLowerCase());
+          if (r.author) cand.add(String(r.author).toLowerCase());
+        }
+        seedCandidates = [...cand];
+      }
+      let enqueued = 0;
+      let probedNow = 0;
+      for (const o of seedCandidates) {
+        if (!o || seedTried.has(o) || doneNs.has(o) || nsQueue.has(o)) continue;
+        if (Date.now() > deadline - 5000) break;
+        if (probedNow >= 80) break; // 每批上限：探针与 drain 交替（初种吃光预算会饿死 drain）
+        let total = 0;
+        try {
+          const page = await fetchSmitherySkills("namespace", o, 1);
+          total = page.totalCount || 0;
+        } catch { continue; } // 探针失败不记，下轮重试
+        seedTried.add(o);
+        probedNow += 1;
+        if (total > 0) { nsQueue.add(o); enqueued += 1; }
+      }
+      if (enqueued) await saveProgress();
+      return enqueued;
+    };
+    await seedMore();
     while ((nsQueue.size || catQueue.size) && Date.now() < deadline) {
       const cats = [...catQueue]; catQueue.clear();
       for (const c of cats) {
@@ -258,7 +296,11 @@ export async function pumpSmitherySkillsCatalog(cache, { maxMs = 240000 } = {}) 
       }
       await flush();
       await saveProgress();
-      if (!cats.length && !nss.length) break;
+      if (!cats.length && !nss.length) {
+        // 本轮无队列元素：尝试外部种子续种，有命中继续收敛，否则真收敛退出
+        if ((await seedMore()) > 0) continue;
+        break;
+      }
     }
     await flush();
     return added;

@@ -127,6 +127,12 @@ console.log('S5 Smithery MCP 面板源（0.5.332）');
       && /extractSmitheryQns/.test(pump)
       && /page > 10/.test(pump)
       && /pumpSmitheryMcpGitHub\(cache\)/.test(pump), 'no github seed pump');
+  // 0.5.362：技能侧外部 namespace 种子（LobeHub owner 候选探针 → 命中入队；小写安全已实测 namespace 不敏感）。
+  check('S10 技能外部种子（LobeHub owner 探针入队 + seedTried 去重）',
+    /seedTried/.test(smSrc)
+      && /seedMore/.test(smSrc)
+      && /lobehub_skills_catalog/.test(smSrc)
+      && /probedNow >= 80/.test(smSrc), 'no skill seeding');
 }
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
