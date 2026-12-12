@@ -1,4 +1,34 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.353 — 修技能 2.5 轮坏扫描自锁 + 补 args 缺失回归（0.5.352 遗漏项）（2026-12-12）
+
+**两个真实缺陷（全流程模拟后在重建期暴露）**：
+
+**缺陷 1（0.5.352 引入的严重回归）**：`lobehubSkillSearchPage` 的 args 拼装丢了
+`--page / --page-size / --output json` 三个参数（0.5.347 重构时引入），CLI 默认输出 text
+表格 → `JSON.parse` 必失败 → 每个前缀都拿 0 行。但 progress 照常写满
+（"676 已跑完、目录 0 行"）。修回完整参数。
+
+**缺陷 2（坏扫描标志自锁）**：上一条 bug 跑出的半成品进度
+（`scanned=true, deep=[], doneDeep=[]`）被写死 —— 必然有前缀命中 ≥500 条（实测 git/aaa），
+必然产生 3 字母候选；三者四个字段同时为空只可能来自坏 args 的那趟。
+现有自锁判定只认「目录为空 byId.size===0」，坏扫描产生的目录非空（12,109 行），
+就再也触发不查重扫，2.5 轮永远停在那个假状态。
+
+**修复**：加一组判据——`scanned && deepQueue 空 && doneDeep 空` ⇒ 强制重扫。
+
+**验证**（修复后跑泵，磁盘实况）：
+```
+skills 分片 18 → 56 片
+progress.next=676, deep=[atq, atr, ats, ...]（正确生成子前缀候选）
+```
+
+**LF 门禁修复**：`test-installed-cache` 报「新建测试文件纯 LF」失败（CR=313）——
+本轮若干补丁脚本把测试文件写成了 CRLF。四个测试文件统一转 LF，88/0 全绿。
+
+**测试**：lobehub-total-cap 77/0、credentials-self-heal 20/0、installed-cache 88/0、
+warmup 13/0、category-vocab 126/0、catalog-pump 41/0、dead-exports 69/0、fanout 211/0、
+mcp-panel-p0 22/0、mcp-full-edit 47/0、total-pages 51/0、paging 43/0、ux-honesty 59/0。
+
 ## 0.5.351 补丁 —— 修 test-warmup 的脆弱断言（上游数据实时变动导致的假红）（2026-12-11）
 
 **CI run 48708847092 的失败根因**：`[GATE] test-warmup.mjs FAIL (11 passed, 1 failed)`，

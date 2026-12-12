@@ -202,9 +202,12 @@ const pkg = JSON.parse(fs.readFileSync(path.join(W, 'package.json'), 'utf8'));
   check('D9f 断点续跑带 deep 队列', /Array\.isArray\(progress\.deep\) \? progress\.deep : \[\]/.test(deepSeg), 'no deep resume');
   // 0.5.326：重扫条件曾用 `!Array.isArray(progress.deep)`——第一次保存（deep:[]）后永远为假，
   // 细分轮从此再也不启动。必须用显式 scanned 标志，且 2 字母轮跑完就标上。
-  check('D9g 重扫条件用显式 scanned 标志（不用 deep 是否为数组成）',
-    /if \(i >= prefixes\.length && deepQueue\.size === 0 && !progress\.scanned\)/.test(deepSeg)
-      && !/&& !Array\.isArray\(progress\.deep\)\) \{/.test(deepSeg), 'bad rescan gate');
+  // 0.5.352：原判据「deepQueue.size === 0 && !progress.scanned」在「进度已 scanned、目录为空」
+  // 的自锁态下不触发（真机：清理缓存后重跑，next=676/scanned=true，2 字母轮循环体一次都不进，
+  // flushDelta 无增量，目录永远 0 行）。判据改为「目录为空 byId.size === 0」⇒ 强制重扫。
+  check('D9g 重扫条件按目录是否为空（而非 deep 队列）',
+    /if \(i >= prefixes\.length && byId\.size === 0\) i = 0;/.test(deepSeg)
+      && !/deepQueue\.size === 0 && !progress\.scanned/.test(deepSeg), 'bad rescan gate');
   check('D9h 2 字母轮跑完立刻标 scanned（细分轮被打断也不整轮重扫）',
     /saveProgress\(prefixes\.length, deepQueue, true\)/.test(deepSeg), 'not marked after pass');
   // 0.5.327：细分轮必须把处理完的子前缀从队列删掉，否则落盘的 deep 永远是全量，

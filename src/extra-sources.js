@@ -1909,6 +1909,10 @@ async function lobehubSkillSearchPage(q, page, size, cache, { sort = "", order =
   if (q) args.push("--q", q);
   if (sort) args.push("--sort", String(sort));
   if (order) args.push("--order", String(order));
+  // 0.5.352 必修：0.5.347 的 args 重构把 --page/--page-size/--output json 弄丢了，
+  // CLI 默认输出 text 表格 → JSON.parse 必失败 → 每个前缀都拿 0 行、泵整体净增为 0，
+  // 但 progress 照常写满（"676 已跑完、目录 0 行"）。修回完整参数。
+  args.push("--page", String(page), "--page-size", String(size), "--output", "json");
   let lastError = null;
   for (let attempt = 1; attempt <= LOBEHUB_ATTEMPTS; attempt += 1) {
     try {
@@ -1975,9 +1979,16 @@ export async function pumpLobehubSkillPrefixes(cache) {
     // 0.5.325 追加：旧进度只有 {next:676}、没记过哪些前缀撞过上限 ⇒ 那批信息已丢。
     // 撞到「2 字母跑完但 deep 为空」这一形状时，把 2 字母轮重跑一次并这次把撞顶的记下来。
     // 代价与首趟相同（页缓存命中即近乎免费），不做就永远停在官方的 29%。
-    if (i >= prefixes.length && deepQueue.size === 0 && !progress.scanned) {
-      i = 0;
-    }
+    // 0.5.352：目录为空但进度已 scanned ⇒ 自锁态（真机：清理缓存后重跑，next 已是
+    // 676、scanned=true，2 字母轮循环体一次都不进，flushDelta 无增量，目录永远 0 行）。
+    // 检测条件是「byId.size === 0（目录空）且 i 已越过两字母轮」⇒ 强制从头重扫，
+    // 把目录重新建起来。重扫代价由页缓存兜底（CACHE 命中即近乎免费）。
+    if (i >= prefixes.length && byId.size === 0) i = 0;
+    // 0.5.353：坏扫描标志修复。`scanned=true` + `doneDeep=[]` + `deep=[]` 是**坏扫描**的
+    // 铁证——必然有前缀命中 ≥500 条（实测 `git`/`aaa` 都是 500 钳位），必然产生 3 字母候选。
+    // 这个状态来自 0.5.347 丢参数那版泵（每个前缀 JSON.parse(text) 必失败 ⇒ got=0 ⇒ 无候选），
+    // 却把 next=676 和 scanned=true 写死了。现在强制重扫，让目录和 doneDeep 真正建起来。
+    if (i >= prefixes.length && progress.scanned && deepQueue.size === 0 && doneDeep.size === 0) i = 0;
     const before = byId.size;
     const CAP = 5 * 100;
     const flushed = new Set([...byId.keys()]);
