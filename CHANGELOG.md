@@ -1,4 +1,20 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.363 — Smithery MCP 提速：GitHub text-match 片段直提 qualifiedName（免逐文件拉原文）（2026-12-12）
+
+**原瓶颈**：GitHub 轴每文件调一次 `gh contents` 拉原文（1-3 秒/文件），
+通用 json 大分片（5,704 文件）推进如牛步，数轮停在第 2 页。
+
+**新方案（实测）**：搜索带 `Accept: application/vnd.github.text-match+json` 后，
+结果直接带 `text_matches` 片段，片段中即含 smithery URL 本身——
+extractSmitheryQns 直接从片段提取 qualifiedName，命中率覆盖绝大多数文件，
+仅片段零结果时才拉 contents 兜底（保留原连败保护）。
+并补无 @ 形式提取（`server.smithery.ai/{qn}/mcp?query`，单取 404 由调用方跳过）。
+
+**实测**：分片 8 第 2→6 页推进（此前数轮卡在第 2 页未落盘），行数 807→896 且在涨；
+搜索页 100 文件免 100 次 contents 调用，吞吐数量级提升。
+
+**测试**：smithery 37/0（S9 更新为 text-match + raw 兜底双断言）。
+
 ## 0.5.362 — Smithery 技能换源：LobeHub owner 外部种子破二部收敛闭包（5,609→6,003 起步）（2026-12-12）
 
 **原方案天花板（实测）**：namespace×category 二部收敛已彻底跑完（双队列空、

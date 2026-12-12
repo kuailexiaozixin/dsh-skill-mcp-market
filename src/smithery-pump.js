@@ -59,11 +59,16 @@ function ghApi(pathname, timeoutMs = 30000, accept = null) {
 function extractSmitheryQns(text) {
   const out = new Set();
   const body = String(text || '');
-  for (const m of body.matchAll(/server\.smithery\.ai\/@([^\s"'`<>()]+)/g)) {
+  for (const m of body.matchAll(/server\.smithery\.ai\/@([^\s"'`<>()?]+)/g)) {
     const qn = m[1].replace(/\/mcp$/, '').replace(/\/$/, '').replace(/[.,;:]+$/, '');
     if (qn) out.add(qn);
   }
-  for (const m of body.matchAll(/smithery\.ai\/server\/([^\s"'`<>()]+)/g)) {
+  // 无 @ 形式：server.smithery.ai/{qn}/mcp?query（如 e2b）——单取 404 由调用方跳过
+  for (const m of body.matchAll(/server\.smithery\.ai\/(?!@)([^\s"'`<>()?]+?)\/mcp(?:[?#\s"'`<>()]|$)/g)) {
+    const qn = m[1].replace(/\/$/, '').replace(/[.,;:]+$/, '');
+    if (qn) out.add(qn);
+  }
+  for (const m of body.matchAll(/smithery\.ai\/server\/([^\s"'`<>()?]+)/g)) {
     const qn = m[1].replace(/\/$/, '').replace(/[.,;:]+$/, '');
     if (qn && !qn.startsWith('http')) out.add(qn);
   }
@@ -108,7 +113,7 @@ async function pumpSmitheryMcpGitHub(cache) {
     const q = SMITHERY_GH_SHARDS[shard];
     let search;
     try {
-      const out = await ghApi('search/code?q=' + encodeURIComponent(q) + '&per_page=100&page=' + page);
+      const out = await ghApi('search/code?q=' + encodeURIComponent(q) + '&per_page=100&page=' + page, 30000, 'Accept: application/vnd.github.text-match+json');
       search = JSON.parse(out);
     } catch (e) {
       const em = String((e && (e.stderr || e.message)) || e);
@@ -125,19 +130,25 @@ async function pumpSmitheryMcpGitHub(cache) {
       const repo = it.repository && it.repository.full_name;
       const branch = (it.repository && it.repository.default_branch) || 'main';
       if (!repo || !it.path) continue;
-      let content = '';
-      try { content = await fetchRawText(repo, it.path); contentFailures = 0; }
-      catch {
-        contentFailures += 1;
-        // contents 配额耗尽等连败：落盘已收集新行 + 存档当前页（不推进）停轮，下次续跑（防整页被跳过丢数据）
-        if (contentFailures >= 5) {
-          if (fresh.length) { await appendChunked(cache, SMITHERY_MCP_CATALOG_KEY, fresh, SMITHERY_MCP_CATALOG_TTL); added += fresh.length; }
-          await saveProgress();
-          return added;
+      // 先用搜索片段提取（免拉原文，提速两个数量级）；片段无结果才拉 contents 兜底
+      const fragText = (Array.isArray(it.text_matches) ? it.text_matches : []).map((tm) => (tm && tm.fragment) || '').join('\n');
+      let qns = extractSmitheryQns(fragText);
+      if (!qns.size) {
+        let content = '';
+        try { content = await fetchRawText(repo, it.path); contentFailures = 0; }
+        catch {
+          contentFailures += 1;
+          // contents 配额耗尽等连败：落盘已收集新行 + 存档当前页（不推进）停轮，下次续跑（防整页被跳过丢数据）
+          if (contentFailures >= 5) {
+            if (fresh.length) { await appendChunked(cache, SMITHERY_MCP_CATALOG_KEY, fresh, SMITHERY_MCP_CATALOG_TTL); added += fresh.length; }
+            await saveProgress();
+            return added;
+          }
+          continue;
         }
-        continue;
+        qns = extractSmitheryQns(content);
       }
-      for (const qn of extractSmitheryQns(content)) {
+      for (const qn of qns) {
         if (known.has(qn)) continue;
         known.add(qn);
         try {
