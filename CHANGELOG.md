@@ -1,4 +1,21 @@
 ## 0.5.340 — LobeHub CLI 限流信封（success:false）不再被当成取数成功（同型 skillsmp 0.5.338）（2026-12-10）
+## 0.5.367 — SkillHub 首屏走官方 trending 端点（空查询浏览给「热门技能」官方序）（2026-12-20）
+
+**实测新发现**（官方 API 直探）：`GET https://api.skillhub.cn/api/v1/showcase/trending?limit=100`
+免鉴权开放、200 / 100 行 / total=100、裸 JSON 无 code 封装（v1 端点族风格）；
+字段含中文描述、ownerName、installs、downloads、stars 等完整卡片数据。
+
+**修复**：`searchSkills` 空查询 + 无分类 + 无排序（首屏浏览）→ 走 trending 端点
+（5 分钟缓存），page 在 100 行内本地切片；取数失败回落旧端点（宁可默认序也不空屏）。
+带关键词/分类/排序仍走旧端点（keyword= 搜索、sortBy 服务端排序均保持原行为）。
+
+**顺带实测证伪**：v1 search 的 page 参数被忽略（深翻无效、100 行封顶）⇒ SkillHub 是
+关键词搜索型市场，不可全量枚举，现有旧端点适配（keyword= 参数名）正确，无需换源。
+
+**测试**：skillhub 5 套全绿（source 21 / vocab 39 / bundle 28 / install-ref 26 /
+native-install 34）、fanout 211/0、dead-exports 69/0、catalog-pump 41/0、warmup 13/0、
+skill-doc 19/0、installed-cache 87/1（该行尾失败为干净 HEAD 预存在，与本改动无关）。
+
 ## 0.5.366 — LobeHub 技能 4 字母轴改 loop-until-done（修单批跑完即停的假性收敛）
 
 宿主只在插件加载时点火一次（startLobehubSkillsPump / 懒启动链各调一次），

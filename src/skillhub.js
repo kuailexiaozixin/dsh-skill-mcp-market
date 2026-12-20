@@ -254,6 +254,36 @@ function toItem(raw) {
 export async function searchSkills({ query = "", page = 1, pageSize = 20, category = "", cache, sort = "" } = {}) {
   const p = Math.max(1, page);
   const size = Math.min(50, Math.max(1, pageSize));
+  const serverSort = sort === "installCount" ? "installs" : sort === "downloadCount" ? "downloads" : sort === "stars" ? "stars" : sort === "updated" ? "updated_at" : "";
+  // 0.5.367：空查询 + 无分类 + 无排序 → 首屏走官方 trending 端点
+  // （GET /api/v1/showcase/trending，实测 200 / 100 行 / total=100，免鉴权、裸 JSON 无 code 封装）。
+  // 无关键词的「浏览」给市场首屏「热门技能」官方序，而不是上游默认序；page 在 100 行内本地切片。
+  // 取数失败回落旧端点（宁可默认序也不空屏）。
+  let trendingData = null;
+  if (!query && !category && !serverSort) {
+    const trendKey = "skillhub:trending:v1";
+    try {
+      trendingData = await (cache ? cache.get(trendKey, 5 * 60 * 1000).catch(() => undefined) : undefined);
+      if (!trendingData) {
+        trendingData = await getJsonV1("https://api.skillhub.cn/api/v1/showcase/trending?limit=100");
+        if (cache && Array.isArray(trendingData && trendingData.skills)) await cache.put(trendKey, trendingData).catch(() => {});
+      }
+    } catch { trendingData = null; }
+    if (trendingData && Array.isArray(trendingData.skills) && trendingData.skills.length) {
+      const start = (p - 1) * size;
+      const items = trendingData.skills.slice(start, start + size).map(toItem);
+      return {
+        source: "skillhub",
+        items,
+        total: Number(trendingData.total) > 0 ? Number(trendingData.total) : undefined,
+        page: p,
+        pageSize: size,
+        hasMore: start + size < trendingData.skills.length,
+        facetUsed: "",
+        serverFacet: "",
+      };
+    }
+  }
   // 排序一律交给服务端全盘排（实测 sortBy=installs 跨页单调：30 条 86140…8444）。
   // 三个曾经写错的键：
   //   installCount → installs（旧代码映射到 downloads，于是「按安装数」拿到的是下载榜：
@@ -263,7 +293,6 @@ export async function searchSkills({ query = "", page = 1, pageSize = 20, catego
   // downloadCount 是独立键（用户 2026-11-21 拍板）：installs 覆盖率仅 18/60，
   // 只给「按安装数」时多数卡片没有依据可核验，而 sortBy=downloads 实测同样服务端
   // 全盘单调（榜首 dev-god），两榜首条不同 → 两个键都给、各排各的字段。
-  const serverSort = sort === "installCount" ? "installs" : sort === "downloadCount" ? "downloads" : sort === "stars" ? "stars" : sort === "updated" ? "updated_at" : "";
   const params = new URLSearchParams();
   // 关键词参数名必须是 keyword：实测 q=pdf 返回 total=233498（≈全量 233,498，等于没搜），
   // keyword=pdf 返回 5614。旧代码传 q，所以 SkillHub 的搜索一直无效，只因仍返回条目而看着像成功。
